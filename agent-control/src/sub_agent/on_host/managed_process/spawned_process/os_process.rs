@@ -7,10 +7,13 @@ use crate::sub_agent::on_host::managed_process::spawned_process::log_files::std_
 use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
 #[cfg(target_family = "unix")]
 use std::os::unix::process::CommandExt;
+#[cfg(target_family = "windows")]
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-#[cfg(target_family = "unix")]
 use std::time::Duration;
+#[cfg(target_family = "windows")]
+use windows::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
 ////////////////////////////////////////////////////////////////////////////////////
 // States for Started/Not Started/Sync Command
@@ -20,7 +23,6 @@ pub struct OsProcessConfig<G> {
     cmd: Command,
     agent_id: AgentID,
     maybe_log_dir: Option<PathBuf>,
-    #[cfg(target_family = "unix")]
     shutdown_timeout: Duration,
     group: G,
 }
@@ -29,7 +31,6 @@ pub struct OsProcessConfig<G> {
 pub struct OsProcess<G> {
     agent_id: AgentID,
     process: Child,
-    #[cfg(target_family = "unix")]
     shutdown_timeout: Duration,
     group: G,
 }
@@ -53,12 +54,15 @@ impl<G> OsProcessConfig<G> {
         // delivered to the entire group without affecting Agent Control's own group.
         #[cfg(target_family = "unix")]
         cmd.process_group(0);
+        // Assign the child its own console process group so GenerateConsoleCtrlEvent can
+        // target it by PID without affecting Agent Control's own process group.
+        #[cfg(target_family = "windows")]
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP.0);
 
         Self {
             agent_id,
             cmd,
             maybe_log_dir,
-            #[cfg(target_family = "unix")]
             shutdown_timeout: executable_data.shutdown_timeout,
             group,
         }
@@ -70,11 +74,13 @@ impl<G: TrackedProcessGroup> OsProcessConfig<G> {
     pub fn start(mut self) -> Result<OsProcess<G>, CommandError> {
         let (stdout, stderr) = std_streams(&self.maybe_log_dir)?;
         self.cmd.stdout(stdout).stderr(stderr);
+        // Children must be spawned on Agent Control's console for CTRL_BREAK to reach them.
+        #[cfg(target_family = "windows")]
+        let _console = crate::sub_agent::on_host::managed_process::Console::ensure();
         let child = self.group.spawn(self.cmd).map_err(CommandError::Tracker)?;
         Ok(OsProcess {
             agent_id: self.agent_id,
             process: child,
-            #[cfg(target_family = "unix")]
             shutdown_timeout: self.shutdown_timeout,
             group: self.group,
         })
@@ -97,7 +103,6 @@ impl<G> OsProcess<G> {
     }
 
     /// Returns how long to wait after a graceful shutdown before forcing a kill.
-    #[cfg(target_family = "unix")]
     pub(crate) fn shutdown_timeout(&self) -> Duration {
         self.shutdown_timeout
     }

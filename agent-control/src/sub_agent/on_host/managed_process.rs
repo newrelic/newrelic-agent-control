@@ -6,17 +6,16 @@ pub mod spawned_process;
 mod unix;
 #[cfg(target_family = "windows")]
 mod windows;
+#[cfg(target_family = "windows")]
+pub(crate) use windows::console::Console;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
 use spawned_process::{error::CommandError, os_process::OsProcessConfig};
 use std::process::ExitStatus;
-#[cfg(target_family = "unix")]
 use std::thread;
-use std::time::Duration;
-#[cfg(target_family = "unix")]
-use std::time::Instant;
-use tracing::warn;
+use std::time::{Duration, Instant};
+use tracing::{info, warn};
 
 #[cfg(target_family = "windows")]
 use windows::process_handle::ProcessHandle;
@@ -30,7 +29,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub struct SupervisedProcess<G> {
     pid: u32,
     agent_id: AgentID,
-    #[cfg(target_family = "unix")]
     shutdown_timeout: Duration,
     /// Tracked process group the process runs in, killed on a forced stop. Only read on Windows
     /// until the unix trackers kill their groups too.
@@ -58,40 +56,31 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     }
 
     pub fn shutdown(self) -> Result<ExitStatus, CommandError> {
-        cfg_select! {
-            target_family = "windows" => {
-                // On Windows there is no direct equivalent to sending SIGTERM. Applications that run as
-                // services handle stop signals via Service Control Manager (SCM), and console applications
-                // can handle Ctrl-C or Ctrl-Break events via attached consoles.
-                // The current implementation uses Job Objects to manage process groups, and there is no
-                // graceful shutdown signal sent to the processes.
-                warn!(agent_id = %self.agent_id, pid = self.pid, "No graceful shutdown on Windows, stopping forcefully");
-                self.force_kill()
-            }
-            _ => {
-                let agent_id = self.agent_id.clone();
-                let pid = self.pid;
-                let shutdown_timeout = self.shutdown_timeout;
+        let agent_id = self.agent_id.clone();
+        let pid = self.pid;
+        let shutdown_timeout = self.shutdown_timeout;
 
-                if let Err(e) = self.graceful_signal() {
-                    warn!(agent_id = %agent_id, pid, %e, "Graceful shutdown failed, stopping forcefully");
-                    return self.force_kill();
+        if let Err(e) = self.graceful_signal() {
+            warn!(agent_id = %agent_id, pid, %e, "Graceful shutdown failed, stopping forcefully");
+            return self.force_kill();
+        }
+        info!(agent_id = %agent_id, pid, "Graceful shutdown signal sent");
+
+        let deadline = Instant::now() + shutdown_timeout;
+        let mut current = self;
+        loop {
+            match current.try_wait() {
+                ProcessState::Exited(exit_status) => {
+                    info!(agent_id = %agent_id, pid, %exit_status, "Process exited after the graceful shutdown signal");
+                    break Ok(exit_status);
                 }
-
-                let deadline = Instant::now() + shutdown_timeout;
-                let mut current = self;
-                loop {
-                    match current.try_wait() {
-                        ProcessState::Exited(exit_status) => break Ok(exit_status),
-                        ProcessState::Running(running) => {
-                            if Instant::now() >= deadline {
-                                warn!(agent_id = %agent_id, pid, "Graceful shutdown timeout exceeded, stopping forcefully");
-                                break running.force_kill();
-                            }
-                            thread::sleep(POLL_INTERVAL);
-                            current = running;
-                        }
+                ProcessState::Running(running) => {
+                    if Instant::now() >= deadline {
+                        warn!(agent_id = %agent_id, pid, "Graceful shutdown timeout exceeded, stopping forcefully");
+                        break running.force_kill();
                     }
+                    thread::sleep(POLL_INTERVAL);
+                    current = running;
                 }
             }
         }
