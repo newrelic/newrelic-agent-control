@@ -52,7 +52,7 @@ pub fn switch_infra_agent_version(args: InstallationArgs) {
 
     let test_id = format!(
         "onhost-e2e-infra-agent_switch-version_linux_{}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
     );
 
     info!("Setting up `TEST_ID` environment variable");

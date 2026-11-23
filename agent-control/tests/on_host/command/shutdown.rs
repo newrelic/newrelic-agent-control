@@ -84,7 +84,9 @@ fn command_shutdown_kill_orphan_process() {
     use crate::on_host::tools::windows_process::{is_process_orphan, is_process_running};
 
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
-    let id = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let id = jiff::ZonedDateTime::now()
+        .strftime("%Y%m%d_%H%M%S")
+        .to_string();
     let executable = ExecutableData {
         id: "test".try_into().unwrap(),
         bin: "powershell".to_string(),
