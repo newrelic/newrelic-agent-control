@@ -1,21 +1,15 @@
-//! Windows Job Object wrapper for terminating a process and its descendants as a group.
+//! Unnamed Job Objects, which terminate or leave running their processes, according to their
+//! [OnClose], when this process stops using them.
 
-use std::os::windows::io::AsRawHandle;
-use std::process::Child;
+use crate::job_handle::{JobHandle, JobObjectError};
+use std::ops::Deref;
 use tracing::error;
-use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
 };
+use windows::core::Owned;
 
-/// Error produced by a Windows Job Object operation.
-#[derive(thiserror::Error, Debug)]
-#[error("{0}")]
-pub struct JobObjectError(String);
-
-/// What happens to the processes of a [`JobObject`] when it is closed or dropped.
+/// What happens to the processes of a [TemporaryJobObject] when it is closed or dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnClose {
     /// The processes are terminated.
@@ -24,113 +18,105 @@ pub enum OnClose {
     Detach,
 }
 
-/// Represents a Windows Job Object used to manage and control a group of processes.
-/// When the Job Object is killed, all associated processes are terminated. When it is dropped,
-/// they are terminated or left running according to its [`OnClose`].
-pub struct JobObject {
-    handle: HANDLE,
+/// Unnamed Job Object. With [OnClose::Kill] it has the "kill on job close" configuration: its
+/// processes are terminated when it is killed or dropped, and by the kernel if this process exits
+/// without dropping it. With [OnClose::Detach] they are only terminated when it is killed.
+pub struct TemporaryJobObject {
+    job: JobHandle,
     on_close: OnClose,
 }
 
-impl JobObject {
-    /// Creates a new JobObject whose processes are terminated or left running, according to
-    /// `on_close`, when it is closed or dropped.
+impl TemporaryJobObject {
+    /// Creates a new unnamed JobObject whose processes are terminated or left running, according
+    /// to `on_close`, when it is closed or dropped.
     pub fn new(on_close: OnClose) -> Result<Self, JobObjectError> {
-        unsafe {
-            let handle = CreateJobObjectW(None, None)
-                .map_err(|e| JobObjectError(format!("creating JobObject: {e}")))?;
-
-            if on_close == OnClose::Kill {
-                // Set the JobObject to kill all associated processes when the JobObject is closed.
-                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    &limits as *const _ as *const _,
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                )
-                .map_err(|e| JobObjectError(format!("setting JobObject information: {e}")))?;
-            }
-
-            Ok(Self { handle, on_close })
+        let handle = unsafe { CreateJobObjectW(None, None) }
+            .map_err(|e| JobObjectError(format!("creating JobObject: {e}")))?;
+        // Safety: the handle was just created and is owned here.
+        let job = Self {
+            job: JobHandle {
+                handle: unsafe { Owned::new(handle) },
+            },
+            on_close,
+        };
+        if on_close == OnClose::Kill {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            job.set_extended_limit_information(&limits)?;
         }
+        Ok(job)
     }
 
-    /// Assigns the given process to this JobObject. The process will be terminated when the JobObject is closed, unless it was created with [`OnClose::Detach`].
-    pub fn assign_process(&self, process: &Child) -> Result<(), JobObjectError> {
-        unsafe {
-            let process_handle = HANDLE(process.as_raw_handle());
-            AssignProcessToJobObject(self.handle, process_handle)
-        }
-        .map_err(|e| JobObjectError(format!("assigning process to JobObject: {e}")))
-    }
-
-    /// Terminates all processes in the JobObject, consuming it to prevent double-kills.
+    /// Terminates all processes in the JobObject, consuming it so it cannot be used afterwards.
+    /// Dropping it then terminates the processes again, which is harmless since none are left.
     pub fn kill(self) -> Result<(), JobObjectError> {
-        unsafe { TerminateJobObject(self.handle, 0) }
-            .map_err(|e| JobObjectError(format!("terminating JobObject: {e}")))
+        self.terminate()
     }
 }
 
-/// Ensure the JobObject is killed when dropped, unless it was created with [`OnClose::Detach`].
-impl Drop for JobObject {
+impl Deref for TemporaryJobObject {
+    type Target = JobHandle;
+
+    fn deref(&self) -> &JobHandle {
+        &self.job
+    }
+}
+
+/// Ensure the JobObject is killed when dropped, unless it was created with [OnClose::Detach].
+impl Drop for TemporaryJobObject {
     fn drop(&mut self) {
         if self.on_close == OnClose::Detach {
             return;
         }
-        unsafe {
-            let _ = TerminateJobObject(self.handle, 0)
-                .inspect_err(|err| error!(%err,"Fail to kill a JobObject"));
-        }
+        let _ = self
+            .terminate()
+            .inspect_err(|err| error!(%err, "Fail to kill a JobObject"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
-    use std::time::Duration;
+    use crate::job_handle::tests::{EXIT_TIMEOUT, exits_within, long_running_process};
 
     #[test]
-    fn test_job_object_detaching_on_close_leaves_process_running_when_dropped() {
-        let job = JobObject::new(OnClose::Detach).expect("Failed to create JobObject");
-        // `ping` runs for ~15s without a console, unlike `timeout` which exits right away without one.
-        let mut child = Command::new("ping")
-            .args(["-n", "16", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("Failed to spawn process");
-        job.assign_process(&child)
-            .expect("Failed to assign process to JobObject");
+    fn test_kill_terminates_the_processes() {
+        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let mut child = long_running_process();
+        job.assign_process(&child).unwrap();
 
-        drop(job);
-        std::thread::sleep(Duration::from_millis(500));
+        job.kill().unwrap();
 
-        let status = child.try_wait().unwrap();
-        child.kill().unwrap();
-        assert!(status.is_none(), "process exited with {status:?}");
+        assert!(
+            exits_within(&mut child, EXIT_TIMEOUT),
+            "process kept running"
+        );
     }
 
     #[test]
-    fn test_job_object_kills_process() {
-        let job = JobObject::new(OnClose::Kill).expect("Failed to create JobObject");
-        let mut child = Command::new("cmd")
-            .args(["/C", "timeout", "/T", "15"])
-            .spawn()
-            .expect("Failed to spawn process");
+    fn test_drop_terminates_the_processes() {
+        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let mut child = long_running_process();
+        job.assign_process(&child).unwrap();
 
-        job.assign_process(&child)
-            .expect("Failed to assign process to JobObject");
+        drop(job);
 
-        job.kill().unwrap();
-        let exited = (0..100).any(|_| {
-            if child.try_wait().is_ok_and(|status| status.is_some()) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            false
-        });
-        assert!(exited, "Failed to wait on process");
+        assert!(
+            exits_within(&mut child, EXIT_TIMEOUT),
+            "process kept running"
+        );
+    }
+
+    #[test]
+    fn test_drop_leaves_the_processes_running_when_detaching() {
+        let job = TemporaryJobObject::new(OnClose::Detach).unwrap();
+        let mut child = long_running_process();
+        job.assign_process(&child).unwrap();
+
+        drop(job);
+
+        let exited = exits_within(&mut child, EXIT_TIMEOUT);
+        child.kill().unwrap();
+        assert!(!exited, "process was killed");
     }
 }
