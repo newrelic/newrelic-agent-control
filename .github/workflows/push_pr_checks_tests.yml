@@ -549,6 +549,10 @@ jobs:
       - name: Run job-object tests excluding root-required tests
         run: cargo nextest run --locked -p job-object --all-targets
 
+      # The runner account does not hold SeCreatePermanentPrivilege, which is what these tests need.
+      - name: Run job-object tests that need an account without SeCreatePermanentPrivilege
+        run: cargo nextest run --locked -p job-object --all-targets --run-ignored only _without_privilege
+
       # SYSTEM holds SeCreatePermanentPrivilege by default, which creating permanent Job Objects requires and the
       # `runneradmin` account lacks.
       - name: Run job-object root-required tests only

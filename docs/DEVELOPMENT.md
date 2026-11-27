@@ -397,6 +397,13 @@ gsudo --system make -C agent-control test/onhost/root/integration
 gsudo --system cargo nextest run -p job-object --all-targets --run-ignored only _as_root
 ```
 
+Its `_without_privilege` tests check the opposite, so run them as an account that does not hold
+`SeCreatePermanentPrivilege`, such as an administrator:
+
+```sh
+cargo nextest run -p job-object --all-targets --run-ignored only _without_privilege
+```
+
 ### Feature `k8s`
 
 Running basic tests, not requiring an existing Kubernetes cluster.
