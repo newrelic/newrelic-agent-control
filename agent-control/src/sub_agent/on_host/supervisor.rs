@@ -35,7 +35,8 @@ use crate::sub_agent::on_host::managed_process::{ProcessState, SupervisedProcess
 use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, TrackedProcessGroup};
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
-    NotStartedThreadContext, StartedThreadContext, ThreadContextStopperError,
+    NotStartedThreadContext, StartedThreadContext, ThreadCollectionStopperError,
+    ThreadCollectionStopperExt,
 };
 use fs::directory_manager::{DirectoryManager, DirectoryManagerFs};
 use fs::file::LocalFile;
@@ -77,7 +78,7 @@ pub enum SupervisorError {
     RuntimeConfig(AgentRendererError),
     /// The supervisor threads could not be stopped.
     #[error("failure stopping supervisor: {0}")]
-    Stop(ThreadContextStopperError),
+    Stop(ThreadCollectionStopperError),
 }
 
 /// Error describing the failure to install a specific package.
@@ -173,7 +174,7 @@ where
     PGT: ProcessGroupTracker,
 {
     type ApplyError = SupervisorError;
-    type StopError = ThreadContextStopperError;
+    type StopError = ThreadCollectionStopperError;
 
     fn apply(self, rendered_agent: RenderedAgent) -> Result<Self, Self::ApplyError> {
         // Get configuration from effective agent
@@ -199,16 +200,16 @@ where
             &onhost_config.packages,
         );
 
-        cancel_supervisor_threads(thread_contexts, CancellationMessage::ConfigChanged).map_err(
-            |err| {
+        thread_contexts
+            .stop(CancellationMessage::ConfigChanged)
+            .map_err(|err| {
                 if let Err(err) = &installation_result {
                     error!(
                         "Failure stopping supervisor. Note that installation also failed: {err}",
                     );
                 }
                 SupervisorError::Stop(err)
-            },
-        )?;
+            })?;
 
         installation_result.map_err(SupervisorError::Install)?;
 
@@ -247,8 +248,8 @@ where
         Ok(new_started_supervisor)
     }
 
-    fn stop(self, reason: CancellationMessage) -> Result<(), ThreadContextStopperError> {
-        cancel_supervisor_threads(self.thread_contexts, reason)
+    fn stop(self, reason: CancellationMessage) -> Result<(), ThreadCollectionStopperError> {
+        self.thread_contexts.stop(reason)
     }
 }
 
@@ -568,27 +569,6 @@ fn install_packages<PM: PackageManager>(
         debug!(%id, "Package successfully installed");
     }
     Ok(())
-}
-
-/// Helper to cancel supervisor threads with the given message, logging results
-fn cancel_supervisor_threads(
-    thread_contexts: Vec<StartedThreadContext<()>>,
-    message: CancellationMessage,
-) -> Result<(), ThreadContextStopperError> {
-    let mut stop_result = Ok(());
-    for thread_context in thread_contexts {
-        let thread_name = thread_context.thread_name().to_string();
-        match thread_context.cancel_blocking(message) {
-            Ok(_) => info!(thread_name, "Thread stopped"),
-            Err(error_msg) => {
-                error!("Stopping '{thread_name}': {error_msg}");
-                if stop_result.is_ok() {
-                    stop_result = Err(error_msg);
-                }
-            }
-        }
-    }
-    stop_result
 }
 
 /// How [`wait_exit`] finished.
