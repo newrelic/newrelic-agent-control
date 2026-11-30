@@ -417,6 +417,19 @@ Its `_without_privilege` tests check the opposite, so run them as an account tha
 cargo nextest run -p job-object --all-targets --run-ignored only _without_privilege
 ```
 
+#### Tests of detached processes that require a delegated cgroup
+
+The tests of the experimental cgroup tracking of executables create cgroups on Unix, which needs a cgroup delegated to
+the test binary, as systemd owns the rest of the hierarchy. They are ignored, so the other targets leave them out. Run
+them with the test binary wrapped in a delegated scope, for example:
+
+```sh
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo systemd-run --scope --quiet --collect -p Delegate=yes --" \
+  make -C agent-control test/onhost/detached-processes/integration
+```
+
+On Windows the same target runs them without a runner.
+
 ### Feature `k8s`
 
 Running basic tests, not requiring an existing Kubernetes cluster.

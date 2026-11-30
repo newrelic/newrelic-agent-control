@@ -463,11 +463,11 @@ jobs:
       # SYSTEM holds SeCreatePermanentPrivilege by default, which Agent Control requires and the `runneradmin` account lacks.
       # A single gsudo call wraps the whole run: one call per test binary races on starting gsudo's service.
       - if: ${{ matrix.os == 'windows-latest' }}
-        name: Run tests agent control integration_test excluding root-required tests (on-host)
+        name: Run tests agent control integration_test excluding root-required tests, and the detached processes ones (on-host)
         shell: pwsh
         run: |
           choco install gsudo --version $env:GSUDO_VERSION --yes --no-progress
-          gsudo --system make -C agent-control test/onhost/integration
+          gsudo --system make -C agent-control test/onhost/integration test/onhost/detached-processes/integration
 
       # The runner account does not hold SeCreatePermanentPrivilege, which is what this test needs.
       - if: ${{ matrix.os == 'windows-latest' }}
@@ -602,6 +602,13 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
         run: cargo nextest run --locked -p cgroup-tracker --test cgroupfs --run-ignored only
+
+      - name: Run Agent Control detached processes integration tests
+        env:
+          # Same delegated scope as the cgroupfs tests above, see the comment there.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
+        run: make -C agent-control test/onhost/detached-processes/integration
 
   on-host-oci-registry-tests:
     name: tests with oci registry
