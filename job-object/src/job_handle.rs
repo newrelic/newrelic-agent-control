@@ -1,5 +1,5 @@
 //! Handle to a Windows Job Object and the operations shared by the temporary and the permanent
-//! ones: assigning processes, querying them and limiting how many can run.
+//! ones: assigning processes, querying them and blocking new ones.
 
 use std::os::windows::io::AsRawHandle;
 use std::process::Child;
@@ -48,7 +48,7 @@ impl JobHandle {
     /// [JobHandle::accounting] reports no active process, none is left in the job, though each may
     /// still be finishing its exit. The job stays usable afterwards, e.g. to make it temporary. An
     /// opened job needs the `JOB_OBJECT_TERMINATE` right.
-    pub fn kill(&self) -> Result<(), JobObjectError> {
+    pub fn terminate_processes(&self) -> Result<(), JobObjectError> {
         unsafe { TerminateJobObject(*self.handle, 0) }
             .map_err(|e| JobObjectError(format!("terminating JobObject: {e}")))
     }
@@ -112,14 +112,14 @@ impl JobHandle {
         }
     }
 
-    /// Limits the processes that can be active in the JobObject at once to `max`. Once the limit
-    /// is reached, creating or assigning another process fails. Processes already in the job
-    /// are not affected, and `0` blocks any new process. The other limits of the job are kept.
-    pub fn limit_active_processes(&self, max: u32) -> Result<(), JobObjectError> {
+    /// Prevents any new process from joining the JobObject, whether assigned to it or started by a
+    /// process already in it, e.g. one that is being terminated. Processes already in the job keep
+    /// running, and the other limits of the job are kept. The block lasts for the life of the job.
+    pub fn block_new_processes(&self) -> Result<(), JobObjectError> {
         let mut limits = self.extended_limit_information()?;
         // Added to the existing flags, so that e.g. "kill on job close" is kept.
         limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-        limits.BasicLimitInformation.ActiveProcessLimit = max;
+        limits.BasicLimitInformation.ActiveProcessLimit = 0;
         self.set_extended_limit_information(&limits)
     }
 
@@ -196,27 +196,23 @@ mod tests {
         assert_eq!(job.accounting().unwrap(), expected);
         assert_eq!(sorted(job.process_ids().unwrap()), sorted(ids(&children)));
 
-        kill_and_wait(&job, children);
+        terminate_and_wait(&job, children);
     }
 
-    #[rstest]
-    #[case::below_the_limit(2, true)]
-    #[case::at_the_limit(1, false)]
-    #[case::zero(0, false)]
-    fn test_limit_active_processes(#[case] max: u32, #[case] accepts_another: bool) {
+    #[test]
+    fn test_block_new_processes_keeps_the_processes_and_the_other_limits() {
         let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
         let first = long_running_process();
         job.assign_process(&first).unwrap();
 
-        job.limit_active_processes(max).unwrap();
+        job.block_new_processes().unwrap();
         let mut second = long_running_process();
 
-        assert_eq!(job.assign_process(&second).is_ok(), accepts_another);
-        let expected_active = if accepts_another { 2 } else { 1 };
-        assert_eq!(job.accounting().unwrap().active_processes, expected_active);
+        assert!(job.assign_process(&second).is_err());
+        assert_eq!(job.accounting().unwrap().active_processes, 1);
         assert!(has_flag(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE));
         let _ = second.kill();
-        kill_and_wait(&job, vec![first, second]);
+        terminate_and_wait(&job, vec![first, second]);
     }
 
     /// `ping` runs for ~15s without a console, unlike `timeout` which exits right away without one.
@@ -228,7 +224,7 @@ mod tests {
             .expect("Failed to spawn process")
     }
 
-    /// How long a killed process gets to exit.
+    /// How long a terminated process gets to exit.
     const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn exits_within(child: &mut Child, timeout: Duration) -> bool {
@@ -242,8 +238,8 @@ mod tests {
         })
     }
 
-    fn kill_and_wait(job: &JobHandle, mut children: Vec<Child>) {
-        job.kill().unwrap();
+    fn terminate_and_wait(job: &JobHandle, mut children: Vec<Child>) {
+        job.terminate_processes().unwrap();
         for child in &mut children {
             assert!(exits_within(child, EXIT_TIMEOUT), "process kept running");
         }

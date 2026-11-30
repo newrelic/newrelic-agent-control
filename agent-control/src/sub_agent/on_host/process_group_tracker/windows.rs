@@ -13,7 +13,7 @@ pub struct JobObjectProcessGroupTracker {
 
 impl JobObjectProcessGroupTracker {
     /// Creates a tracker whose Job Objects terminate or leave running their processes, according
-    /// to `on_close`, when they are closed.
+    /// to `on_close`, when they are dropped, or when Agent Control exits without dropping them.
     pub fn new(on_close: OnClose) -> Self {
         Self { on_close }
     }
@@ -52,7 +52,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         self.0
-            .kill()
+            .terminate_processes()
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }

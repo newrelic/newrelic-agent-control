@@ -51,7 +51,7 @@ impl ProcessGroup {
         #[cfg(target_family = "windows")]
         {
             self.job_object
-                .kill()
+                .terminate_processes()
                 .map_err(|e| ProcessGroupError(e.to_string()))
         }
     }

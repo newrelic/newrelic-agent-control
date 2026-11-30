@@ -521,9 +521,14 @@ jobs:
         run: make -C agent-control test/onhost/root/integration
 
   # Job Objects only exist on Windows, where the crate has tests; on Linux it compiles to none.
+  # Every Windows Server version with a GitHub-hosted runner, since Job Object behavior can change across releases.
   job-object-tests:
-    name: job-object tests
-    runs-on: windows-latest
+    name: job-object tests (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ windows-2022, windows-latest ]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -531,7 +536,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'job-object'
+          identifier: 'job-object-${{ matrix.runner }}'
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 

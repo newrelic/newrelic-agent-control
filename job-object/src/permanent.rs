@@ -27,19 +27,17 @@ unsafe extern "system" {
     fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
 }
 
-/// Permanent named Job Object, without the "kill on job close" configuration. Dropping it only
-/// closes the handle, whether the job was created or opened, so its processes keep running until
-/// [JobHandle::kill] is called.
+/// Permanent named Job Object, without the "kill on job close" configuration: dropping it only
+/// closes the handle, so its processes keep running.
 pub struct PermanentJobObject(JobHandle);
 
 impl PermanentJobObject {
-    /// Creates the permanent JobObject `name`. A permanent JobObject keeps its name after its last
-    /// handle is closed, until [PermanentJobObject::make_temporary] is called or the host reboots.
+    /// Creates the permanent JobObject `name`, which keeps its name until
+    /// [PermanentJobObject::terminate_processes_and_remove] is called or the host reboots. Only the
+    /// account running this process and `SYSTEM` can access it.
     ///
-    /// Its security descriptor is set atomically at creation: the owner is the account running
-    /// this process, and only that account and `SYSTEM` get access. It fails if an object with
-    /// that name already exists, so a pre-created object is never reused, and if
-    /// `SeCreatePermanentPrivilege` is not enabled in the process token.
+    /// It fails if the name is taken, so a pre-created object is never reused, or if
+    /// `SeCreatePermanentPrivilege` is not enabled.
     pub fn new(name: &JobName) -> Result<Self, JobObjectError> {
         let handle = create_new_named_job_object(name)
             .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
@@ -54,17 +52,16 @@ impl PermanentJobObject {
         Ok(Self(JobHandle { handle }))
     }
 
-    /// Opens the existing JobObject `name` with the `access` rights, returning `None` if it does
-    /// not exist.
-    ///
-    /// Each operation needs its own right, documented in
-    /// <https://learn.microsoft.com/en-us/windows/win32/procthread/job-object-security-and-access-rights>:
+    /// Opens the existing JobObject `name` with the `access`
+    /// [rights](https://learn.microsoft.com/en-us/windows/win32/procthread/job-object-security-and-access-rights),
+    /// returning `None` if it does not exist. The operations need:
     /// - `JOB_OBJECT_QUERY` for [JobHandle::accounting] and [JobHandle::process_ids].
-    /// - `JOB_OBJECT_SET_ATTRIBUTES` and `JOB_OBJECT_QUERY` for
-    ///   [JobHandle::limit_active_processes], which reads the current limits first.
     /// - `JOB_OBJECT_ASSIGN_PROCESS` for [JobHandle::assign_process].
-    /// - `JOB_OBJECT_TERMINATE` for [JobHandle::kill].
-    /// - `DELETE` for [PermanentJobObject::make_temporary].
+    /// - `JOB_OBJECT_TERMINATE` for [JobHandle::terminate_processes].
+    /// - `JOB_OBJECT_QUERY` and `JOB_OBJECT_SET_ATTRIBUTES` for [JobHandle::block_new_processes].
+    /// - `JOB_OBJECT_QUERY`, `JOB_OBJECT_SET_ATTRIBUTES`, `JOB_OBJECT_TERMINATE` and the
+    ///   [standard](https://learn.microsoft.com/en-us/windows/win32/secauthz/standard-access-rights)
+    ///   `DELETE` right for [PermanentJobObject::terminate_processes_and_remove].
     pub fn open(name: &JobName, access: u32) -> Result<Option<Self>, JobObjectError> {
         match unsafe { OpenJobObjectW(access, false, &HSTRING::from(name.as_ref())) } {
             // Safety: the handle was just returned and is owned here.
@@ -76,17 +73,13 @@ impl PermanentJobObject {
         }
     }
 
-    /// Turns a permanent JobObject into a temporary one: its name is removed once its last
-    /// handle is closed, and the object is destroyed once its processes have exited too. It
-    /// requires the `DELETE` right, which a JobObject created by [PermanentJobObject::new] has.
-    ///
-    /// `DELETE` is the standard right to delete an object, documented in
-    /// <https://learn.microsoft.com/en-us/windows/win32/secauthz/standard-access-rights>, which
-    /// `NtMakeTemporaryObject`
-    /// (<https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-zwmaketemporaryobject>)
-    /// checks since a temporary object is deleted with its last handle. The `windows` crate only
-    /// exposes it as a file access right, `windows::Win32::Storage::FileSystem::DELETE`.
-    pub fn make_temporary(&self) -> Result<(), JobObjectError> {
+    /// Blocks new processes, terminates the ones in the job, then makes it temporary, so its name
+    /// goes away once no handle to it is left. It is made temporary last: if a step fails, the job
+    /// keeps its name and can still be found and removed. See [PermanentJobObject::open] for the
+    /// rights it needs.
+    pub fn terminate_processes_and_remove(self) -> Result<(), JobObjectError> {
+        self.block_new_processes()?;
+        self.terminate_processes()?;
         unsafe { NtMakeTemporaryObject(*self.handle) }
             .ok()
             .map_err(|e| JobObjectError(format!("making JobObject temporary: {e}")))
@@ -101,11 +94,8 @@ impl Deref for PermanentJobObject {
     }
 }
 
-/// Creates the job `name` with the security descriptor of permanent jobs, failing if an object
-/// with that name already exists.
-///
-/// The descriptor is set atomically at creation: setting it afterwards would leave a window in
-/// which another process could open the job with the default, permissive, DACL.
+/// Creates the job `name` with the security descriptor of permanent jobs, failing if the name is
+/// taken. The descriptor is set at creation, so the job is never reachable with the default DACL.
 fn create_new_named_job_object(name: &JobName) -> Result<Owned<HANDLE>, String> {
     const NAME_TAKEN: &str = "name already exists";
     let descriptor =
@@ -227,9 +217,14 @@ mod tests {
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
     };
     use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION};
+    use windows::Win32::System::SystemServices::{
+        JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
+    };
 
-    /// The standard `DELETE` right, see [PermanentJobObject::make_temporary].
-    const DELETE: u32 = 0x0001_0000;
+    /// The rights [PermanentJobObject::terminate_processes_and_remove] needs. `0x0001_0000` is the
+    /// standard `DELETE` right.
+    const REMOVE_ACCESS: u32 =
+        JOB_OBJECT_QUERY | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_TERMINATE | 0x0001_0000;
 
     #[test]
     fn test_current_user_descriptor_parses() {
@@ -268,8 +263,8 @@ mod tests {
         assert_eq!(owner_and_trustees(&actual), owner_and_trustees(&expected));
     }
 
-    /// Enables `SeCreatePermanentPrivilege` and makes the permanent job `name` temporary when
-    /// dropped, even if the test fails, so that the name does not outlive the test.
+    /// Enables `SeCreatePermanentPrivilege` and removes the permanent job `name` when dropped,
+    /// even if the test fails, so that the name does not outlive the test.
     struct PermanentJobCleanup<'a>(&'a JobName);
 
     impl<'a> PermanentJobCleanup<'a> {
@@ -283,8 +278,8 @@ mod tests {
 
     impl Drop for PermanentJobCleanup<'_> {
         fn drop(&mut self) {
-            if let Ok(Some(job)) = PermanentJobObject::open(self.0, DELETE) {
-                let _ = job.make_temporary();
+            if let Ok(Some(job)) = PermanentJobObject::open(self.0, REMOVE_ACCESS) {
+                let _ = job.terminate_processes_and_remove();
             }
         }
     }

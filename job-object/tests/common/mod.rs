@@ -1,4 +1,6 @@
-//! Helpers for the Job Object integration tests.
+//! Helpers for the Job Object integration tests. Each test binary uses only some of them.
+
+#![allow(dead_code)]
 
 use job_object::{
     JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
@@ -8,7 +10,9 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::SystemServices::JOB_OBJECT_TERMINATE;
+use windows::Win32::System::SystemServices::{
+    JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
@@ -17,8 +21,13 @@ use windows::core::Owned;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Standard right to delete an object, which [PermanentJobObject::make_temporary] needs.
+/// Standard right to delete an object, which making a job temporary needs. The `windows` crate
+/// exposes it only as a file access right.
 pub const DELETE: u32 = 0x0001_0000;
+
+/// The rights [PermanentJobObject::terminate_processes_and_remove] needs.
+pub const REMOVE_ACCESS: u32 =
+    JOB_OBJECT_QUERY | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_TERMINATE | DELETE;
 
 /// A `ping` that runs for about a minute, longer than any test needs a process alive.
 pub const PING: &str = "ping -n 60 127.0.0.1";
@@ -127,8 +136,8 @@ impl Drop for Processes {
 /// the pid tells test processes apart.
 ///
 /// Creating permanent jobs needs `SeCreatePermanentPrivilege`, so it is enabled first. On drop,
-/// the job still holding the name is made temporary and killed, so a failing test leaves neither
-/// processes nor names behind.
+/// the job still holding the name is removed, so a failing test leaves neither processes nor
+/// names behind.
 pub struct TestJobName(JobName);
 
 impl TestJobName {
@@ -150,9 +159,8 @@ impl Deref for TestJobName {
 
 impl Drop for TestJobName {
     fn drop(&mut self) {
-        if let Ok(Some(job)) = PermanentJobObject::open(&self.0, JOB_OBJECT_TERMINATE | DELETE) {
-            let _ = job.make_temporary();
-            let _ = job.kill();
+        if let Ok(Some(job)) = PermanentJobObject::open(&self.0, REMOVE_ACCESS) {
+            let _ = job.terminate_processes_and_remove();
         }
     }
 }
@@ -161,4 +169,41 @@ impl Drop for TestJobName {
 pub fn unique_job_name(tag: &str) -> JobName {
     let exec_id = format!("{tag}-{}", std::process::id());
     JobName::for_executable("integration-test", &exec_id).unwrap()
+}
+
+/// A process tree started by [gated_cmd]: the script of its root, and how many processes it has
+/// once grown.
+pub struct Tree {
+    pub script: String,
+    pub size: u32,
+}
+
+/// `cmd` running a `ping`: a child and a grandchild.
+pub fn child_and_grandchild() -> Tree {
+    Tree {
+        script: PING.to_string(),
+        size: 2,
+    }
+}
+
+/// `cmd` running another `cmd` running a `ping`: three generations.
+pub fn three_generations() -> Tree {
+    Tree {
+        script: format!("cmd /C {PING}"),
+        size: 3,
+    }
+}
+
+/// Starts `tree` in `job`, and waits until all its processes are in it. Returns its root and the
+/// processes of the whole tree, the root included.
+pub fn grow_tree_in(job: &JobHandle, tree: Tree) -> (Child, Processes) {
+    let mut root = gated_cmd(&tree.script);
+    job.assign_process(&root).unwrap();
+    release(&mut root);
+    wait_until("the whole tree to join the job", || {
+        job.accounting().unwrap().active_processes == tree.size
+    });
+    let pids = job.process_ids().unwrap();
+    assert!(pids.contains(&root.id()), "{pids:?}");
+    (root, Processes::in_job(job))
 }
