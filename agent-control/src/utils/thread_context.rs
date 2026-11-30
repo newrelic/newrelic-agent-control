@@ -108,7 +108,7 @@ where
     /// In those cases, the channel will still be created but not used inside the thread.
     pub fn new(
         thread_name: String,
-        stop_publisher: EventPublisher<()>,
+        stop_publisher: EventPublisher<CancellationMessage>,
         join_handle: JoinHandle<T>,
     ) -> Self {
         Self {
@@ -135,13 +135,13 @@ where
             })
     }
 
-    /// It sends a stop signal and periodically checks if the thread has finished until
-    /// it timeout defined by `GRACEFUL_STOP_RETRY` * `GRACEFUL_STOP_RETRY_INTERVAL`.
-    pub fn stop(self) -> Result<T, ThreadContextStopperError> {
-        trace!(thread = self.thread_name, "Publishing stop");
+    /// It sends a stop signal with the given reason and periodically checks if the thread has
+    /// finished until it timeout defined by `GRACEFUL_STOP_RETRY` * `GRACEFUL_STOP_RETRY_INTERVAL`.
+    pub fn stop(self, reason: CancellationMessage) -> Result<T, ThreadContextStopperError> {
+        trace!(thread = self.thread_name, "Publishing {reason:?}");
         // Stop consumer could be disconnected if the thread has finished already.
         // Either the stop is full or disconnected that shouldn't prevent to join the thread.
-        let _ = self.stop_publisher.try_publish(()).inspect_err(|err| {
+        let _ = self.stop_publisher.try_publish(reason).inspect_err(|err| {
             debug!(thread = self.thread_name, "Publishing stop failed: {}", err)
         });
         for _ in 0..GRACEFUL_STOP_RETRY {
@@ -157,15 +157,18 @@ where
         })
     }
 
-    /// It sends a stop signal and waits until the thread handle is joined.
-    pub fn stop_blocking(self) -> Result<T, ThreadContextStopperError> {
+    /// It sends the given cancellation message and waits until the thread handle is joined.
+    pub(crate) fn cancel_blocking(
+        self,
+        message: CancellationMessage,
+    ) -> Result<T, ThreadContextStopperError> {
         let thread_name = self.thread_name.to_owned();
-        trace!(thread = thread_name, "Publishing stop");
+        trace!(thread = thread_name, "Publishing {message:?}");
         // Stop consumer could be disconnected if the thread has finished already.
         // Either the stop is full or disconnected that shouldn't prevent to join the thread.
         let _ = self
             .stop_publisher
-            .try_publish(())
+            .try_publish(message)
             .inspect_err(|err| debug!(thread = thread_name, "Publishing stop failed: {}", err));
 
         trace!(thread = thread_name, "Joining");
@@ -178,8 +181,9 @@ where
 
 /// Extension trait for stopping a collection of [`StartedThreadContext`] instances.
 pub trait ThreadCollectionStopperExt {
-    /// Stops every thread in the collection, returning the first stop error encountered.
-    fn stop(self) -> Result<(), ThreadContextStopperError>;
+    /// Stops every thread in the collection for the given reason, returning the first stop error
+    /// encountered.
+    fn stop(self, reason: CancellationMessage) -> Result<(), ThreadContextStopperError>;
 }
 
 // Blanket implementation for all structures convertible to iterators of started threads
@@ -188,10 +192,10 @@ impl<I> ThreadCollectionStopperExt for I
 where
     I: IntoIterator<Item = StartedThreadContext>,
 {
-    fn stop(self) -> Result<(), ThreadContextStopperError> {
+    fn stop(self, reason: CancellationMessage) -> Result<(), ThreadContextStopperError> {
         let stopped_threads = self
             .into_iter()
-            .map(StartedThreadContext::stop_blocking)
+            .map(|thread| thread.cancel_blocking(reason))
             .collect::<Vec<_>>();
 
         stopped_threads
@@ -219,6 +223,13 @@ pub mod tests {
         }
     }
 
+    impl<T: Send + 'static> StartedThreadContext<T> {
+        /// It sends a stop signal and waits until the thread handle is joined.
+        pub fn stop_blocking(self) -> Result<T, ThreadContextStopperError> {
+            self.cancel_blocking(CancellationMessage::SubAgentRemoved)
+        }
+    }
+
     #[test]
     fn test_thread_context_start_stop_blocking() {
         let thread_name = "test-thread";
@@ -234,7 +245,9 @@ pub mod tests {
 
         let started_thread_context = NotStartedThreadContext::new(thread_name, callback).start();
         assert!(!started_thread_context.is_thread_finished());
-        started_thread_context.stop().unwrap();
+        started_thread_context
+            .stop(CancellationMessage::SubAgentRemoved)
+            .unwrap();
     }
 
     #[test]
@@ -253,7 +266,9 @@ pub mod tests {
         let started_thread_context = NotStartedThreadContext::new(thread_name, callback).start();
         // wait for the thread to finish
         sleep(Duration::from_millis(100));
-        started_thread_context.stop().unwrap();
+        started_thread_context
+            .stop(CancellationMessage::SubAgentRemoved)
+            .unwrap();
     }
 
     #[test]
@@ -267,7 +282,9 @@ pub mod tests {
         // wait for the thread to panic
         sleep(Duration::from_millis(100));
         assert_eq!(
-            started_thread_context.stop().unwrap_err(),
+            started_thread_context
+                .stop(CancellationMessage::SubAgentRemoved)
+                .unwrap_err(),
             ThreadContextStopperError::JoinError {
                 thread: thread_name.to_string(),
                 error: "#### EXPECTED PANIC!!! ####".to_string()
@@ -287,7 +304,9 @@ pub mod tests {
         assert!(!started_thread_context.is_thread_finished());
 
         assert_eq!(
-            started_thread_context.stop().unwrap_err(),
+            started_thread_context
+                .stop(CancellationMessage::SubAgentRemoved)
+                .unwrap_err(),
             ThreadContextStopperError::StopTimeout {
                 thread: thread_name.to_string()
             }

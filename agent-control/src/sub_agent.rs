@@ -23,6 +23,7 @@ use crate::checkers::health::health_checker::{Health, Unhealthy};
 use crate::checkers::health::with_start_time::HealthWithStartTime;
 use crate::event::SubAgentEvent::SubAgentStarted;
 use crate::event::broadcaster::unbounded::UnboundedBroadcast;
+use crate::event::cancellation::CancellationMessage;
 use crate::event::channel::{EventConsumer, EventPublisher};
 use crate::event::{OpAMPEvent, SubAgentEvent, SubAgentInternalEvent};
 use crate::opamp::attributes::update_opamp_attributes;
@@ -64,6 +65,18 @@ pub trait NotStartedSubAgent {
 pub trait StartedSubAgent {
     /// Signals the SubAgent to stop, returning a handle to wait on its completion if needed.
     fn stop(self) -> Result<SubAgentJoinHandle, SubAgentStopError>;
+
+    /// Signals the SubAgent that Agent Control is exiting, returning a handle to wait
+    /// on its completion if needed. Unlike [`Self::stop`], the sub-agent decides whether its
+    /// processes are terminated or keep running.
+    ///
+    /// Defaults to [`Self::stop`] for sub-agents that cannot leave their workload running.
+    fn on_agent_control_exit(self) -> Result<SubAgentJoinHandle, SubAgentStopError>
+    where
+        Self: Sized,
+    {
+        self.stop()
+    }
 }
 
 /// A handle to a [StartedSubAgent] that has been signaled to stop, used to wait for it to
@@ -343,7 +356,7 @@ where
                         match opamp_event_res {
                             Err(e) => {
                                 debug!(error = %e, select_arm = "sub_agent_opamp_consumer", "Channel closed");
-                                break;
+                                break stop_supervisor(supervisor, CancellationMessage::Disconnected);
                             },
                             Ok(OpAMPEvent::RemoteConfigReceived(config)) => {
                                 debug!(
@@ -371,12 +384,15 @@ where
                         match sub_agent_internal_event_res {
                             Err(e) => {
                                 debug!(error = %e, select_arm = "sub_agent_internal_consumer", "Channel closed");
-                                break;
+                                break stop_supervisor(supervisor, CancellationMessage::Disconnected);
                             },
                             Ok(SubAgentInternalEvent::StopRequested) => {
                                 debug!(select_arm = "sub_agent_internal_consumer", "StopRequested");
-                                stop_supervisor(supervisor);
-                                break;
+                                break stop_supervisor(supervisor, CancellationMessage::SubAgentRemoved);
+                            },
+                            Ok(SubAgentInternalEvent::AgentControlExiting) => {
+                                debug!(select_arm = "sub_agent_internal_consumer", "AgentControlExiting");
+                                break stop_supervisor(supervisor, CancellationMessage::AgentControlExit);
                             },
                             Ok(SubAgentInternalEvent::AgentHealthInfo(health))=>{
                                 debug!(select_arm = "sub_agent_internal_consumer", ?health, "AgentHealthInfo");
@@ -521,14 +537,14 @@ where
             Err(err) => {
                 if maybe_remote_config.is_none() {
                     self.report_reset_to_broken_local(hash, opamp_client);
-                    stop_supervisor(old_supervisor);
-                    return None;
+                    stop_supervisor(old_supervisor, CancellationMessage::ConfigUnavailable);
+                    None
+                } else {
+                    let error_message = format!("Invalid config: {err}");
+                    warn!("{error_message}");
+                    self.report_state(ConfigState::Failed { error_message }, hash);
+                    old_supervisor
                 }
-
-                let error_message = format!("Invalid config: {err}");
-                warn!("{error_message}");
-                self.report_state(ConfigState::Failed { error_message }, hash);
-                old_supervisor
             }
         }
     }
@@ -614,7 +630,7 @@ where
         config: &OpampRemoteConfig,
         opamp_client: &C,
     ) -> Option<AgentSupervisor<B>> {
-        stop_supervisor(old_supervisor);
+        stop_supervisor(old_supervisor, CancellationMessage::ConfigUnavailable);
         // Report the config as applied
         self.report_state(ConfigState::Applied, &config.hash);
         // The effective config needs to be reported with the empty config.
@@ -775,15 +791,21 @@ impl StartedSubAgent for SubAgentStopper {
             .publish(SubAgentInternalEvent::StopRequested)?;
         Ok(SubAgentJoinHandle(self.runtime))
     }
+
+    fn on_agent_control_exit(self) -> Result<SubAgentJoinHandle, SubAgentStopError> {
+        self.sub_agent_internal_publisher
+            .publish(SubAgentInternalEvent::AgentControlExiting)?;
+        Ok(SubAgentJoinHandle(self.runtime))
+    }
 }
 
-/// Stops the supervisor if present, logging any error returned while stopping.
-pub fn stop_supervisor<S>(maybe_started_supervisor: Option<S>)
+/// Stops the supervisor if present for the given reason, logging any error returned while stopping.
+fn stop_supervisor<S>(maybe_started_supervisor: Option<S>, reason: CancellationMessage)
 where
     S: Supervisor,
 {
     if let Some(s) = maybe_started_supervisor {
-        let _ = s.stop().inspect_err(|err| {
+        let _ = s.stop(reason).inspect_err(|err| {
             error!(%err,"Error stopping supervisor");
         });
     }
@@ -857,12 +879,20 @@ pub mod tests {
 
         impl StartedSubAgent for StartedSubAgent {
             fn stop(self) -> Result<SubAgentJoinHandle, SubAgentStopError>;
+
+            fn on_agent_control_exit(self) -> Result<SubAgentJoinHandle, SubAgentStopError>;
         }
     }
 
     impl MockStartedSubAgent {
         pub fn should_stop(&mut self) {
             self.expect_stop()
+                .once()
+                .return_once(|| Ok(SubAgentJoinHandle(thread::spawn(|| Ok(())))));
+        }
+
+        pub fn should_exit(&mut self) {
+            self.expect_on_agent_control_exit()
                 .once()
                 .return_once(|| Ok(SubAgentJoinHandle(thread::spawn(|| Ok(())))));
         }
@@ -1115,6 +1145,9 @@ deployment:
         config_repository: Arc<InMemoryConfigRepository>,
     ) -> TestSubAgent {
         let (sub_agent_internal_publisher, sub_agent_internal_consumer) = pub_sub();
+        // The publisher is dropped when this function returns, so the runtime of the sub-agent
+        // finds the OpAMP channel closed. `test_closed_opamp_channel_stops_the_supervisor` relies
+        // on it: keeping the publisher alive would make that test wait forever.
         let (_sub_agent_opamp_publisher, sub_agent_opamp_consumer) = pub_sub();
 
         let agent_type_registry: Arc<Registry> =
@@ -1284,6 +1317,101 @@ deployment:
         );
 
         sub_agent.run().stop().unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn test_on_agent_control_exit_empty_sub_agent() {
+        let (config_repository, _opamp_client) = test_mocks();
+
+        let supervisor_builder = expect_supervisor_do_not_build();
+
+        let (sub_agent_internal_publisher, sub_agent_internal_consumer) = pub_sub();
+
+        let agent_type_registry: Arc<Registry> =
+            Arc::new(Registry::from(TestAgent::agent_type_definition()));
+
+        let agent_renderer = Arc::new(AgentRenderer::new(
+            agent_type_registry.clone(),
+            HashMap::new(),
+            ValueProviders::default(),
+            PathBuf::default().as_path(),
+            PathBuf::default().as_path(),
+        ));
+
+        let sub_agent = SubAgent::new(
+            TestAgent::identity(),
+            None::<MockStartedOpAMPClient>,
+            Arc::new(supervisor_builder),
+            UnboundedBroadcast::default(),
+            None,
+            (sub_agent_internal_publisher, sub_agent_internal_consumer),
+            Arc::new(
+                AgentRemoteConfigParser::<MockRemoteConfigValidator, Registry>::new(
+                    Arc::new(MockRemoteConfigValidator::default()),
+                    agent_type_registry,
+                ),
+            ),
+            config_repository,
+            agent_renderer,
+            TestAgent::agent_type_definition(),
+        );
+
+        sub_agent
+            .run()
+            .on_agent_control_exit()
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn test_closed_opamp_channel_stops_the_supervisor() {
+        let config_repository = Arc::new(InMemoryConfigRepository::default());
+        config_repository
+            .store_remote(
+                &TestAgent::id(),
+                ResourceOwnership::SubAgent(
+                    TestAgent::agent_type_definition().agent_type_id().clone(),
+                ),
+                &RemoteConfig {
+                    config: TestAgent::valid_config_yaml(),
+                    hash: TestAgent::hash(),
+                    state: ConfigState::Applied,
+                },
+            )
+            .unwrap();
+
+        let mut started_supervisor = MockSupervisor::new();
+        started_supervisor.should_stop();
+        let mut supervisor_starter = MockSupervisorStarter::new();
+        supervisor_starter.should_start(started_supervisor);
+        let mut supervisor_builder = MockSupervisorBuilder::new();
+        supervisor_builder
+            .expect_build_supervisor()
+            .once()
+            .return_once(|_| Ok(supervisor_starter));
+
+        // `test_sub_agent` drops the OpAMP publisher, so the runtime finds the channel closed and
+        // ends on its own, without a stop or exit request.
+        let sub_agent = test_sub_agent(None, supervisor_builder, config_repository).run();
+
+        SubAgentJoinHandle(sub_agent.runtime).join().unwrap();
+    }
+
+    #[test]
+    fn test_stop_supervisor_forwards_the_reason() {
+        let mut supervisor = MockSupervisor::new();
+        supervisor
+            .expect_stop()
+            .with(mockall::predicate::eq(
+                CancellationMessage::AgentControlExit,
+            ))
+            .once()
+            .return_once(|_| Ok(()));
+        stop_supervisor(Some(supervisor), CancellationMessage::AgentControlExit);
+
+        // Nothing to stop is a no-op.
+        stop_supervisor(None::<MockSupervisor>, CancellationMessage::SubAgentRemoved);
     }
 
     #[test]

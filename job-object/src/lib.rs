@@ -9,5 +9,5 @@
 mod job_object;
 mod privileges;
 
-pub use job_object::{JobObject, JobObjectError};
+pub use job_object::{JobObject, JobObjectError, OnClose};
 pub use privileges::{PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
