@@ -45,11 +45,12 @@
           statix.enable = true;
           check-merge-conflicts.enable = true;
           check-added-large-files.enable = true;
-          # The opamp and k8s identity tests embed dummy keys on purpose.
+          # The opamp, k8s identity and GCP secret manager tests embed dummy keys on purpose.
           detect-private-keys = {
             enable = true;
             excludes = [
               "^agent-control/src/cli/k8s/system_identity.rs$"
+              "^agent-control/src/value_provider/gcp_secret_manager.rs$"
               "^agent-control/tests/k8s/tools/agent_control.rs$"
               "^agent-control/tests/on_host/opamp_auth.rs$"
             ];

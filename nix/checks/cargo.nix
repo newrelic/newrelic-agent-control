@@ -39,13 +39,13 @@ _: {
             inherit cargoArtifacts;
             # The HTTP clients load the system CA roots when built, and the sandbox has none.
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-            cargoNextestExtraArgs = lib.concatStringsSep " " ([
+            cargoNextestExtraArgs = lib.concatStringsSep " " [
               "--all-targets"
               "--no-fail-fast"
               "--retries 2"
               "-E"
               "'not (package(newrelic_agent_control) and not kind(lib))${darwinExclusions}'"
-            ]);
+            ];
             preCheck = ''
               echo testing-machine-id > "$TMPDIR/machine-id"
               export TEST_MACHINE_ID_PATH="$TMPDIR/machine-id"
