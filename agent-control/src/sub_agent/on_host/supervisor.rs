@@ -1053,7 +1053,8 @@ pub mod tests {
                     ),
                 ],
             ),
-            // Each token is a separate arg so `cmd` parses the redirections and `&` itself.
+            // Each token is a separate arg so `cmd` parses the redirections and `&`/`&&` itself. `&&` skips
+            // `finished` when `ping` is interrupted by the graceful stop signal.
             target_family = "windows" => (
                 "cmd",
                 [
@@ -1069,7 +1070,7 @@ pub mod tests {
                     "127.0.0.1",
                     ">",
                     "nul",
-                    "&",
+                    "&&",
                     "echo",
                     "done",
                     ">",
