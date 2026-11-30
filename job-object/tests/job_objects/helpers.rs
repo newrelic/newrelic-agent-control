@@ -134,7 +134,7 @@ pub struct TestJobName(JobName);
 impl TestJobName {
     pub fn new(tag: &str) -> Self {
         enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
-            "run the root-required tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
+            "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
         );
         Self(unique_job_name(tag))
     }

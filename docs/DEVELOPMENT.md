@@ -390,11 +390,11 @@ make -C agent-control test/onhost/root/integration
 
 On Windows, root means `SYSTEM`: the root-required tests need `SeCreatePermanentPrivilege`, which elevated administrator
 accounts do not hold. Run them with [gsudo](https://github.com/gerardog/gsudo), as the CI does. The `job-object` crate
-has root-required tests of its own:
+has tests of its own that need it, ending in `_with_privilege`:
 
 ```sh
 gsudo --system make -C agent-control test/onhost/root/integration
-gsudo --system cargo nextest run -p job-object --all-targets --run-ignored only _as_root
+gsudo --system cargo nextest run -p job-object --all-targets --run-ignored only _with_privilege
 ```
 
 Its `_without_privilege` tests check the opposite, so run them as an account that does not hold

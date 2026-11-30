@@ -239,8 +239,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires root"]
-    fn test_creating_a_job_ignores_an_already_exists_error_left_by_an_earlier_call_as_root() {
+    #[ignore = "requires SeCreateGlobalPrivilege"]
+    fn test_creating_a_job_ignores_an_already_exists_error_left_by_an_earlier_call_with_privilege()
+    {
         let name = test_job_name("stale-last-error");
         // As an unrelated earlier call on this thread could leave it.
         unsafe { SetLastError(ERROR_ALREADY_EXISTS) };
@@ -251,8 +252,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires root"]
-    fn test_new_permanent_sets_the_restrictive_security_descriptor_as_root() {
+    #[ignore = "requires SeCreatePermanentPrivilege"]
+    fn test_new_permanent_sets_the_restrictive_security_descriptor_with_privilege() {
         let name = test_job_name("descriptor");
         let _cleanup = PermanentJobCleanup::new(&name);
 

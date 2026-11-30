@@ -546,7 +546,7 @@ jobs:
           # Choco's PATH update doesn't reach later steps, which call gsudo.
           Add-Content $env:GITHUB_PATH 'C:\tools\gsudo\Current'
 
-      - name: Run job-object tests excluding root-required tests
+      - name: Run job-object tests that need no particular privilege
         run: cargo nextest run --locked -p job-object --all-targets
 
       # The runner account does not hold SeCreatePermanentPrivilege, which is what these tests need.
@@ -555,8 +555,8 @@ jobs:
 
       # SYSTEM holds SeCreatePermanentPrivilege by default, which creating permanent Job Objects requires and the
       # `runneradmin` account lacks.
-      - name: Run job-object root-required tests only
-        run: gsudo --system cargo nextest run --locked -p job-object --all-targets --run-ignored only _as_root
+      - name: Run job-object tests that need SeCreatePermanentPrivilege
+        run: gsudo --system cargo nextest run --locked -p job-object --all-targets --run-ignored only _with_privilege
 
   # Runs on the bare runner: containers get a read-only `/sys/fs/cgroup` and their own cgroup
   # namespace, which prevents mounting the v1 hierarchy the tests use.

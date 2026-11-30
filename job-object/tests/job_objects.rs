@@ -1,10 +1,10 @@
 //! Integration tests of the public API against real Job Objects and process trees.
 //!
-//! Most tests run as any account. The `_as_root` ones create permanent jobs, which needs
+//! Most tests run as any account. The `_with_privilege` ones create permanent jobs, which needs
 //! `SeCreatePermanentPrivilege`. Elevated administrators do not hold it, but `SYSTEM` does:
 //!
 //! ```sh
-//! gsudo --system cargo nextest run -p job-object --test job_objects --run-ignored only _as_root
+//! gsudo --system cargo nextest run -p job-object --test job_objects --run-ignored only _with_privilege
 //! ```
 //!
 //! The `_without_privilege` one checks what happens without it, so it needs an account that does
@@ -224,8 +224,8 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
 }
 
 #[test]
-#[ignore = "requires root"]
-fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_as_root() {
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
     let name = TestJobName::new("adopted");
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, three_generations());
@@ -258,8 +258,8 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_as_root() {
 }
 
 #[test]
-#[ignore = "requires root"]
-fn a_job_made_temporary_loses_its_name_but_not_its_processes_as_root() {
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_job_made_temporary_loses_its_name_but_not_its_processes_with_privilege() {
     let name = TestJobName::new("made-temporary");
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
@@ -277,11 +277,38 @@ fn a_job_made_temporary_loses_its_name_but_not_its_processes_as_root() {
     assert_eq!(tree.running(), 2);
 }
 
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
+    let name = TestJobName::new("reopened");
+    let job = PermanentJobObject::new(&name).unwrap();
+    let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
+    drop(job);
+
+    let query_only = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        .unwrap()
+        .unwrap();
+    assert!(query_only.kill().is_err());
+    assert_eq!(tree.running(), 2);
+
+    // A new handle with the missing right does what the first one could not.
+    let terminator = PermanentJobObject::open(&name, JOB_OBJECT_TERMINATE)
+        .unwrap()
+        .unwrap();
+    terminator.kill().unwrap();
+
+    // The first handle keeps its own rights: it still queries the job, and still cannot kill it.
+    wait_until("the job to have no active process", || {
+        query_only.accounting().unwrap().active_processes == 0
+    });
+    assert!(query_only.kill().is_err());
+}
+
 #[rstest]
 #[case::by_a_job("job", squat_with_a_job)]
 #[case::by_an_event("event", squat_with_an_event)]
-#[ignore = "requires root"]
-fn creating_a_permanent_job_fails_if_its_name_is_taken_as_root(
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
     #[case] squatter: &str,
     #[case] squat: fn(&JobName) -> Box<dyn Any>,
 ) {
@@ -328,8 +355,8 @@ enum Operation {
 #[case::assign_process(JOB_OBJECT_ASSIGN_PROCESS, &[Operation::Assign])]
 #[case::delete(DELETE, &[Operation::MakeTemporary])]
 #[case::terminate(JOB_OBJECT_TERMINATE, &[Operation::Kill])]
-#[ignore = "requires root"]
-fn an_opened_job_allows_only_the_operations_of_its_access_rights_as_root(
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     #[case] access: u32,
     #[case] expected: &[Operation],
 ) {
