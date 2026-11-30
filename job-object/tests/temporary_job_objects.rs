@@ -21,6 +21,15 @@ fn terminating_the_processes_reaches_every_generation_of_the_tree() {
 
     wait_until("every process of the tree to exit", || tree.running() == 0);
     assert_eq!(tree.count(), 3);
+    // The job no longer lists them, but still counts them among the processes it ever had.
+    assert_eq!(job.process_ids().unwrap(), Vec::<u32>::new());
+    assert_eq!(
+        job.accounting().unwrap(),
+        JobAccounting {
+            active_processes: 0,
+            total_processes: 3
+        }
+    );
 }
 
 #[test]

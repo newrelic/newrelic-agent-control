@@ -91,17 +91,19 @@ impl JobHandle {
                     None,
                 )
             };
-            // Safety: the buffer is aligned and large enough for the counters.
-            let list = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
             match result {
                 Ok(()) => {
-                    let ids = &buffer[HEADER..][..list.NumberOfProcessIdsInList as usize];
+                    // Safety: the buffer is aligned and large enough for the counters.
+                    let count = unsafe {
+                        (*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>())
+                            .NumberOfProcessIdsInList
+                    } as usize;
+                    let ids = &buffer[HEADER..HEADER + count];
                     return Ok(ids.iter().map(|&id| id as u32).collect());
                 }
                 // Processes may join between queries, so it retries until the list fits.
                 Err(e) if e.code() == ERROR_MORE_DATA.to_hresult() => {
-                    process_id_capacity =
-                        (list.NumberOfAssignedProcesses as usize).max(process_id_capacity * 2);
+                    process_id_capacity *= 2;
                 }
                 Err(e) => {
                     return Err(JobObjectError(format!(
@@ -161,7 +163,7 @@ impl JobHandle {
 }
 
 /// Process ids [JobHandle::process_ids] makes room for in its first query. Any value is correct,
-/// since a larger list is retried with the reported size. 16 fits a sub-agent and a few of its
+/// since a larger list is retried with twice the room. 16 fits a sub-agent and a few of its
 /// children in a single query.
 const INITIAL_PROCESS_ID_CAPACITY: usize = 16;
 
