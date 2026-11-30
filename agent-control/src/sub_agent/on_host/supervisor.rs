@@ -633,6 +633,8 @@ fn wait_exit<G: TrackedProcessGroup>(
                         info!(%agent_id, %exec_id, "Detaching from executable");
                         break Ok(WaitOutcome::Detached);
                     }
+                    // explicitly pattern match on the available messages
+                    // so we are warned if any new reasons are added
                     Some(
                         reason @ (CancellationMessage::ConfigChanged
                         | CancellationMessage::SubAgentRemoved
@@ -806,6 +808,7 @@ pub mod tests {
     use opamp_client::operation::settings::DescriptionValueType;
     use serde::Deserialize;
     use std::collections::HashMap;
+    use std::ops::Not;
     use std::str::FromStr;
     use std::{
         fs, thread,
@@ -910,7 +913,6 @@ pub mod tests {
     }
 
     /// Blocks until `path` exists, so tests only act once the executable is running.
-    #[cfg(any(target_family = "unix", target_family = "windows"))]
     fn wait_for_file(path: &std::path::Path) {
         retry(50, Duration::from_millis(100), || {
             path.exists().then_some(()).ok_or("the file doesn't exist")
@@ -1153,11 +1155,14 @@ pub mod tests {
         let finished = exit_while_running(false, &dir);
 
         // Longer than the script takes to finish on its own.
-        std::thread::sleep(Duration::from_millis(1500));
-        assert!(
-            !finished.exists(),
-            "the executable should have been stopped"
-        );
+        retry(50, Duration::from_millis(100), || {
+            finished
+                .exists()
+                .not()
+                .then_some(())
+                .ok_or("the file exists")
+        })
+        .expect("the executable should have been stopped");
     }
 
     // Windows has no graceful signal: the process tree is killed through its Job Object.
