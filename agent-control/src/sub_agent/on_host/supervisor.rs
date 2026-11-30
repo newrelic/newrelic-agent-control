@@ -36,6 +36,7 @@ use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, Trac
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
     NotStartedThreadContext, StartedThreadContext, ThreadCollectionStopperError,
+    ThreadCollectionStopperExt,
 };
 use fs::directory_manager::{DirectoryManager, DirectoryManagerFs};
 use fs::file::LocalFile;
@@ -199,16 +200,16 @@ where
             &onhost_config.packages,
         );
 
-        cancel_supervisor_threads(thread_contexts, CancellationMessage::ConfigChanged).map_err(
-            |err| {
+        thread_contexts
+            .stop(CancellationMessage::ConfigChanged)
+            .map_err(|err| {
                 if let Err(err) = &installation_result {
                     error!(
                         "Failure stopping supervisor. Note that installation also failed: {err}",
                     );
                 }
                 SupervisorError::Stop(err)
-            },
-        )?;
+            })?;
 
         installation_result.map_err(SupervisorError::Install)?;
 
@@ -248,7 +249,7 @@ where
     }
 
     fn stop(self, reason: CancellationMessage) -> Result<(), ThreadCollectionStopperError> {
-        cancel_supervisor_threads(self.thread_contexts, reason)
+        self.thread_contexts.stop(reason)
     }
 }
 
@@ -568,25 +569,6 @@ fn install_packages<PM: PackageManager>(
         debug!(%id, "Package successfully installed");
     }
     Ok(())
-}
-
-/// Helper to cancel supervisor threads with the given message, logging results
-fn cancel_supervisor_threads(
-    thread_contexts: Vec<StartedThreadContext<()>>,
-    message: CancellationMessage,
-) -> Result<(), ThreadCollectionStopperError> {
-    let errors = thread_contexts
-        .into_iter()
-        .map(|ctx| {
-            let thread_name = ctx.thread_name().to_string();
-            ctx.cancel_blocking(message)
-                .inspect(|_| info!(thread_name, "Thread stopped"))
-                .inspect_err(|e| error!("Stopping '{thread_name}': {e}"))
-        })
-        .filter_map(Result::err)
-        .collect();
-
-    ThreadCollectionStopperError::from_errors(errors)
 }
 
 /// How [`wait_exit`] finished.

@@ -6,7 +6,7 @@ use std::{
     thread::{JoinHandle, sleep},
     time::Duration,
 };
-use tracing::{debug, error, trace};
+use tracing::{debug, error, info, trace};
 
 const GRACEFUL_STOP_RETRY: u16 = 10;
 const GRACEFUL_STOP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
@@ -174,7 +174,7 @@ where
         trace!(thread = thread_name, "Joining");
 
         self.join_thread()
-            .inspect(|_| debug!("Thread {thread_name} stopped"))
+            .inspect(|_| info!(thread_name, "Thread stopped"))
             .inspect_err(|e| error!("Error stopping thread {thread_name}: {e}"))
     }
 }
@@ -184,15 +184,6 @@ where
 pub struct ThreadCollectionStopperError(Vec<ThreadContextStopperError>);
 
 impl ThreadCollectionStopperError {
-    /// Returns the error of each thread that could not be stopped, or `Ok` if there is none.
-    pub fn from_errors(errors: Vec<ThreadContextStopperError>) -> Result<(), Self> {
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(Self(errors))
-        }
-    }
-
     /// Returns the error of each thread that could not be stopped.
     pub fn errors(&self) -> &[ThreadContextStopperError] {
         &self.0
@@ -225,12 +216,16 @@ where
     I: IntoIterator<Item = StartedThreadContext>,
 {
     fn stop(self, reason: CancellationMessage) -> Result<(), ThreadCollectionStopperError> {
-        let errors = self
+        let errors: Vec<_> = self
             .into_iter()
             .filter_map(|thread| thread.cancel_blocking(reason).err())
             .collect();
 
-        ThreadCollectionStopperError::from_errors(errors)
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ThreadCollectionStopperError(errors))
+        }
     }
 }
 
