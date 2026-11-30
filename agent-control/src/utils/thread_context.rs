@@ -6,7 +6,7 @@ use std::{
     thread::{JoinHandle, sleep},
     time::Duration,
 };
-use tracing::{debug, error, info, trace};
+use tracing::{debug, error, trace};
 
 const GRACEFUL_STOP_RETRY: u16 = 10;
 const GRACEFUL_STOP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
@@ -174,7 +174,7 @@ where
         trace!(thread = thread_name, "Joining");
 
         self.join_thread()
-            .inspect(|_| info!(thread_name, "Thread stopped"))
+            .inspect(|_| debug!(thread_name, "Thread stopped"))
             .inspect_err(|e| error!("Error stopping thread {thread_name}: {e}"))
     }
 }
