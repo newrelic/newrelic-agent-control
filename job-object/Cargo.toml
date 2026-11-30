@@ -15,7 +15,6 @@ windows = { workspace = true, features = [
   "Wdk_System_SystemServices",
   "Win32_Foundation",
   "Win32_System_JobObjects",
-  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_Security",
   "Win32_Security_Authorization",
@@ -24,3 +23,4 @@ windows = { workspace = true, features = [
 [target.'cfg(windows)'.dev-dependencies]
 assert_matches = { workspace = true }
 rstest = { workspace = true }
+windows = { workspace = true, features = ["Win32_System_SystemServices"] }

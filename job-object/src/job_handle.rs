@@ -44,8 +44,11 @@ impl JobHandle {
         .map_err(|e| JobObjectError(format!("assigning process to JobObject: {e}")))
     }
 
-    /// Terminates all processes in the JobObject.
-    pub(crate) fn terminate(&self) -> Result<(), JobObjectError> {
+    /// Terminates all processes in the JobObject. It returns before they are gone: once
+    /// [JobHandle::accounting] reports no active process, none is left in the job, though each may
+    /// still be finishing its exit. The job stays usable afterwards, e.g. to make it temporary. An
+    /// opened job needs the `JOB_OBJECT_TERMINATE` right.
+    pub fn kill(&self) -> Result<(), JobObjectError> {
         unsafe { TerminateJobObject(*self.handle, 0) }
             .map_err(|e| JobObjectError(format!("terminating JobObject: {e}")))
     }
@@ -163,9 +166,9 @@ impl JobHandle {
 const INITIAL_PROCESS_ID_CAPACITY: usize = 16;
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::TemporaryJobObject;
+    use crate::{OnClose, TemporaryJobObject};
     use rstest::rstest;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -177,7 +180,7 @@ pub(crate) mod tests {
     #[case::one_process(1)]
     #[case::beyond_initial_capacity(INITIAL_PROCESS_ID_CAPACITY + 1)]
     fn test_accounting_and_process_ids(#[case] processes: usize) {
-        let job = TemporaryJobObject::new().unwrap();
+        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
         let children: Vec<Child> = (0..processes)
             .map(|_| {
                 let child = long_running_process();
@@ -196,44 +199,12 @@ pub(crate) mod tests {
         kill_and_wait(&job, children);
     }
 
-    #[test]
-    fn test_terminate_kills_the_descendants_that_joined_the_job() {
-        let job = TemporaryJobObject::new().unwrap();
-        let mut child = Command::new("cmd")
-            .args(["/C", "ping -n 16 127.0.0.1 >NUL"])
-            .spawn()
-            .unwrap();
-        job.assign_process(&child).unwrap();
-
-        let descendant_joined = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            job.accounting().unwrap().active_processes == 2
-        });
-        assert!(descendant_joined, "{:?}", job.accounting().unwrap());
-        let ids = job.process_ids().unwrap();
-        assert_eq!(ids.len(), 2, "{ids:?}");
-        assert!(ids.contains(&child.id()), "{ids:?}");
-
-        job.terminate().unwrap();
-
-        // The descendant is not a child of this process, so the job is the only way to see it exit.
-        let all_exited = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            job.accounting().unwrap().active_processes == 0
-        });
-        assert!(all_exited, "{:?}", job.accounting().unwrap());
-        assert!(
-            exits_within(&mut child, EXIT_TIMEOUT),
-            "process kept running"
-        );
-    }
-
     #[rstest]
     #[case::below_the_limit(2, true)]
     #[case::at_the_limit(1, false)]
     #[case::zero(0, false)]
     fn test_limit_active_processes(#[case] max: u32, #[case] accepts_another: bool) {
-        let job = TemporaryJobObject::new().unwrap();
+        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
         let first = long_running_process();
         job.assign_process(&first).unwrap();
 
@@ -249,7 +220,7 @@ pub(crate) mod tests {
     }
 
     /// `ping` runs for ~15s without a console, unlike `timeout` which exits right away without one.
-    pub(crate) fn long_running_process() -> Child {
+    fn long_running_process() -> Child {
         Command::new("ping")
             .args(["-n", "16", "127.0.0.1"])
             .stdout(Stdio::null())
@@ -258,9 +229,9 @@ pub(crate) mod tests {
     }
 
     /// How long a killed process gets to exit.
-    pub(crate) const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+    const EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-    pub(crate) fn exits_within(child: &mut Child, timeout: Duration) -> bool {
+    fn exits_within(child: &mut Child, timeout: Duration) -> bool {
         let step = Duration::from_millis(50);
         (0..timeout.as_millis() / step.as_millis()).any(|_| {
             if child.try_wait().is_ok_and(|status| status.is_some()) {
@@ -271,8 +242,8 @@ pub(crate) mod tests {
         })
     }
 
-    pub(crate) fn kill_and_wait(job: &JobHandle, mut children: Vec<Child>) {
-        job.terminate().unwrap();
+    fn kill_and_wait(job: &JobHandle, mut children: Vec<Child>) {
+        job.kill().unwrap();
         for child in &mut children {
             assert!(exits_within(child, EXIT_TIMEOUT), "process kept running");
         }

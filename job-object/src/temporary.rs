@@ -46,12 +46,6 @@ impl TemporaryJobObject {
         }
         Ok(job)
     }
-
-    /// Terminates all processes in the JobObject, consuming it so it cannot be used afterwards.
-    /// Dropping it then terminates the processes again, which is harmless since none are left.
-    pub fn kill(self) -> Result<(), JobObjectError> {
-        self.terminate()
-    }
 }
 
 impl Deref for TemporaryJobObject {
@@ -69,54 +63,7 @@ impl Drop for TemporaryJobObject {
             return;
         }
         let _ = self
-            .terminate()
-            .inspect_err(|err| error!(%err, "Fail to kill a JobObject"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::job_handle::tests::{EXIT_TIMEOUT, exits_within, long_running_process};
-
-    #[test]
-    fn test_kill_terminates_the_processes() {
-        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
-        let mut child = long_running_process();
-        job.assign_process(&child).unwrap();
-
-        job.kill().unwrap();
-
-        assert!(
-            exits_within(&mut child, EXIT_TIMEOUT),
-            "process kept running"
-        );
-    }
-
-    #[test]
-    fn test_drop_terminates_the_processes() {
-        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
-        let mut child = long_running_process();
-        job.assign_process(&child).unwrap();
-
-        drop(job);
-
-        assert!(
-            exits_within(&mut child, EXIT_TIMEOUT),
-            "process kept running"
-        );
-    }
-
-    #[test]
-    fn test_drop_leaves_the_processes_running_when_detaching() {
-        let job = TemporaryJobObject::new(OnClose::Detach).unwrap();
-        let mut child = long_running_process();
-        job.assign_process(&child).unwrap();
-
-        drop(job);
-
-        let exited = exits_within(&mut child, EXIT_TIMEOUT);
-        child.kill().unwrap();
-        assert!(!exited, "process was killed");
+            .kill()
+            .inspect_err(|err| error!("Failed to kill a JobObject: {err}"));
     }
 }

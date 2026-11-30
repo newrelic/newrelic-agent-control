@@ -1,32 +1,24 @@
 //! Helpers for the Job Object integration tests.
 
-use job_object::{JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
+use job_object::{
+    JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
+};
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
-use windows::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT,
-};
-use windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-};
-use windows::Win32::System::JobObjects::OpenJobObjectW;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::SystemServices::JOB_OBJECT_TERMINATE;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
-use windows::core::{HSTRING, Owned, PWSTR};
+use windows::core::Owned;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Standard right to delete an object, which [PermanentJobObject::make_temporary] needs.
 pub const DELETE: u32 = 0x0001_0000;
-/// Standard right to read the owner and DACL of an object.
-const READ_CONTROL: u32 = 0x0002_0000;
 
 /// A `ping` that runs for about a minute, longer than any test needs a process alive.
 pub const PING: &str = "ping -n 60 127.0.0.1";
@@ -65,18 +57,31 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 pub struct Processes(Vec<Owned<HANDLE>>);
 
 impl Processes {
-    /// Watches the processes in `pids`, skipping the ones that already exited.
-    pub fn watch(pids: &[u32]) -> Self {
-        let mut handles = Vec::new();
-        for &pid in pids {
-            let opened =
-                unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) };
-            if let Ok(handle) = opened {
-                // Safety: the handle was just opened and is owned here.
-                handles.push(unsafe { Owned::new(handle) });
+    /// Watches the processes currently in `job`.
+    ///
+    /// Each one is opened by pid and kept only if the job still lists it afterwards. An open handle
+    /// keeps its pid from being reused, so a listed pid is the process that was opened. A process
+    /// that exited before being opened, and whose pid went to an unrelated process, is not in the
+    /// job, so it is never watched, nor terminated on drop.
+    pub fn in_job(job: &JobHandle) -> Self {
+        let opened = open_processes(&job.process_ids().unwrap());
+        let still_in_job = job.process_ids().unwrap();
+        let mut watched = Vec::new();
+        for (pid, handle) in opened {
+            if still_in_job.contains(&pid) {
+                watched.push(handle);
             }
         }
-        Self(handles)
+        Self(watched)
+    }
+
+    /// Watches `child`, whose own handle keeps its pid from being reused.
+    pub fn of_child(child: &Child) -> Self {
+        let mut watched = Vec::new();
+        for (_, handle) in open_processes(&[child.id()]) {
+            watched.push(handle);
+        }
+        Self(watched)
     }
 
     /// Number of watched processes.
@@ -94,6 +99,20 @@ impl Processes {
         }
         running
     }
+}
+
+/// Opens the processes in `pids` to wait for and terminate them, skipping the ones that already
+/// exited.
+fn open_processes(pids: &[u32]) -> Vec<(u32, Owned<HANDLE>)> {
+    let mut opened = Vec::new();
+    for &pid in pids {
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) };
+        if let Ok(handle) = handle {
+            // Safety: the handle was just opened and is owned here.
+            opened.push((pid, unsafe { Owned::new(handle) }));
+        }
+    }
+    opened
 }
 
 impl Drop for Processes {
@@ -142,44 +161,4 @@ impl Drop for TestJobName {
 pub fn unique_job_name(tag: &str) -> JobName {
     let exec_id = format!("{tag}-{}", std::process::id());
     JobName::for_executable("integration-test", &exec_id).unwrap()
-}
-
-/// Owner and DACL of the job `name` as SDDL, using the aliases Windows knows, e.g. `SY` for SYSTEM.
-pub fn owner_and_dacl(name: &JobName) -> String {
-    let handle = unsafe { OpenJobObjectW(READ_CONTROL, false, &HSTRING::from(name.as_ref())) }
-        .expect("opening the job to read its security descriptor");
-    // Safety: the handle was just opened and is owned here.
-    let handle = unsafe { Owned::new(handle) };
-
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    let status = unsafe {
-        GetSecurityInfo(
-            *handle,
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            None,
-            None,
-            Some(&mut descriptor),
-        )
-    };
-    assert_eq!(status, ERROR_SUCCESS, "reading the security descriptor");
-
-    let mut sddl = PWSTR::null();
-    let converted = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            descriptor,
-            SDDL_REVISION_1,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut sddl,
-            None,
-        )
-    };
-    let text = converted.map(|()| String::from_utf16_lossy(unsafe { sddl.as_wide() }));
-    unsafe {
-        LocalFree(Some(HLOCAL(sddl.0.cast())));
-        LocalFree(Some(HLOCAL(descriptor.0)));
-    }
-    text.expect("converting the security descriptor to SDDL")
 }

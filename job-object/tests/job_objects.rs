@@ -21,16 +21,16 @@ mod helpers;
 
 use assert_matches::assert_matches;
 use helpers::{
-    DELETE, PING, Processes, TestJobName, gated_cmd, owner_and_dacl, release, unique_job_name,
-    wait_until,
+    DELETE, PING, Processes, TestJobName, gated_cmd, release, unique_job_name, wait_until,
 };
 use job_object::{
-    JobAccounting, JobHandle, JobName, PermanentJobObject, PrivilegeError,
+    JobAccounting, JobHandle, JobName, OnClose, PermanentJobObject, PrivilegeError,
     SE_CREATE_PERMANENT_PRIVILEGE, TemporaryJobObject, enable_privilege,
 };
 use rstest::rstest;
 use std::any::Any;
 use std::process::Child;
+use std::time::Duration;
 use windows::Win32::System::SystemServices::{
     JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
 };
@@ -71,12 +71,12 @@ fn grow_tree_in(job: &JobHandle, tree: Tree) -> (Child, Processes) {
     });
     let pids = job.process_ids().unwrap();
     assert!(pids.contains(&root.id()), "{pids:?}");
-    (root, Processes::watch(&pids))
+    (root, Processes::in_job(job))
 }
 
 #[test]
 fn kill_terminates_every_generation_of_the_tree() {
-    let job = TemporaryJobObject::new().unwrap();
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let (_root, tree) = grow_tree_in(&job, three_generations());
 
     job.kill().unwrap();
@@ -87,7 +87,7 @@ fn kill_terminates_every_generation_of_the_tree() {
 
 #[test]
 fn dropping_a_temporary_job_terminates_its_tree() {
-    let job = TemporaryJobObject::new().unwrap();
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
 
     drop(job);
@@ -96,8 +96,20 @@ fn dropping_a_temporary_job_terminates_its_tree() {
 }
 
 #[test]
+fn dropping_a_detaching_temporary_job_leaves_its_tree_running() {
+    let job = TemporaryJobObject::new(OnClose::Detach).unwrap();
+    let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
+
+    drop(job);
+
+    // Nothing terminates the tree, not even late: only the handles of the test reach it now.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(tree.running(), 2);
+}
+
+#[test]
 fn an_orphaned_grandchild_stays_in_the_job() {
-    let job = TemporaryJobObject::new().unwrap();
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     // `start /B` runs `ping` without waiting for it, so `cmd` exits and leaves it orphaned.
     let mut child = gated_cmd(&format!("start /B {PING}"));
     job.assign_process(&child).unwrap();
@@ -120,7 +132,7 @@ fn an_orphaned_grandchild_stays_in_the_job() {
     );
     let pids = job.process_ids().unwrap();
     assert!(!pids.contains(&child.id()), "{pids:?}");
-    let orphan = Processes::watch(&pids);
+    let orphan = Processes::in_job(&job);
 
     job.kill().unwrap();
 
@@ -129,7 +141,7 @@ fn an_orphaned_grandchild_stays_in_the_job() {
 
 #[test]
 fn processes_in_the_job_cannot_start_children_beyond_the_limit() {
-    let job = TemporaryJobObject::new().unwrap();
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let mut child = gated_cmd(PING);
     job.assign_process(&child).unwrap();
 
@@ -145,7 +157,7 @@ fn processes_in_the_job_cannot_start_children_beyond_the_limit() {
 
 #[test]
 fn a_tree_that_keeps_spawning_is_stopped_by_limiting_it_before_killing_it() {
-    let job = TemporaryJobObject::new().unwrap();
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let mut child = gated_cmd("for /L %i in (1,1,600) do @ping -n 2 127.0.0.1");
     job.assign_process(&child).unwrap();
     release(&mut child);
@@ -153,18 +165,19 @@ fn a_tree_that_keeps_spawning_is_stopped_by_limiting_it_before_killing_it() {
         job.accounting().unwrap().total_processes >= 3
     });
 
-    // From here no process can join, so the processes listed are all the job will ever have.
     job.limit_active_processes(0).unwrap();
-    let tree = Processes::watch(&job.process_ids().unwrap());
     job.kill().unwrap();
 
-    wait_until("every process of the tree to exit", || tree.running() == 0);
+    // The limit keeps new processes out, so once empty the job stays empty.
+    wait_until("the job to have no active process", || {
+        job.accounting().unwrap().active_processes == 0
+    });
 }
 
 #[test]
 fn killing_one_job_leaves_another_running() {
-    let killed = TemporaryJobObject::new().unwrap();
-    let kept = TemporaryJobObject::new().unwrap();
+    let killed = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let kept = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let (_killed_root, killed_tree) = grow_tree_in(&killed, child_and_grandchild());
     let (_kept_root, kept_tree) = grow_tree_in(&kept, child_and_grandchild());
 
@@ -237,6 +250,10 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_as_root() {
     adopted.limit_active_processes(0).unwrap();
     adopted.kill().unwrap();
 
+    wait_until("the job to have no active process", || {
+        adopted.accounting().unwrap().active_processes == 0
+    });
+    // The job stops counting a process slightly before the process has fully exited.
     wait_until("every process of the tree to exit", || tree.running() == 0);
 }
 
@@ -288,32 +305,7 @@ fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
 
 fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {
     let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name.as_ref())) };
-    // Safety: the handle was just created and is owned here.
     Box::new(unsafe { Owned::new(event.unwrap()) })
-}
-
-#[test]
-#[ignore = "requires root"]
-fn a_permanent_job_grants_access_only_to_system_and_its_owner_as_root() {
-    let name = TestJobName::new("descriptor");
-    let _job = PermanentJobObject::new(&name).unwrap();
-
-    let sddl = owner_and_dacl(&name);
-
-    let (owner, dacl) = sddl
-        .strip_prefix("O:")
-        .and_then(|rest| rest.split_once("D:"))
-        .unwrap_or_else(|| panic!("unexpected SDDL {sddl}"));
-    // `P`: the DACL is protected, so no inherited entry can grant more access.
-    assert!(dacl.starts_with("P("), "{sddl}");
-    let trustees: Vec<&str> = dacl
-        .split(['(', ')'])
-        .filter_map(|ace| ace.rsplit_once(';').map(|(_, trustee)| trustee))
-        .collect();
-    assert!(trustees.contains(&"SY"), "{sddl}");
-    for trustee in trustees {
-        assert!(trustee == "SY" || trustee == owner, "{sddl}");
-    }
 }
 
 /// An operation of the public API that needs an access right on an opened job.
@@ -345,7 +337,7 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_as_root(
     let _job = PermanentJobObject::new(&name).unwrap();
     let opened = PermanentJobObject::open(&name, access).unwrap().unwrap();
     let mut process = gated_cmd(PING);
-    let cleanup = Processes::watch(&[process.id()]);
+    let cleanup = Processes::of_child(&process);
 
     let mut allowed = Vec::new();
     if opened.accounting().is_ok() && opened.process_ids().is_ok() {
