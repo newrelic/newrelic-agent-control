@@ -1,6 +1,6 @@
 //! Windows Job Object wrapper for terminating a process and its descendants as a group, plus the
-//! permanent named Job Objects that track sub-agents and the token privilege handling needed to
-//! create them.
+//! permanent named Job Objects that keep tracking their processes after this process exits and the
+//! token privilege handling needed to create them.
 //!
 //! The crate is empty on non-windows targets.
 

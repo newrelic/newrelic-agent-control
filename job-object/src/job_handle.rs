@@ -46,7 +46,7 @@ impl JobHandle {
 
     /// Terminates all processes in the JobObject. It returns before they are gone: once
     /// [JobHandle::accounting] reports no active process, none is left in the job, though each may
-    /// still be finishing its exit. The job stays usable afterwards, e.g. to make it temporary. An
+    /// still be finishing its exit. The job stays usable afterwards, e.g. to be terminated again. An
     /// opened job needs the `JOB_OBJECT_TERMINATE` right.
     pub fn terminate_processes(&self) -> Result<(), JobObjectError> {
         unsafe { TerminateJobObject(*self.handle, 0) }
