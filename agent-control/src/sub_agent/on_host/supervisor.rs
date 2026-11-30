@@ -1080,8 +1080,15 @@ pub mod tests {
                 .to_vec(),
             ),
         };
-        let executable_data =
-            vec![ExecutableData::new("exiting".to_string(), bin.to_string()).with_args(args)];
+        #[cfg_attr(target_family = "unix", allow(unused_mut))]
+        let mut exiting =
+            ExecutableData::new("exiting".to_string(), bin.to_string()).with_args(args);
+        // `ping` ignores CTRL_BREAK_EVENT, so the stop relies on the forced kill after the timeout.
+        #[cfg(target_family = "windows")]
+        {
+            exiting.shutdown_timeout = Duration::from_millis(200);
+        }
+        let executable_data = vec![exiting];
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("exit-agent").unwrap(),
