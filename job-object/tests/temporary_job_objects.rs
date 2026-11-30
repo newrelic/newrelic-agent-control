@@ -33,6 +33,27 @@ fn terminating_the_processes_reaches_every_generation_of_the_tree() {
 }
 
 #[test]
+fn terminating_the_processes_again_reaches_the_ones_that_joined_since() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let (_first_root, first_tree) = grow_tree_in(&job, child_and_grandchild());
+    job.terminate_processes().unwrap();
+    wait_until("every process of the first tree to exit", || {
+        first_tree.running() == 0
+    });
+
+    // A call on a job with no process left succeeds, and the job stays usable.
+    job.terminate_processes().unwrap();
+    let (_second_root, second_tree) = grow_tree_in(&job, child_and_grandchild());
+
+    // The earlier calls only reached the processes in the job at that moment.
+    assert_eq!(second_tree.running(), 2);
+    job.terminate_processes().unwrap();
+    wait_until("every process of the second tree to exit", || {
+        second_tree.running() == 0
+    });
+}
+
+#[test]
 fn dropping_a_temporary_job_terminates_its_tree() {
     let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());

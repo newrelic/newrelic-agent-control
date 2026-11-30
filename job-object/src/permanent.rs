@@ -286,7 +286,7 @@ mod tests {
 
     /// Job name unique to the test `tag` and this test process.
     fn test_job_name(tag: &str) -> JobName {
-        JobName::for_executable("test", &format!("{tag}-{}", std::process::id())).unwrap()
+        JobName::try_from(format!("test-{tag}-{}", std::process::id())).unwrap()
     }
 
     /// Owner and DACL of the job, as SDDL.

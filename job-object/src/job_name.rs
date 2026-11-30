@@ -1,30 +1,71 @@
-//! Names of the permanent Job Objects that track the executables of the sub-agents.
+//! Job Object naming rules.
+//!
+//! Windows names objects like file paths, with `\` between directories: `Global\nr-ac-a\b` would
+//! be the object `b` inside a directory `nr-ac-a`, which doesn't exist, so creating it fails.
+//! The name is also passed to Windows as a NUL-terminated string, so a NUL would cut it short.
+//! Names are restricted to ASCII alphanumerics, `-` and `_`, which rules out both. Windows accepts
+//! names far longer than [`MAX_LEN`]; the limit keeps them as short as the cgroup names of the
+//! Linux tracker.
+//!
+//! Every job is created under the [`PREFIX`], so each name maps to `Global\nr-ac-<name>`:
+//!
+//! ```text
+//! \BaseNamedObjects\     the `Global\` namespace, shared by all sessions
+//! ├── nr-ac-<name-a>     one job per JobName
+//! └── nr-ac-<name-b>
+//! ```
+//!
+//! The prefix keeps the jobs apart from the objects other software creates in that namespace.
 
-use crate::job_handle::JobObjectError;
 use std::fmt::{Display, Formatter};
 
-/// Name of a named Job Object tracking an executable of a sub-agent:
-/// `Global\nr-ac-<agent_id>.<exec_id>`, in the namespace shared by all sessions.
+/// Prefix of the name of every job, in the `Global\` namespace shared by all sessions.
+const PREFIX: &str = r"Global\nr-ac-";
+
+/// Maximum length of a name, without the [`PREFIX`].
+const MAX_LEN: usize = 200;
+
+/// The given string is not a valid [JobName].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid JobObject name '{name}': {reason}")]
+pub struct InvalidJobName {
+    pub(crate) name: String,
+    pub(crate) reason: &'static str,
+}
+
+/// Name of a named Job Object, located at `Global\nr-ac-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName(String);
 
-impl JobName {
-    const PREFIX: &str = r"Global\nr-ac-";
+/// Validates the name. It must be made of ASCII alphanumerics, `-` and `_`, and can't be empty.
+impl TryFrom<String> for JobName {
+    type Error = InvalidJobName;
 
-    /// Returns and validates the name of the job tracking the executable `exec_id` of the sub-agent `agent_id`.
-    pub fn for_executable(agent_id: &str, exec_id: &str) -> Result<Self, JobObjectError> {
-        let agent_id_is_valid =
-            !agent_id.is_empty() && !agent_id.contains('\\') && !agent_id.contains('.');
-        let exec_id_is_valid = !exec_id.is_empty() && !exec_id.contains('\\');
-        if !agent_id_is_valid || !exec_id_is_valid {
-            return Err(JobObjectError(format!(
-                "invalid JobObject name for agent '{agent_id}' and executable '{exec_id}'"
-            )));
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let maybe_error = match name.as_str() {
+            "" => Some("name is empty"),
+            n if n.len() > MAX_LEN => Some("name is too long"),
+            n if !n.chars().all(is_valid_char) => {
+                Some("only ASCII alphanumerics, `-` and `_` are allowed")
+            }
+            _ => None,
+        };
+        match maybe_error {
+            None => Ok(Self(format!("{PREFIX}{name}"))),
+            Some(reason) => Err(InvalidJobName { name, reason }),
         }
-        Ok(Self(format!("{}{agent_id}.{exec_id}", Self::PREFIX)))
     }
 }
 
+impl TryFrom<&str> for JobName {
+    type Error = InvalidJobName;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        Self::try_from(name.to_string())
+    }
+}
+
+/// The full name of the object, e.g. `Global\nr-ac-<name>`.
 impl AsRef<str> for JobName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -37,35 +78,40 @@ impl Display for JobName {
     }
 }
 
+fn is_valid_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assert_matches::assert_matches;
     use rstest::rstest;
 
     #[rstest]
-    #[case::simple("nr-infra", "newrelic-infra", r"Global\nr-ac-nr-infra.newrelic-infra")]
-    #[case::dotted_executable("nr-infra", "a.b", r"Global\nr-ac-nr-infra.a.b")]
-    fn test_job_name_for_executable(
-        #[case] agent_id: &str,
-        #[case] exec_id: &str,
-        #[case] expected: &str,
-    ) {
-        let name = JobName::for_executable(agent_id, exec_id).unwrap();
+    #[case::plain("agent", r"Global\nr-ac-agent")]
+    #[case::composed("my-agent_1_exec", r"Global\nr-ac-my-agent_1_exec")]
+    fn valid_names(#[case] name: &str, #[case] expected: &str) {
+        let name = JobName::try_from(name).unwrap();
         assert_eq!(name.as_ref(), expected);
         assert_eq!(name.to_string(), expected);
     }
 
     #[rstest]
-    #[case::empty_agent("", "exec")]
-    #[case::agent_with_path_separator(r"nested\agent", "exec")]
-    #[case::agent_with_dot("agent.x", "exec")]
-    #[case::empty_executable("agent", "")]
-    #[case::executable_with_path_separator("agent", r"nested\exec")]
-    fn test_job_name_rejects_invalid_ids(#[case] agent_id: &str, #[case] exec_id: &str) {
-        let err = JobName::for_executable(agent_id, exec_id).unwrap_err();
-        assert_eq!(
-            err.to_string(),
-            format!("invalid JobObject name for agent '{agent_id}' and executable '{exec_id}'")
-        );
+    #[case::empty("")]
+    #[case::dot("a.b")]
+    #[case::backslash(r"agent\exec")]
+    #[case::namespace(r"Local\agent")]
+    #[case::space("my agent")]
+    #[case::non_ascii("agénte")]
+    #[case::nul("a\0b")]
+    #[case::too_long(&"a".repeat(MAX_LEN + 1))]
+    fn invalid_names(#[case] name: &str) {
+        assert_matches!(JobName::try_from(name), Err(InvalidJobName { .. }));
+    }
+
+    #[test]
+    fn max_length_is_accepted() {
+        JobName::try_from("a".repeat(MAX_LEN)).unwrap();
     }
 }

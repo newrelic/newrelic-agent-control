@@ -167,8 +167,7 @@ impl Drop for TestJobName {
 
 /// Job name for the test `tag`, unique across test processes.
 pub fn unique_job_name(tag: &str) -> JobName {
-    let exec_id = format!("{tag}-{}", std::process::id());
-    JobName::for_executable("integration-test", &exec_id).unwrap()
+    JobName::try_from(format!("integration-test-{tag}-{}", std::process::id())).unwrap()
 }
 
 /// A process tree started by [gated_cmd]: the script of its root, and how many processes it has
