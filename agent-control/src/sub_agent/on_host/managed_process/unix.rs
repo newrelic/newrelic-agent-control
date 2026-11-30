@@ -1,6 +1,5 @@
 use super::spawned_process::error::CommandError;
-use super::spawned_process::os_process::OsProcess;
-use super::{ProcessState, SupervisedProcess};
+use super::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -8,23 +7,13 @@ use nix::unistd::Pid;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
-use tracing::warn;
+use tracing::{debug, warn};
 
 impl<G: TrackedProcessGroup> SupervisedProcess<G> {
-    /// Supervises a process just spawned by this run. The `Child` handle is dropped on return, the
-    /// process keeps running and is managed by its pid alone.
-    pub(super) fn from_started(os_process: OsProcess<G>) -> Result<Self, CommandError> {
-        Ok(Self {
-            pid: os_process.get_pid(),
-            agent_id: os_process.agent_id().clone(),
-            shutdown_timeout: os_process.shutdown_timeout(),
-            group: os_process.into_group(),
-        })
-    }
-
     /// Non-blocking check of whether the process has exited. Uses `WNOHANG` so `waitpid` returns
     /// immediately; any status that isn't a clean exit or signal termination is treated as still
-    /// running, including ptrace stops and `ECHILD` (adopted/re-parented processes).
+    /// running, including ptrace stops. `ECHILD` (adopted/re-parented processes) is answered by
+    /// the process group.
     pub fn try_wait(self) -> ProcessState<G> {
         let pid = Pid::from_raw(self.pid as i32);
         // waitpid(2) with WNOHANG can return ECHILD, EINTR, or EINVAL; see
@@ -38,10 +27,13 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 ProcessState::Running(self)
             }
             Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => {
-                ProcessState::Exited(Self::raw_exit_status(status))
+                // The process is reaped, so nothing it left behind is a zombie of the group.
+                if let Err(err) = self.group.kill() {
+                    warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
+                }
+                ProcessState::Exited(Self::process_exit(status))
             }
-            // Not our child: its exit cannot be observed.
-            Err(nix::errno::Errno::ECHILD) => ProcessState::Running(self),
+            Err(nix::errno::Errno::ECHILD) => self.try_wait_not_child(),
             // Remaining errors evaluate to considering the process to be still running,
             // a safer outcome than risking having orphan processes around treated as
             // stopped, incurring in re-spawn, double-handling, resource leaks and other
@@ -62,6 +54,25 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
+    /// Liveness of a process that is not our child, whose exit `waitpid` cannot observe: it runs
+    /// while its group still reports it as the main process. A failed lookup keeps it running,
+    /// the safer outcome, as for the `waitpid` errors above.
+    fn try_wait_not_child(self) -> ProcessState<G> {
+        match self.group.is_leader(self.pid) {
+            Ok(true) => ProcessState::Running(self),
+            Err(err) => {
+                debug!(pid = self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
+                ProcessState::Running(self)
+            }
+            Ok(false) => {
+                if let Err(err) = self.group.kill() {
+                    warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
+                }
+                ProcessState::Exited(ProcessExit::Unknown)
+            }
+        }
+    }
+
     /// Sends SIGTERM to the entire process group. ESRCH (already gone) is treated as success.
     ///
     /// The sub-agent is spawned as its own process group leader (pgid = pid), so negating the
@@ -73,31 +84,47 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Sends SIGKILL and blocks until the process exits.
-    pub(super) fn force_kill(self) -> Result<ExitStatus, CommandError> {
+    /// Sends SIGKILL, waits for the process if it is our child, then kills what is left in its group.
+    /// An adopted process is not our child, so the wait returns right away and the group kill is
+    /// what waits for it to go. The group goes after reaping the process, since a zombie still
+    /// counts as a member.
+    pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
         let pid = Pid::from_raw(self.pid as i32);
         match kill(pid, Signal::SIGKILL) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => self.wait(),
-            Err(e) => Err(CommandError::IOError(io::Error::from(e))),
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => {
+                let exit_status = self.wait();
+                if let Err(err) = self.group.kill() {
+                    warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
+                }
+                exit_status
+            }
+            Err(e) => {
+                if let Err(err) = self.group.kill() {
+                    warn!(agent_id = %self.agent_id, "Failed to kill the process group after failing to force kill the executable: {err}");
+                }
+                Err(CommandError::IOError(io::Error::from(e)))
+            }
         }
     }
 
     /// Blocks until the process exits. `EINTR` (signal interrupted the syscall) restarts the wait
-    /// rather than surfacing an error, matching the POSIX idiom for restartable waits.
-    pub(super) fn wait(self) -> Result<ExitStatus, CommandError> {
+    /// rather than surfacing an error, matching the POSIX idiom for restartable waits. A process
+    /// that is not our child (`ECHILD`) cannot be waited for: its exit is unknown.
+    pub(super) fn wait(&self) -> Result<ProcessExit, CommandError> {
         let pid = Pid::from_raw(self.pid as i32);
         loop {
             match waitpid(pid, None) {
-                Ok(status) => break Ok(Self::raw_exit_status(status)),
+                Ok(status) => break Ok(Self::process_exit(status)),
+                Err(nix::errno::Errno::ECHILD) => break Ok(ProcessExit::Unknown),
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(e) => break Err(CommandError::IOError(io::Error::from(e))),
             }
         }
     }
 
-    /// Converts a nix `WaitStatus` into a `std::process::ExitStatus` by reconstructing the raw
-    /// waitpid status word that `ExitStatus::from_raw` expects.
-    fn raw_exit_status(status: nix::sys::wait::WaitStatus) -> ExitStatus {
+    /// Converts a nix `WaitStatus` into a [`ProcessExit`] by reconstructing the raw waitpid status
+    /// word that `ExitStatus::from_raw` expects.
+    fn process_exit(status: nix::sys::wait::WaitStatus) -> ProcessExit {
         let raw = match status {
             // Normal exit: exit code occupies bits 8–15.
             WaitStatus::Exited(_, code) => (code & 0xFF) << 8,
@@ -107,32 +134,39 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             }
             _ => 0,
         };
-        ExitStatus::from_raw(raw)
+        ProcessExit::Status(ExitStatus::from_raw(raw))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_control::agent_id::AgentID;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-    use crate::sub_agent::on_host::managed_process::spawned_process::os_process::OsProcessConfig;
-    use crate::sub_agent::on_host::process_group_tracker::PassthroughProcessGroup;
+    use crate::sub_agent::on_host::process_group_tracker::tests::{
+        CountingProcessGroup, CountingProcessGroupTracker, Leadership,
+    };
+    use crate::sub_agent::on_host::process_group_tracker::{
+        PassthroughProcessGroupTracker, ProcessGroupTracker,
+    };
+    use crate::utils::retry::retry;
+    use nix::errno::Errno;
     use nix::unistd::getpgid;
+    use std::process::Command;
+    use std::time::Duration;
 
-    fn spawn(bin: &str, args: &[&str]) -> SupervisedProcess<PassthroughProcessGroup> {
-        SupervisedProcess::spawn(OsProcessConfig::new(
-            "test".to_string().try_into().unwrap(),
-            &ExecutableData {
-                id: "test".to_string(),
-                bin: bin.to_string(),
-                args: args.iter().map(|a| a.to_string()).collect(),
-                env: Default::default(),
-                restart_policy: Default::default(),
-                shutdown_timeout: Default::default(),
-            },
+    fn spawn(
+        bin: &str,
+        args: &[&str],
+    ) -> SupervisedProcess<<PassthroughProcessGroupTracker as ProcessGroupTracker>::Group> {
+        let executable = ExecutableData::new("test".to_string(), bin.to_string())
+            .with_args(args.iter().map(|arg| arg.to_string()).collect());
+        SupervisedProcess::start(
+            &PassthroughProcessGroupTracker,
+            &AgentID::AgentControl,
+            &executable,
             None,
-            PassthroughProcessGroup,
-        ))
+        )
         .unwrap()
     }
 
@@ -156,5 +190,110 @@ mod tests {
         waitpid(Pid::from_raw(process.pid as i32), None).unwrap();
 
         assert!(process.graceful_signal().is_ok());
+    }
+
+    /// A running process that is not a child of this test: its parent already exited. It stays in
+    /// the process group of that parent, so `SIGTERM` to its own group does not reach it.
+    fn start_process_that_is_not_our_child() -> u32 {
+        let output = Command::new("sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    /// Waits for the process to be gone, which includes being reaped by its new parent.
+    fn wait_until_gone(pid: u32) {
+        retry(50, Duration::from_millis(100), || {
+            match kill(Pid::from_raw(pid as i32), None) {
+                Err(Errno::ESRCH) => Ok(()),
+                _ => Err(format!("process {pid} still exists")),
+            }
+        })
+        .unwrap();
+    }
+
+    fn adopt(
+        pid: u32,
+        leadership: Leadership,
+    ) -> (
+        CountingProcessGroupTracker,
+        SupervisedProcess<CountingProcessGroup>,
+    ) {
+        let tracker = CountingProcessGroupTracker::adopting(pid, leadership);
+        let process = SupervisedProcess::start(
+            &tracker,
+            &AgentID::AgentControl,
+            &ExecutableData {
+                shutdown_timeout: Duration::from_millis(200),
+                ..ExecutableData::new("test".to_string(), "sleep".to_string())
+            },
+            None,
+        )
+        .unwrap();
+        (tracker, process)
+    }
+
+    #[test]
+    fn adopted_process_stays_running_while_the_group_reports_the_leader() {
+        let pid = start_process_that_is_not_our_child();
+        let (tracker, process) = adopt(pid, Leadership::Is(true));
+
+        let state = process.try_wait();
+
+        assert!(matches!(state, ProcessState::Running(_)));
+        assert_eq!(tracker.kills(), 0);
+        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+    }
+
+    #[test]
+    fn adopted_process_stays_running_when_the_leader_lookup_fails() {
+        let pid = start_process_that_is_not_our_child();
+        let (tracker, process) = adopt(pid, Leadership::Fails);
+
+        let state = process.try_wait();
+
+        assert!(matches!(state, ProcessState::Running(_)));
+        assert_eq!(tracker.kills(), 0);
+        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+    }
+
+    #[test]
+    fn adopted_process_exits_with_unknown_status_when_the_leader_is_gone() {
+        let pid = start_process_that_is_not_our_child();
+        let (tracker, process) = adopt(pid, Leadership::Is(false));
+
+        let state = process.try_wait();
+
+        assert!(matches!(state, ProcessState::Exited(ProcessExit::Unknown)));
+        assert_eq!(tracker.kills(), 1);
+        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+    }
+
+    #[test]
+    fn waiting_a_process_that_is_not_our_child_returns_unknown() {
+        let pid = start_process_that_is_not_our_child();
+        let (_tracker, process) = adopt(pid, Leadership::NotSupported);
+
+        let exit = process.wait().unwrap();
+
+        assert_eq!(exit, ProcessExit::Unknown);
+        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+    }
+
+    #[test]
+    fn shutting_down_an_adopted_process_terminates_it_and_removes_the_group() {
+        let pid = start_process_that_is_not_our_child();
+        let (tracker, process) = adopt(pid, Leadership::WhileProcessExists);
+
+        let exit = process.shutdown().unwrap();
+
+        assert_eq!(exit, ProcessExit::Unknown);
+        wait_until_gone(pid);
+        assert_eq!(tracker.kills(), 1);
     }
 }

@@ -7,7 +7,10 @@ use std::process::{Child, Command};
 #[cfg(target_family = "unix")]
 mod unix;
 #[cfg(target_family = "unix")]
-pub use unix::{PassthroughProcessGroup, PassthroughProcessGroupTracker};
+pub use unix::{
+    CgroupProcessGroup, CgroupTracker, PassthroughProcessGroup, PassthroughProcessGroupTracker,
+    UnixProcessGroup, UnixProcessGroupTracker,
+};
 
 #[cfg(target_family = "windows")]
 mod windows;
@@ -15,24 +18,29 @@ mod windows;
 pub use windows::{JobObjectProcessGroup, JobObjectProcessGroupTracker};
 
 #[cfg(target_family = "unix")]
-pub type PlatformProcessGroupTracker = PassthroughProcessGroupTracker;
+pub type PlatformProcessGroupTracker = UnixProcessGroupTracker;
 #[cfg(target_family = "windows")]
 pub type PlatformProcessGroupTracker = JobObjectProcessGroupTracker;
 
-/// The tracker of the current platform. With `detach_on_stop`, the processes of an executable are
-/// not killed when Agent Control exits (Job Objects are the only trackers that would do it).
-#[cfg_attr(target_family = "unix", allow(unused_variables))] // unneeded for unix process tracker
-pub fn platform_process_group_tracker(detach_on_stop: bool) -> PlatformProcessGroupTracker {
-    #[cfg(target_family = "windows")]
-    let on_close_cfg = if detach_on_stop {
-        job_object::OnClose::Detach
-    } else {
-        job_object::OnClose::Kill
-    };
-
+/// The tracker of the current platform. With `detach_on_stop` the processes of an executable must
+/// survive Agent Control exiting: on Unix they are kept in cgroups, which are left in place on
+/// exit, and on Windows their Job Objects do not kill them on close. Without it the Unix
+/// processes are not tracked. A host that cannot support the tracker fails here.
+pub fn platform_process_group_tracker(
+    detach_on_stop: bool,
+) -> Result<PlatformProcessGroupTracker, ProcessGroupTrackerError> {
     cfg_select! {
-        target_family = "windows" => JobObjectProcessGroupTracker::new(on_close_cfg),
-        target_family = "unix" => PassthroughProcessGroupTracker
+        target_family = "windows" => Ok(JobObjectProcessGroupTracker::new(if detach_on_stop {
+            job_object::OnClose::Detach
+        } else {
+            job_object::OnClose::Kill
+        })),
+        target_family = "unix" => {
+            if !detach_on_stop {
+                return Ok(UnixProcessGroupTracker::default());
+            }
+            CgroupTracker::detect().map(UnixProcessGroupTracker::Cgroup)
+        }
     }
 }
 
@@ -57,44 +65,43 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
         agent_id: &AgentID,
         exec_id: &str,
     ) -> Result<Self::Group, ProcessGroupTrackerError>;
-
-    // Planned (adoption): the process of a previous Agent Control run to keep supervising for the
-    // executable, `None` if it has to be spawned. Job Objects are anonymous, so their tracker
-    // always returns `None`.
-    //
-    // fn adopt(
-    //     &self,
-    //     agent_id: &AgentID,
-    //     exec_data: &ExecutableData,
-    // ) -> Option<AdoptConfig<Self::Group>>;
 }
 
 /// The processes of one executable, kept together by the operating system.
 pub trait TrackedProcessGroup {
-    /// Starts the command as a member of the group.
+    /// Starts the command as a member of the group. On Unix the process leads a new process
+    /// group (its process group id is its pid), so signals to that group reach its descendants
+    /// without reaching Agent Control.
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
 
     /// Kills every member and removes the group.
     fn kill(self) -> Result<(), ProcessGroupTrackerError>;
 
-    // Planned (adoption), used to inspect and stop the group of a previous run. Trackers that
-    // cannot answer return an explicit "not supported" error.
-    //
-    // /// Process the executable was started as, `None` if it is gone.
-    // fn leader(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
-    //
-    // fn has_members(&self) -> Result<bool, ProcessGroupTrackerError>;
-    //
-    // /// Asks every member to stop, without waiting for them.
-    // fn terminate(&self) -> Result<(), ProcessGroupTrackerError>;
+    /// The process a previous Agent Control run started for the executable and that is still
+    /// running, to keep supervising it instead of spawning another. `None` if it has to be
+    /// spawned. Groups that cannot be found again, like the anonymous Job Objects, never adopt.
+    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
+
+    /// Whether `pid` is still the process the executable was started as. Trackers that cannot
+    /// answer return an explicit "not supported" error.
+    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError>;
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::sub_agent::on_host::managed_process::SupervisedProcess;
+    use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-    use crate::sub_agent::on_host::managed_process::spawned_process::os_process::OsProcessConfig;
     use std::path::PathBuf;
+
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn platform_tracker_does_not_track_without_detaching() {
+        let tracker = platform_process_group_tracker(false).unwrap();
+
+        assert!(matches!(tracker, UnixProcessGroupTracker::Passthrough(_)));
+    }
 
     /// Tracker the tests that do not exercise tracking run with.
     pub type TestProcessGroupTracker = PlatformProcessGroupTracker;
@@ -104,19 +111,21 @@ pub mod tests {
     /// The tracker of the tests that do not exercise tracking: processes are killed when Agent
     /// Control stops them.
     pub fn test_process_group_tracker() -> TestProcessGroupTracker {
-        platform_process_group_tracker(false)
+        platform_process_group_tracker(false).expect("the platform tracker without detaching")
     }
 
-    /// Process config that runs on every target.
-    pub fn test_process_config(
+    /// Starts the executable with the tracker of the tests that do not exercise tracking.
+    pub fn start_test_process(
         agent_id: AgentID,
         executable_data: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
-    ) -> OsProcessConfig<TestProcessGroup> {
-        let group = test_process_group_tracker()
-            .group(&agent_id, &executable_data.id)
-            .expect("a test group can always be created");
-        OsProcessConfig::new(agent_id, executable_data, maybe_log_dir, group)
+    ) -> Result<SupervisedProcess<TestProcessGroup>, CommandError> {
+        SupervisedProcess::start(
+            &test_process_group_tracker(),
+            &agent_id,
+            executable_data,
+            maybe_log_dir,
+        )
     }
 
     /// Tracker that cannot create the group of an executable, as with an invalid executable id.
@@ -132,6 +141,128 @@ pub mod tests {
             _exec_id: &str,
         ) -> Result<Self::Group, ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
+        }
+    }
+
+    pub fn tracker_error(message: &str) -> ProcessGroupTrackerError {
+        ProcessGroupTrackerError(message.to_string())
+    }
+
+    #[cfg(target_family = "unix")]
+    pub use counting::{CountingProcessGroup, CountingProcessGroupTracker, Leadership};
+
+    #[cfg(target_family = "unix")]
+    mod counting {
+        use super::*;
+        use nix::errno::Errno;
+        use nix::sys::signal::kill;
+        use nix::unistd::Pid;
+        use std::os::unix::process::CommandExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// What the groups of a [`CountingProcessGroupTracker`] answer to `is_leader`.
+        #[derive(Clone, Copy, Default)]
+        pub enum Leadership {
+            #[default]
+            NotSupported,
+            Fails,
+            Is(bool),
+            /// The pid is the leader while a process with that pid exists.
+            WhileProcessExists,
+        }
+
+        /// Tracker whose groups spawn the command as it is and count how many times they are killed.
+        /// They adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
+        #[derive(Clone, Default)]
+        pub struct CountingProcessGroupTracker {
+            kills: Arc<AtomicUsize>,
+            kill_fails: Arc<AtomicBool>,
+            adopted_pid: Option<u32>,
+            leadership: Leadership,
+        }
+
+        impl CountingProcessGroupTracker {
+            pub fn with_failing_kill() -> Self {
+                let tracker = Self::default();
+                tracker.fail_kills();
+                tracker
+            }
+
+            pub fn fail_kills(&self) {
+                self.kill_fails.store(true, Ordering::SeqCst);
+            }
+
+            pub fn adopting(pid: u32, leadership: Leadership) -> Self {
+                Self {
+                    adopted_pid: Some(pid),
+                    leadership,
+                    ..Self::default()
+                }
+            }
+
+            pub fn kills(&self) -> usize {
+                self.kills.load(Ordering::SeqCst)
+            }
+
+            /// Forgets the kills so far, to count only what happens after a process started.
+            pub fn reset_kills(&self) {
+                self.kills.store(0, Ordering::SeqCst);
+            }
+        }
+
+        impl ProcessGroupTracker for CountingProcessGroupTracker {
+            type Group = CountingProcessGroup;
+
+            fn group(
+                &self,
+                _agent_id: &AgentID,
+                _exec_id: &str,
+            ) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
+                Ok(CountingProcessGroup {
+                    tracker: self.clone(),
+                })
+            }
+        }
+
+        pub struct CountingProcessGroup {
+            tracker: CountingProcessGroupTracker,
+        }
+
+        impl TrackedProcessGroup for CountingProcessGroup {
+            fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
+                command
+                    .process_group(0)
+                    .spawn()
+                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+            }
+
+            fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+                self.tracker.kills.fetch_add(1, Ordering::SeqCst);
+                if self.tracker.kill_fails.load(Ordering::SeqCst) {
+                    return Err(tracker_error("kill failed"));
+                }
+                Ok(())
+            }
+
+            fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+                Ok(self.tracker.adopted_pid)
+            }
+
+            fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
+                match self.tracker.leadership {
+                    Leadership::NotSupported => Err(tracker_error(
+                        "leader is not supported by the counting groups",
+                    )),
+                    Leadership::Fails => Err(tracker_error("leader lookup failed")),
+                    Leadership::Is(is_leader) => Ok(is_leader),
+                    Leadership::WhileProcessExists => match kill(Pid::from_raw(pid as i32), None) {
+                        Ok(()) => Ok(true),
+                        Err(Errno::ESRCH) => Ok(false),
+                        Err(err) => Err(tracker_error(&err.to_string())),
+                    },
+                }
+            }
         }
     }
 }

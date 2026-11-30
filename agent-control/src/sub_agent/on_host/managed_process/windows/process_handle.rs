@@ -1,4 +1,4 @@
-use super::super::spawned_process::{error::CommandError, os_process::OsProcess};
+use super::super::spawned_process::error::CommandError;
 use tracing::warn;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
 use windows::Win32::System::Threading::{
@@ -10,15 +10,9 @@ use windows::Win32::System::Threading::{
 pub(crate) struct ProcessHandle(HANDLE);
 
 impl ProcessHandle {
-    /// Opens a secondary handle to `os_process`, guaranteeing it refers to the same process
-    /// object. Safe because `os_process` holds the `Child` handle that keeps the kernel object
-    /// alive, so the PID cannot be recycled before this call returns.
-    pub(crate) fn from_os_process<G>(os_process: &OsProcess<G>) -> Result<Self, CommandError> {
-        Self::open(os_process.get_pid())
-    }
-
-    /// Opens a handle to an already-running process by PID alone. The caller must ensure the
-    /// PID has not been recycled since it was observed (no `Child` handle to pin it).
+    /// Opens a handle to a running process by PID. The caller must ensure the PID cannot have
+    /// been recycled: either it holds the `Child` handle that keeps the kernel object alive, or
+    /// the PID was just observed.
     pub(crate) fn open(pid: u32) -> Result<Self, CommandError> {
         unsafe {
             OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)

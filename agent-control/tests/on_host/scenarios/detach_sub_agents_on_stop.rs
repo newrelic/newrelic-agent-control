@@ -70,6 +70,7 @@ fn wait_for_single_process(pattern: &str) -> String {
 /// Given Agent Control runs a sub-agent with the experimental flag enabled, when Agent Control
 /// stops, then the sub-agent process keeps running, and it is the same process.
 #[test]
+#[cfg_attr(target_family = "unix", ignore = "needs a delegated cgroup")]
 fn test_sub_agent_survives_agent_control_stop_when_detaching() {
     let opamp_server = FakeServer::start(tokio_runtime().handle());
     let dirs = TempBasePaths::default();
@@ -103,6 +104,7 @@ fn test_sub_agent_survives_agent_control_stop_when_detaching() {
 /// removed by a remote config, then its process is terminated: the flag only applies when Agent
 /// Control exits.
 #[test]
+#[cfg_attr(target_family = "unix", ignore = "needs a delegated cgroup")]
 fn test_removed_sub_agent_is_terminated_when_detaching() {
     let mut opamp_server = FakeServer::start(tokio_runtime().handle());
     let dirs = TempBasePaths::default();

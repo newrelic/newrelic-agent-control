@@ -29,9 +29,8 @@ use crate::sub_agent::on_host::managed_process::spawned_process::executable_data
 use crate::sub_agent::on_host::managed_process::spawned_process::log_files::{
     SubAgentFileLoggingConfig, agent_log_dir,
 };
-use crate::sub_agent::on_host::managed_process::spawned_process::os_process::OsProcessConfig;
 use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
-use crate::sub_agent::on_host::managed_process::{ProcessState, SupervisedProcess};
+use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, TrackedProcessGroup};
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
@@ -43,7 +42,6 @@ use fs::file::LocalFile;
 use opamp_client::operation::settings::AgentDescription;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::ExitStatus;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
@@ -462,24 +460,19 @@ where
                     .map(|hp| HealthHandler::new(exec_id.clone(), hp));
 
                 info!(%agent_id, %exec_id, "Starting executable");
-                let supervised_process = process_group_tracker
-                    .group(&agent_id, &exec_id)
-                    .map_err(CommandError::Tracker)
-                    .and_then(|group| {
-                        SupervisedProcess::spawn(OsProcessConfig::new(
-                            agent_id.clone(),
-                            &exec_data,
-                            maybe_log_dir.clone(),
-                            group,
-                        ))
-                    });
+                let supervised_process = SupervisedProcess::start(
+                    &process_group_tracker,
+                    &agent_id,
+                    &exec_data,
+                    maybe_log_dir.clone(),
+                );
                 let executable_result = supervised_process
                     .inspect_err(
                         |err| warn!(%agent_id, %exec_id, "Failed to start executable: {err}"),
                     )
-                    .and_then(|cmd| {
+                    .and_then(|supervised_process| {
                         wait_exit(
-                            cmd,
+                            supervised_process,
                             &stop_consumer,
                             detach_on_stop,
                             HEALTHY_DELAY,
@@ -574,9 +567,9 @@ fn install_packages<PM: PackageManager>(
 /// How [`wait_exit`] finished.
 enum WaitOutcome {
     /// The process exited on its own.
-    Exited(ExitStatus),
+    Exited(ProcessExit),
     /// The wait was cancelled and the process was terminated.
-    Stopped(ExitStatus),
+    Stopped(ProcessExit),
     /// The wait was cancelled and the process was left running.
     Detached,
 }
@@ -584,7 +577,7 @@ enum WaitOutcome {
 /// Waits for the command to complete or be cancelled. When cancelled, the process is terminated
 /// unless Agent Control is exiting and `detach_on_stop` is set, in which case it is left running.
 fn wait_exit<G: TrackedProcessGroup>(
-    command: SupervisedProcess<G>,
+    supervised_process: SupervisedProcess<G>,
     stop_consumer: &EventConsumer<CancellationMessage>,
     detach_on_stop: bool,
     healthy_publish_delay: Duration,
@@ -595,7 +588,7 @@ fn wait_exit<G: TrackedProcessGroup>(
     info!(%agent_id, %exec_id, "Waiting for executable to complete or be cancelled");
     let deadline = Instant::now() + healthy_publish_delay;
     let mut healthy_already_published = false;
-    let mut process = command;
+    let mut process = supervised_process;
 
     loop {
         match process.try_wait() {
@@ -682,7 +675,7 @@ fn wait_restart(
 fn handle_exit(
     agent_id: &AgentID,
     exec_data: &ExecutableData,
-    exit_status: &ExitStatus,
+    exit_status: &ProcessExit,
     health_handler: Option<&HealthHandler>,
 ) -> Option<String> {
     if exit_status.success() {
@@ -700,10 +693,11 @@ fn handle_exit(
 
     let args = args.join(" ");
     let error = format!("path '{bin}' with args '{args}' failed with '{exit_status}'",);
-    let status = match exit_status.code() {
-        Some(code) => format!("process exited with code: {code}"),
+    let status = match (exit_status, exit_status.code()) {
+        (ProcessExit::Unknown, _) => "process exit status unknown".to_string(),
+        (_, Some(code)) => format!("process exited with code: {code}"),
         // No exit code: killed by a signal, which `ExitStatus` displays as e.g. `signal: 9 (SIGKILL)`
-        None => format!("process terminated by {exit_status}"),
+        (_, None) => format!("process terminated by {exit_status}"),
     };
     health_handler.inspect(|h| h.publish_unhealthy_with_status(error.clone(), status));
     Some(error)
@@ -778,9 +772,9 @@ pub mod tests {
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::{
         Backoff, RestartPolicy,
     };
-    use crate::sub_agent::on_host::process_group_tracker::platform_process_group_tracker;
+    use crate::sub_agent::on_host::process_group_tracker::PlatformProcessGroupTracker;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        FailingProcessGroupTracker, TestProcessGroupTracker, test_process_config,
+        FailingProcessGroupTracker, TestProcessGroupTracker, start_test_process,
         test_process_group_tracker,
     };
     use crate::sub_agent::supervisor::Supervisor;
@@ -1035,6 +1029,22 @@ pub mod tests {
         );
     }
 
+    /// Unix unit tests cannot create cgroups, so only Windows builds the tracker as in production.
+    fn test_platform_tracker(detach_on_stop: bool) -> PlatformProcessGroupTracker {
+        cfg_select! {
+            target_family = "windows" => {
+                crate::sub_agent::on_host::process_group_tracker::platform_process_group_tracker(
+                    detach_on_stop,
+                )
+                .unwrap()
+            }
+            target_family = "unix" => {
+                let _ = detach_on_stop;
+                PlatformProcessGroupTracker::default()
+            }
+        }
+    }
+
     /// Starts a supervisor running a script that writes `finished` after a second, and notifies it of the exit
     /// once the script is running. Returns the `finished` path.
     fn exit_while_running(detach_on_stop: bool, dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -1098,7 +1108,7 @@ pub mod tests {
             file_logging_config: SubAgentFileLoggingConfig::disabled(),
             filesystem: FileSystem::test_empty(),
             shared_filesystem: SharedFileSystem::test_empty(),
-            process_group_tracker: platform_process_group_tracker(detach_on_stop),
+            process_group_tracker: test_platform_tracker(detach_on_stop),
             detach_on_stop,
         };
 
@@ -1777,9 +1787,7 @@ declared-dir:
                 .with_args(vec!["-n".to_owned(), "30".to_owned(), "127.0.0.1".to_owned()]),
         };
         let agent_id = AgentID::AgentControl;
-        let command =
-            SupervisedProcess::spawn(test_process_config(agent_id.clone(), &exec_data, None))
-                .unwrap();
+        let command = start_test_process(agent_id.clone(), &exec_data, None).unwrap();
 
         // The owner of the thread goes away without sending any message.
         let (stop_publisher, stop_consumer) = pub_sub::<CancellationMessage>();
@@ -1812,9 +1820,7 @@ declared-dir:
             .with_args(vec!["/T".to_owned(), "3".to_owned(), "/NOBREAK".to_owned()]);
 
         let agent_id = AgentID::AgentControl;
-        let command =
-            SupervisedProcess::spawn(test_process_config(agent_id.clone(), &exec_data, None))
-                .unwrap();
+        let command = start_test_process(agent_id.clone(), &exec_data, None).unwrap();
 
         let (health_publisher, health_consumer) = pub_sub();
         let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);
@@ -1856,12 +1862,13 @@ declared-dir:
     #[test]
     fn test_handle_exit_reports_signal_of_killed_process() {
         use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
 
         let exec_data = ExecutableData::new("sleep".to_owned(), "sleep".to_owned());
         let (health_publisher, health_consumer) = pub_sub();
         let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);
         // Raw wait status 9: terminated by SIGKILL, e.g. by the OOM killer, so there is no exit code
-        let exit_status = ExitStatus::from_raw(9);
+        let exit_status = ProcessExit::Status(ExitStatus::from_raw(9));
 
         handle_exit(
             &AgentID::AgentControl,
@@ -1874,6 +1881,26 @@ declared-dir:
         let health: Health = health.into();
         assert!(!health.is_healthy());
         assert_eq!(health.status(), "process terminated by signal: 9 (SIGKILL)");
+    }
+
+    #[test]
+    fn test_handle_exit_treats_an_unknown_exit_as_a_failure() {
+        let exec_data = ExecutableData::new("sleep".to_owned(), "sleep".to_owned());
+        let (health_publisher, health_consumer) = pub_sub();
+        let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);
+
+        let last_error = handle_exit(
+            &AgentID::AgentControl,
+            &exec_data,
+            &ProcessExit::Unknown,
+            Some(&health_handler),
+        );
+
+        assert!(last_error.unwrap().contains("unknown exit status"));
+        let (_, health) = health_consumer.as_ref().try_recv().unwrap();
+        let health: Health = health.into();
+        assert!(!health.is_healthy());
+        assert_eq!(health.status(), "process exit status unknown");
     }
 
     fn build_supervisor_without_health(
@@ -1944,9 +1971,7 @@ declared-dir:
         ]);
 
         let agent_id = AgentID::AgentControl;
-        let command =
-            SupervisedProcess::spawn(test_process_config(agent_id.clone(), &exec_data, None))
-                .unwrap();
+        let command = start_test_process(agent_id.clone(), &exec_data, None).unwrap();
 
         let (health_publisher, health_consumer) = pub_sub();
         let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);

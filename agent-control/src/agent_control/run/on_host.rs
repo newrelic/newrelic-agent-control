@@ -217,7 +217,12 @@ impl AgentControlRunner {
         let supervisor_builder = SupervisorBuilderOnHost {
             logging_base_path: log_dir,
             package_manager: agents_package_manager,
-            process_group_tracker: platform_process_group_tracker(self.detach_sub_agents_on_stop),
+            // Built once at startup and cloned into every supervisor, so a host that cannot support
+            // the tracker fails Agent Control's start instead of each sub-agent.
+            process_group_tracker: platform_process_group_tracker(self.detach_sub_agents_on_stop)
+                .map_err(|err| {
+                RunError(format!("failed to build the process tracker: {err}"))
+            })?,
             detach_on_stop: self.detach_sub_agents_on_stop,
         };
 

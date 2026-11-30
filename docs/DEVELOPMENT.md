@@ -150,9 +150,22 @@ What happens to the processes when Agent Control stops:
 
 Limitations while this is experimental:
 
-- A new Agent Control instance does not adopt the processes left running: it starts new ones next to them.
+- On Windows a new Agent Control instance does not adopt the processes left running: it starts new ones next to them.
+  On Linux it does, see the cgroups below.
 - The flag only decides what Agent Control does when it stops. It cannot prevent a service manager from killing the
   processes afterwards.
+- On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own (it fails to
+  start if the host cannot create cgroups). The cgroup is removed, with everything left in it, when the executable
+  ends, is restarted or its sub-agent is stopped, but not when Agent Control exits.
+- When a new Agent Control instance starts an executable whose cgroup still has its main process (the first member
+  that leads its own process group), it adopts that process instead of starting another: it is supervised and stopped
+  like any other. It is not a child of the new instance, so its exit status is unknown and its exit is handled as a
+  failure (unhealthy report and restart policy). If the cgroup has members but no main process, they are killed and
+  the executable is started from scratch.
+- Known limitation, to be fixed in a follow-up: a descendant that leads a process group of its own (for example one
+  that calls `setsid`) is mistaken for the main process. If the main process dies while such a descendant survives,
+  the executable is adopted as running although its main process is gone. Which of several matching members is chosen
+  is not guaranteed.
 
 ### Kubernetes
 

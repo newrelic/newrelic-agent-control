@@ -3,7 +3,6 @@ use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::sub_agent::on_host::managed_process::ProcessState;
 use newrelic_agent_control::sub_agent::on_host::managed_process::SupervisedProcess;
 use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::os_process::OsProcessConfig;
 use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
 use newrelic_agent_control::sub_agent::on_host::process_group_tracker::{
     PlatformProcessGroupTracker, ProcessGroupTracker, platform_process_group_tracker,
@@ -13,41 +12,39 @@ use std::{thread::sleep, time::Duration};
 
 type TestProcessGroup = <PlatformProcessGroupTracker as ProcessGroupTracker>::Group;
 
-fn test_group(agent_id: &AgentID) -> TestProcessGroup {
-    platform_process_group_tracker(false)
-        .group(agent_id, "test")
-        .unwrap()
+fn start_process(
+    agent_id: &AgentID,
+    executable: &ExecutableData,
+) -> SupervisedProcess<TestProcessGroup> {
+    let tracker =
+        platform_process_group_tracker(false).expect("the platform tracker without detaching");
+    SupervisedProcess::start(&tracker, agent_id, executable, None).unwrap()
 }
 
 #[test]
 fn non_blocking_runner() {
     let agent_id: AgentID = "sleep-test".to_string().try_into().unwrap();
 
-    let config = OsProcessConfig::new(
-        agent_id.clone(),
-        #[cfg(target_family = "unix")]
-        &ExecutableData {
-            id: "sleep".to_string(),
-            bin: "sleep".to_string(),
-            args: vec!["5".to_string()],
-            env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
-            restart_policy: RestartPolicy::default(),
-            shutdown_timeout: Default::default(),
-        },
-        #[cfg(target_family = "windows")]
-        &ExecutableData {
-            id: "sleep".to_string(),
-            bin: "powershell".to_string(),
-            args: vec!["-Command".to_string(), "Start-Sleep -Seconds 5".to_string()],
-            env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
-            restart_policy: RestartPolicy::default(),
-            shutdown_timeout: Default::default(),
-        },
-        None,
-        test_group(&agent_id),
-    );
+    #[cfg(target_family = "unix")]
+    let executable = ExecutableData {
+        id: "sleep".to_string(),
+        bin: "sleep".to_string(),
+        args: vec!["5".to_string()],
+        env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
+        restart_policy: RestartPolicy::default(),
+        shutdown_timeout: Default::default(),
+    };
+    #[cfg(target_family = "windows")]
+    let executable = ExecutableData {
+        id: "sleep".to_string(),
+        bin: "powershell".to_string(),
+        args: vec!["-Command".to_string(), "Start-Sleep -Seconds 5".to_string()],
+        env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
+        restart_policy: RestartPolicy::default(),
+        shutdown_timeout: Default::default(),
+    };
 
-    let started_cmd = SupervisedProcess::spawn(config).unwrap();
+    let started_cmd = start_process(&agent_id, &executable);
     sleep(Duration::from_millis(500)); // Give the process some room to start
 
     let terminated = started_cmd.shutdown();
@@ -58,9 +55,8 @@ fn non_blocking_runner() {
 #[cfg(target_family = "unix")]
 fn command_shutdown_when_sigterm_is_ignored() {
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
-    let group = test_group(&agent_id);
-    let cmd = SupervisedProcess::spawn(OsProcessConfig::new(
-        agent_id,
+    let cmd = start_process(
+        &agent_id,
         &ExecutableData {
             id: "test".to_string(),
             bin: "tests/on_host/data/ignore_sigterm.sh".to_string(),
@@ -69,10 +65,7 @@ fn command_shutdown_when_sigterm_is_ignored() {
             restart_policy: Default::default(),
             shutdown_timeout: Duration::from_millis(100),
         },
-        None,
-        group,
-    ))
-    .unwrap();
+    );
 
     // Confirm the process is running before sending SIGTERM.
     let ProcessState::Running(cmd) = cmd.try_wait() else {
@@ -92,27 +85,22 @@ fn command_shutdown_kill_orphan_process() {
 
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
     let id = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let config = OsProcessConfig::new(
-        agent_id.clone(),
-        &ExecutableData {
-            id: "test".to_string(),
-            bin: "powershell".to_string(),
-            args: vec![
-                "-NoProfile".to_string(),
-                "-ExecutionPolicy".to_string(),
-                "Bypass".to_string(),
-                "-File".to_string(),
-                "tests\\on_host\\data\\leak_sub_process.ps1".to_string(),
-                id.clone(),
-            ],
-            env: Default::default(),
-            restart_policy: Default::default(),
-            shutdown_timeout: Duration::from_millis(100),
-        },
-        None,
-        test_group(&agent_id),
-    );
-    let cmd = SupervisedProcess::spawn(config).unwrap();
+    let executable = ExecutableData {
+        id: "test".to_string(),
+        bin: "powershell".to_string(),
+        args: vec![
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            "tests\\on_host\\data\\leak_sub_process.ps1".to_string(),
+            id.clone(),
+        ],
+        env: Default::default(),
+        restart_policy: Default::default(),
+        shutdown_timeout: Duration::from_millis(100),
+    };
+    let cmd = start_process(&agent_id, &executable);
 
     // Check that we have a leaked process
     retry(30, Duration::from_secs(1), || {
@@ -141,9 +129,8 @@ fn command_shutdown_sigterm_reaches_descendants() {
     let marker = dir.path().join("grandchild_terminated");
 
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
-    let group = test_group(&agent_id);
-    let cmd = SupervisedProcess::spawn(OsProcessConfig::new(
-        agent_id,
+    let cmd = start_process(
+        &agent_id,
         &ExecutableData {
             id: "test".to_string(),
             bin: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -155,10 +142,7 @@ fn command_shutdown_sigterm_reaches_descendants() {
             restart_policy: Default::default(),
             shutdown_timeout: Duration::from_millis(500),
         },
-        None,
-        group,
-    ))
-    .unwrap();
+    );
 
     // Give the script time to install its traps and fork the grandchild.
     sleep(Duration::from_millis(500));
