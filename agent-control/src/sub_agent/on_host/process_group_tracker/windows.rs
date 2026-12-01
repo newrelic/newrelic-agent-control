@@ -56,7 +56,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
-    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(None)
     }
 

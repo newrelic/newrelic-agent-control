@@ -1,6 +1,7 @@
 use super::spawned_process::error::CommandError;
 use super::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
+use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
@@ -33,16 +34,16 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 }
                 ProcessState::Exited(Self::process_exit(status))
             }
-            Err(nix::errno::Errno::ECHILD) => self.try_wait_not_child(),
+            Err(Errno::ECHILD) => self.try_wait_not_child(),
             // Remaining errors evaluate to considering the process to be still running,
             // a safer outcome than risking having orphan processes around treated as
             // stopped, incurring in re-spawn, double-handling, resource leaks and other
             // problems that are hard to troubleshoot.
-            Err(nix::errno::Errno::EINTR) => {
+            Err(Errno::EINTR) => {
                 warn!(pid = self.pid, agent_id = %self.agent_id, "EINTR: WNOHANG is not set when it should and an unblocked signal or a SIGCHLD was caught");
                 ProcessState::Running(self)
             }
-            Err(nix::errno::Errno::EINVAL) => {
+            Err(Errno::EINVAL) => {
                 warn!(pid = self.pid, agent_id = %self.agent_id, "EINVAL: The options argument was invalid");
                 ProcessState::Running(self)
             }
@@ -79,7 +80,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// pid targets every process it has spawned, not just the root process.
     pub(super) fn graceful_signal(&self) -> Result<(), CommandError> {
         match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGTERM) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
             Err(e) => Err(CommandError::IOError(io::Error::from(e))),
         }
     }
@@ -91,7 +92,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
         let pid = Pid::from_raw(self.pid as i32);
         match kill(pid, Signal::SIGKILL) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => {
+            Ok(()) | Err(Errno::ESRCH) => {
                 let exit_status = self.wait();
                 if let Err(err) = self.group.kill() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
@@ -115,8 +116,8 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         loop {
             match waitpid(pid, None) {
                 Ok(status) => break Ok(Self::process_exit(status)),
-                Err(nix::errno::Errno::ECHILD) => break Ok(ProcessExit::Unknown),
-                Err(nix::errno::Errno::EINTR) => continue,
+                Err(Errno::ECHILD) => break Ok(ProcessExit::Unknown),
+                Err(Errno::EINTR) => continue,
                 Err(e) => break Err(CommandError::IOError(io::Error::from(e))),
             }
         }
@@ -124,7 +125,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 
     /// Converts a nix `WaitStatus` into a [`ProcessExit`] by reconstructing the raw waitpid status
     /// word that `ExitStatus::from_raw` expects.
-    fn process_exit(status: nix::sys::wait::WaitStatus) -> ProcessExit {
+    fn process_exit(status: WaitStatus) -> ProcessExit {
         let raw = match status {
             // Normal exit: exit code occupies bits 8–15.
             WaitStatus::Exited(_, code) => (code & 0xFF) << 8,
@@ -150,7 +151,6 @@ mod tests {
         PassthroughProcessGroupTracker, ProcessGroupTracker,
     };
     use crate::utils::retry::retry;
-    use nix::errno::Errno;
     use nix::unistd::getpgid;
     use std::process::Command;
     use std::time::Duration;
@@ -195,6 +195,8 @@ mod tests {
     /// A running process that is not a child of this test: its parent already exited. It stays in
     /// the process group of that parent, so `SIGTERM` to its own group does not reach it.
     fn start_process_that_is_not_our_child() -> u32 {
+        // The `&` backgrounds `sleep`, so the shell prints its pid and exits right away, leaving
+        // `sleep` orphaned instead of being the shell's child.
         let output = Command::new("sh")
             .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
             .output()

@@ -1,4 +1,8 @@
 //! Process tracking on unix targets.
+//!
+//! Two kernel mechanisms are at play. Control groups (cgroups) keep every process of an executable
+//! so they can be found again by a later Agent Control run. Process groups let a signal reach an
+//! executable and its descendants: every executable is spawned as the leader of its own.
 
 use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use crate::agent_control::agent_id::AgentID;
@@ -11,7 +15,9 @@ use std::process::{Child, Command};
 /// Tracker chosen at startup: cgroups when the sub-agents are detached on stop, no tracking otherwise.
 #[derive(Debug, Clone)]
 pub enum UnixProcessGroupTracker {
+    /// Nothing outlives Agent Control: the processes are not kept in a cgroup.
     Passthrough(PassthroughProcessGroupTracker),
+    /// The processes of every executable are kept in a cgroup, so they can outlive Agent Control.
     Cgroup(CgroupTracker),
 }
 
@@ -61,10 +67,10 @@ impl TrackedProcessGroup for UnixProcessGroup {
         }
     }
 
-    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(group) => group.adopt(),
-            Self::Cgroup(group) => group.adopt(),
+            Self::Passthrough(group) => group.try_adopt(),
+            Self::Cgroup(group) => group.try_adopt(),
         }
     }
 
@@ -76,7 +82,8 @@ impl TrackedProcessGroup for UnixProcessGroup {
     }
 }
 
-/// Spawns the processes of every executable as they are, without keeping them in any group.
+/// Spawns the processes of every executable without a cgroup. Each one still leads a process group
+/// of its own.
 #[derive(Debug, Clone, Default)]
 pub struct PassthroughProcessGroupTracker;
 
@@ -92,7 +99,7 @@ impl ProcessGroupTracker for PassthroughProcessGroupTracker {
     }
 }
 
-/// Group of the passthrough tracker: it holds no processes, so there is nothing to kill.
+/// Group of the passthrough tracker: it holds no cgroup, so there is nothing to kill.
 #[derive(Debug)]
 pub struct PassthroughProcessGroup;
 
@@ -108,7 +115,7 @@ impl TrackedProcessGroup for PassthroughProcessGroup {
         Ok(())
     }
 
-    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(None)
     }
 
@@ -123,14 +130,16 @@ impl TrackedProcessGroup for PassthroughProcessGroup {
 #[derive(Debug, Clone)]
 pub struct CgroupTracker(cgroup_tracker::CgroupTracker);
 
-impl CgroupTracker {
-    pub fn new(tracker: cgroup_tracker::CgroupTracker) -> Self {
+impl From<cgroup_tracker::CgroupTracker> for CgroupTracker {
+    fn from(tracker: cgroup_tracker::CgroupTracker) -> Self {
         Self(tracker)
     }
+}
 
+impl CgroupTracker {
     pub fn detect() -> Result<Self, ProcessGroupTrackerError> {
         cgroup_tracker::CgroupTracker::detect()
-            .map(Self::new)
+            .map(Self)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }
@@ -177,7 +186,7 @@ impl TrackedProcessGroup for CgroupProcessGroup {
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
-    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         leader_among(self.members()?)
     }
 
@@ -221,7 +230,9 @@ fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
         Ok(group_id) => Ok(group_id == pid),
         // It exited after the members were read.
         Err(Errno::ESRCH) => Ok(false),
-        Err(err) => Err(ProcessGroupTrackerError(err.to_string())),
+        Err(err) => Err(ProcessGroupTrackerError(format!(
+            "getting the process group of process {pid}: {err}"
+        ))),
     }
 }
 
@@ -257,7 +268,7 @@ mod tests {
     #[test]
     fn cgroup_tracker_gives_cgroup_groups() {
         let dir = TempDir::new().unwrap();
-        let tracker = UnixProcessGroupTracker::Cgroup(CgroupTracker::new(
+        let tracker = UnixProcessGroupTracker::Cgroup(CgroupTracker::from(
             cgroup_tracker::CgroupTracker::from_parts(dir.path(), CgroupVersion::V1),
         ));
 
@@ -269,7 +280,7 @@ mod tests {
     #[test]
     fn cgroup_name_joins_agent_and_executable() {
         let dir = TempDir::new().unwrap();
-        let tracker = CgroupTracker::new(cgroup_tracker::CgroupTracker::from_parts(
+        let tracker = CgroupTracker::from(cgroup_tracker::CgroupTracker::from_parts(
             dir.path(),
             CgroupVersion::V1,
         ));
@@ -284,7 +295,7 @@ mod tests {
     #[case::space("a b")]
     fn cgroup_group_fails_for_an_invalid_executable_id(#[case] exec_id: &str) {
         let dir = TempDir::new().unwrap();
-        let tracker = CgroupTracker::new(cgroup_tracker::CgroupTracker::from_parts(
+        let tracker = CgroupTracker::from(cgroup_tracker::CgroupTracker::from_parts(
             dir.path(),
             CgroupVersion::V1,
         ));
@@ -304,7 +315,7 @@ mod tests {
         }
 
         fn group(&self) -> CgroupProcessGroup {
-            CgroupTracker::new(cgroup_tracker::CgroupTracker::from_parts(
+            CgroupTracker::from(cgroup_tracker::CgroupTracker::from_parts(
                 self.dir.path(),
                 CgroupVersion::V1,
             ))
@@ -332,7 +343,7 @@ mod tests {
         let mut child = group.spawn(command).unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert_eq!(group.adopt().unwrap(), Some(child.id()));
+        assert_eq!(group.try_adopt().unwrap(), Some(child.id()));
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -341,7 +352,7 @@ mod tests {
     fn adopt_returns_none_when_the_group_has_no_members() {
         let fixture = CgroupFixture::new();
 
-        assert_eq!(fixture.group().adopt().unwrap(), None);
+        assert_eq!(fixture.group().try_adopt().unwrap(), None);
     }
 
     #[test]
@@ -349,7 +360,7 @@ mod tests {
         let fixture = CgroupFixture::new();
         let group = fixture.group();
 
-        group.adopt().unwrap();
+        group.try_adopt().unwrap();
 
         assert!(!group.tracker.cgroup(&group.name).path().exists());
     }
@@ -361,7 +372,7 @@ mod tests {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert_eq!(group.adopt().unwrap(), None);
+        assert_eq!(group.try_adopt().unwrap(), None);
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -374,7 +385,7 @@ mod tests {
         child.wait().unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert_eq!(group.adopt().unwrap(), None);
+        assert_eq!(group.try_adopt().unwrap(), None);
     }
 
     #[test]
@@ -433,7 +444,7 @@ mod tests {
 
     #[test]
     fn passthrough_group_never_adopts() {
-        assert_eq!(PassthroughProcessGroup.adopt().unwrap(), None);
+        assert_eq!(PassthroughProcessGroup.try_adopt().unwrap(), None);
     }
 
     #[test]

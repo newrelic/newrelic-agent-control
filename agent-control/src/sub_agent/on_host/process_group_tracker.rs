@@ -80,7 +80,7 @@ pub trait TrackedProcessGroup {
     /// The process a previous Agent Control run started for the executable and that is still
     /// running, to keep supervising it instead of spawning another. `None` if it has to be
     /// spawned. Groups that cannot be found again, like the anonymous Job Objects, never adopt.
-    fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
+    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
 
     /// Whether `pid` is still the process the executable was started as. Trackers that cannot
     /// answer return an explicit "not supported" error.
@@ -245,7 +245,7 @@ pub mod tests {
                 Ok(())
             }
 
-            fn adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+            fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
                 Ok(self.tracker.adopted_pid)
             }
 

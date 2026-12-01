@@ -97,7 +97,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         let group = process_group_tracker
             .group(agent_id, &executable.id)
             .map_err(CommandError::Tracker)?;
-        match group.adopt().map_err(CommandError::Tracker)? {
+        match group.try_adopt().map_err(CommandError::Tracker)? {
             Some(pid) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
