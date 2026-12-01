@@ -262,7 +262,7 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     #[case] expected: &[Operation],
 ) {
     let name = TestJobName::new(&format!("access-{access:#x}"));
-    let _job = PermanentJobObject::new(&name).unwrap();
+    PermanentJobObject::new(&name).unwrap();
     let opened = PermanentJobObject::open(&name, access).unwrap().unwrap();
     let mut process = gated_cmd(PING);
     let cleanup = Processes::of_child(&process);
@@ -287,6 +287,4 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     }
 
     assert_eq!(allowed, expected);
-    drop(cleanup);
-    process.wait().unwrap();
 }

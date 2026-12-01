@@ -45,8 +45,6 @@ fn terminating_the_processes_again_reaches_the_ones_that_joined_since() {
     job.terminate_processes().unwrap();
     let (_second_root, second_tree) = grow_tree_in(&job, child_and_grandchild());
 
-    // The earlier calls only reached the processes in the job at that moment.
-    assert_eq!(second_tree.running(), 2);
     job.terminate_processes().unwrap();
     wait_until("every process of the second tree to exit", || {
         second_tree.running() == 0

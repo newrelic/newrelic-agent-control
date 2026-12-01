@@ -1,18 +1,18 @@
 //! Job Object naming rules.
 //!
-//! Windows names objects like file paths, with `\` between directories: `Global\nr-ac-a\b` would
-//! be the object `b` inside a directory `nr-ac-a`, which doesn't exist, so creating it fails.
+//! Windows names objects like file paths, with `\` between directories: `Global\_nr-ac-a\b` would
+//! be the object `b` inside a directory `_nr-ac-a`, which doesn't exist, so creating it fails.
 //! The name is also passed to Windows as a NUL-terminated string, so a NUL would cut it short.
 //! Names are restricted to ASCII alphanumerics, `-` and `_`, which rules out both. Windows accepts
 //! names far longer than [`MAX_LEN`]; the limit keeps them as short as the cgroup names of the
 //! Linux tracker.
 //!
-//! Every job is created under the [`PREFIX`], so each name maps to `Global\nr-ac-<name>`:
+//! Every job is created under the [`PREFIX`], so each name maps to `Global\_nr-ac-<name>`:
 //!
 //! ```text
 //! \BaseNamedObjects\     the `Global\` namespace, shared by all sessions
-//! ├── nr-ac-<name-a>     one job per JobName
-//! └── nr-ac-<name-b>
+//! ├── _nr-ac-<name-a>    one job per JobName
+//! └── _nr-ac-<name-b>
 //! ```
 //!
 //! The prefix keeps the jobs apart from the objects other software creates in that namespace.
@@ -20,7 +20,7 @@
 use std::fmt::{Display, Formatter};
 
 /// Prefix of the name of every job, in the `Global\` namespace shared by all sessions.
-const PREFIX: &str = r"Global\nr-ac-";
+const PREFIX: &str = r"Global\_nr-ac-";
 
 /// Maximum length of a name, without the [`PREFIX`].
 const MAX_LEN: usize = 200;
@@ -33,7 +33,7 @@ pub struct InvalidJobName {
     pub(crate) reason: &'static str,
 }
 
-/// Name of a named Job Object, located at `Global\nr-ac-<name>`.
+/// Name of a named Job Object, located at `Global\_nr-ac-<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName(String);
 
@@ -65,7 +65,7 @@ impl TryFrom<&str> for JobName {
     }
 }
 
-/// The full name of the object, e.g. `Global\nr-ac-<name>`.
+/// The full name of the object, e.g. `Global\_nr-ac-<name>`.
 impl AsRef<str> for JobName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -89,8 +89,8 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::plain("agent", r"Global\nr-ac-agent")]
-    #[case::composed("my-agent_1_exec", r"Global\nr-ac-my-agent_1_exec")]
+    #[case::plain("agent", r"Global\_nr-ac-agent")]
+    #[case::composed("my-agent_1_exec", r"Global\_nr-ac-my-agent_1_exec")]
     fn valid_names(#[case] name: &str, #[case] expected: &str) {
         let name = JobName::try_from(name).unwrap();
         assert_eq!(name.as_ref(), expected);
