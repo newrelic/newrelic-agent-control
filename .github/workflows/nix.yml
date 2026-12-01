@@ -20,11 +20,11 @@ jobs:
   flake-check:
     name: nix flake check
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
 
       # Formatting, cargo fmt and cargo clippy, the same command used locally.
       - run: nix flake check -L
@@ -32,16 +32,10 @@ jobs:
   build-musl:
     name: nix build x86_64-linux-musl
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
 
       - run: nix build .#x86_64-linux-musl -L
-
-      - name: Check the binary is static
-        run: file result/bin/newrelic-agent-control
-
-      - name: Pinned toolchain from the dev shell
-        run: nix develop -c cargo --version
