@@ -1,5 +1,6 @@
-# Git hooks: formatting, lint and cargo checks on commit. They are defined here and exposed as a
-# flake check; the `hooks` dev shell installs them (see devshells/hooks.nix).
+# Git hooks: formatting, lint and cargo checks on commit. The `hooks` dev shell installs them (see
+# devshells/hooks.nix) and CI runs them with `prek`. They are not a flake check: the cargo hooks
+# need the crates vendored, which crane already does for the cargo checks (checks/cargo.nix).
 { inputs, ... }:
 {
   imports = [ inputs.git-hooks.flakeModule ];
@@ -10,6 +11,8 @@
       rustToolchain = config.rustLib.toolchain;
     in
     {
+      pre-commit.check.enable = false;
+
       pre-commit.settings = {
         package = pkgs.prek;
         hooks = {
@@ -71,16 +74,6 @@
               denyWarnings = true;
               extraArgs = "--workspace --tests";
             };
-          };
-        };
-
-        # git-hooks.nix keeps its whole config block under a `settings` option, hence the repeat.
-        settings.rust.check.cargoDeps = pkgs.rustPlatform.importCargoLock {
-          lockFile = ../Cargo.lock;
-          outputHashes = {
-            "nr-auth-0.7.0" = "sha256-STV902d0gKk7sFVkqaH1bCTv2S3Yzd+tfprq0F1z1w0=";
-            "opamp-client-0.3.0" = "sha256-TyX/GIgsPWbeWxuvRTIKT+Q6z/i/9pHhQPMNewuM2dg=";
-            "proto-0.1.0" = "sha256-TyX/GIgsPWbeWxuvRTIKT+Q6z/i/9pHhQPMNewuM2dg=";
           };
         };
       };
