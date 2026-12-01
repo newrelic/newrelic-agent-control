@@ -21,6 +21,9 @@ use windows::core::Owned;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// How long a process being terminated can take to exit.
+const EXIT_DELAY: Duration = Duration::from_secs(1);
+
 /// Standard right to delete an object, which making a job temporary needs. The `windows` crate
 /// exposes it only as a file access right.
 pub const DELETE: u32 = 0x0001_0000;
@@ -58,6 +61,14 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// Asserts that `expected` of the `processes` are still running after an operation that must not
+/// terminate them. Termination is asynchronous, so it first waits for [EXIT_DELAY]: checking right
+/// away would also count processes that are being terminated.
+pub fn assert_still_running(processes: &Processes, expected: usize) {
+    std::thread::sleep(EXIT_DELAY);
+    assert_eq!(processes.running(), expected);
 }
 
 /// Processes watched through handles opened while they run, so a pid reused once they exit is

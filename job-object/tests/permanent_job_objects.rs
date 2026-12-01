@@ -20,8 +20,8 @@ mod common;
 
 use assert_matches::assert_matches;
 use common::{
-    DELETE, PING, Processes, REMOVE_ACCESS, TestJobName, child_and_grandchild, gated_cmd,
-    grow_tree_in, three_generations, unique_job_name, wait_until,
+    DELETE, PING, Processes, REMOVE_ACCESS, TestJobName, assert_still_running,
+    child_and_grandchild, gated_cmd, grow_tree_in, three_generations, unique_job_name, wait_until,
 };
 use job_object::{
     JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
@@ -77,7 +77,7 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
 
     // As when Agent Control exits: no handle to the job is left.
     drop(job);
-    assert_eq!(tree.running(), 3);
+    assert_still_running(&tree, 3);
 
     // As when Agent Control starts again: the job is found by name, with the same processes.
     let adopted = PermanentJobObject::open(
@@ -138,7 +138,7 @@ fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() 
             .unwrap()
             .is_some()
     );
-    assert_eq!(tree.running(), 2);
+    assert_still_running(&tree, 2);
 }
 
 #[test]
@@ -198,6 +198,29 @@ fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
             *name
         )
     );
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privilege() {
+    let name = TestJobName::new("taken-with-processes");
+    let existing = PermanentJobObject::new(&name).unwrap();
+    let (_root, tree) = grow_tree_in(&existing, child_and_grandchild());
+    let mut pids = existing.process_ids().unwrap();
+
+    assert!(PermanentJobObject::new(&name).is_err());
+
+    // The failed creation only closed its own handle to the existing job, which is still permanent
+    // and keeps its processes once the original handle is closed too.
+    drop(existing);
+    assert_still_running(&tree, 2);
+    let reopened = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        .unwrap()
+        .expect("the job should keep its name");
+    let mut reopened_pids = reopened.process_ids().unwrap();
+    pids.sort();
+    reopened_pids.sort();
+    assert_eq!(reopened_pids, pids);
 }
 
 fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {

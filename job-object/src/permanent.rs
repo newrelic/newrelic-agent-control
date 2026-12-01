@@ -4,6 +4,7 @@
 use crate::job_handle::{JobHandle, JobObjectError};
 use crate::job_name::JobName;
 use std::ops::Deref;
+use tracing::debug;
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_SUCCESS, GetLastError,
@@ -29,7 +30,10 @@ unsafe extern "system" {
 
 /// Permanent named Job Object, without the "kill on job close" configuration: dropping it only
 /// closes the handle, so its processes keep running.
-pub struct PermanentJobObject(JobHandle);
+pub struct PermanentJobObject {
+    job: JobHandle,
+    name: JobName,
+}
 
 impl PermanentJobObject {
     /// Creates the permanent JobObject `name`, which keeps its name until
@@ -49,7 +53,11 @@ impl PermanentJobObject {
             ))
         })?;
 
-        Ok(Self(JobHandle { handle }))
+        debug!(job_name = %name, "Permanent JobObject created");
+        Ok(Self {
+            job: JobHandle { handle },
+            name: name.clone(),
+        })
     }
 
     /// Opens the existing JobObject `name` with the `access`
@@ -64,11 +72,24 @@ impl PermanentJobObject {
     ///   `DELETE` right for [PermanentJobObject::terminate_processes_and_remove].
     pub fn open(name: &JobName, access: u32) -> Result<Option<Self>, JobObjectError> {
         match unsafe { OpenJobObjectW(access, false, &HSTRING::from(name.as_ref())) } {
-            // Safety: the handle was just returned and is owned here.
-            Ok(handle) => Ok(Some(Self(JobHandle {
-                handle: unsafe { Owned::new(handle) },
-            }))),
-            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
+            Ok(handle) => {
+                debug!(
+                    job_name = %name,
+                    access = %format_args!("{access:#x}"),
+                    "Existing JobObject opened"
+                );
+                // Safety: the handle was just returned and is owned here.
+                Ok(Some(Self {
+                    job: JobHandle {
+                        handle: unsafe { Owned::new(handle) },
+                    },
+                    name: name.clone(),
+                }))
+            }
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+                debug!(job_name = %name, "No JobObject to open");
+                Ok(None)
+            }
             Err(e) => Err(JobObjectError(format!("opening JobObject {name}: {e}"))),
         }
     }
@@ -78,11 +99,21 @@ impl PermanentJobObject {
     /// keeps its name and can still be found and removed. See [PermanentJobObject::open] for the
     /// rights it needs.
     pub fn terminate_processes_and_remove(self) -> Result<(), JobObjectError> {
-        self.block_new_processes()?;
-        self.terminate_processes()?;
+        debug!(
+            job_name = %self.name,
+            "Removing permanent JobObject: blocking new processes, terminating its processes and making it temporary"
+        );
+        self.block_new_processes().map_err(|e| {
+            JobObjectError(format!("removing JobObject: blocking new processes: {e}"))
+        })?;
+        self.terminate_processes().map_err(|e| {
+            JobObjectError(format!(
+                "removing JobObject: terminating its processes: {e}"
+            ))
+        })?;
         unsafe { NtMakeTemporaryObject(*self.handle) }
             .ok()
-            .map_err(|e| JobObjectError(format!("making JobObject temporary: {e}")))
+            .map_err(|e| JobObjectError(format!("removing JobObject: making it temporary: {e}")))
     }
 }
 
@@ -90,7 +121,7 @@ impl Deref for PermanentJobObject {
     type Target = JobHandle;
 
     fn deref(&self) -> &JobHandle {
-        &self.0
+        &self.job
     }
 }
 
@@ -105,10 +136,12 @@ fn create_new_named_job_object(name: &JobName) -> Result<Owned<HANDLE>, String> 
         lpSecurityDescriptor: descriptor.as_ptr(),
         bInheritHandle: false.into(),
     };
+    let wide_name = HSTRING::from(name.as_ref());
     // `CreateJobObjectW` opens the job instead if the name exists, and only reports it through the
-    // last error. It is cleared first, so a value left by an earlier call is not mistaken for it.
+    // last error. It is cleared first, so a value left by an earlier call is not mistaken for it,
+    // and right before the call, so nothing in between, e.g. allocating the name, can set it.
     unsafe { SetLastError(ERROR_SUCCESS) };
-    let created = unsafe { CreateJobObjectW(Some(&attributes), &HSTRING::from(name.as_ref())) };
+    let created = unsafe { CreateJobObjectW(Some(&attributes), &wide_name) };
     let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
 
     // Safety: the handle was just returned and is owned here.
