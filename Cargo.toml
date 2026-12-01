@@ -49,7 +49,7 @@ jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["blocking", "socks"] }
 rstest = "0.29.1"
 serial_test = "4.0.1"
-windows = "0.62.2"
+windows = "0.101.0"
 aws-lc-rs = "1.19.0"
 opamp-client = { git = "https://github.com/newrelic/newrelic-opamp-rs.git", tag = "0.3.0" }
 oci-client = { version = "0.18.0", default-features = false }
