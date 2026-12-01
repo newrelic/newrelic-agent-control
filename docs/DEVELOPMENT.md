@@ -347,8 +347,12 @@ cargo nextest run --workspace --exclude 'newrelic_agent_control' --all-targets
 On Windows some of the tests need elevated permissions and are ignored by default but can be executed by adding:
 
 ```sh
-cargo nextest run --workspace --exclude 'newrelic_agent_control' --all-targets --run-ignored all
+cargo nextest run --workspace --exclude 'newrelic_agent_control' --exclude 'job-object' --all-targets --run-ignored all
 ```
+
+`job-object` is excluded because its ignored tests require root, see
+[Tests that require root user](#tests-that-require-root-user). The command above, without `--run-ignored`, already runs
+the rest of its tests.
 
 To print the output of every test, add `--no-capture`, which also runs tests one at a time.
 
@@ -382,6 +386,22 @@ spinning up a container where the user is root and running them there with:
 
 ```sh
 make -C agent-control test/onhost/root/integration
+```
+
+On Windows, root means `SYSTEM`: the root-required tests need `SeCreatePermanentPrivilege`, which elevated administrator
+accounts do not hold. Run them with [gsudo](https://github.com/gerardog/gsudo), as the CI does. The `job-object` crate
+has tests of its own that need it, ending in `_with_privilege`:
+
+```sh
+gsudo --system make -C agent-control test/onhost/root/integration
+gsudo --system cargo nextest run -p job-object --all-targets --run-ignored only _with_privilege
+```
+
+Its `_without_privilege` tests check the opposite, so run them as an account that does not hold
+`SeCreatePermanentPrivilege`, such as an administrator:
+
+```sh
+cargo nextest run -p job-object --all-targets --run-ignored only _without_privilege
 ```
 
 ### Feature `k8s`

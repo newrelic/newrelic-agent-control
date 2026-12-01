@@ -3,7 +3,7 @@
 use std::process::{Child, Command};
 
 #[cfg(target_family = "windows")]
-use job_object::{JobObject, OnClose};
+use job_object::{OnClose, TemporaryJobObject};
 
 /// Error produced while spawning, attaching to, or killing a process group.
 #[derive(thiserror::Error, Debug)]
@@ -16,7 +16,7 @@ pub struct ProcessGroup {
     #[cfg(target_family = "unix")]
     pgid: i32,
     #[cfg(target_family = "windows")]
-    job_object: JobObject,
+    job_object: TemporaryJobObject,
 }
 
 impl ProcessGroup {
@@ -51,7 +51,7 @@ impl ProcessGroup {
         #[cfg(target_family = "windows")]
         {
             self.job_object
-                .kill()
+                .terminate_processes()
                 .map_err(|e| ProcessGroupError(e.to_string()))
         }
     }
@@ -83,8 +83,8 @@ impl ProcessGroup {
         }
         #[cfg(target_family = "windows")]
         {
-            let job_object =
-                JobObject::new(OnClose::Kill).map_err(|e| ProcessGroupError(e.to_string()))?;
+            let job_object = TemporaryJobObject::new(OnClose::Kill)
+                .map_err(|e| ProcessGroupError(e.to_string()))?;
             job_object
                 .assign_process(child)
                 .map_err(|e| ProcessGroupError(e.to_string()))?;
