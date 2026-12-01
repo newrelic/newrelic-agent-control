@@ -62,7 +62,7 @@ jobs:
             elif [ "$BASE" = "$HEAD" ]; then
               echo "The dev shell is unchanged."
             else
-              nix run --inputs-from . nixpkgs#dix -- --color never "$BASE" "$HEAD"
+              nix run --inputs-from . nixpkgs#dix -- --color never diff "$BASE" "$HEAD"
             fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
