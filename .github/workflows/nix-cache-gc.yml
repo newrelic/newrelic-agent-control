@@ -32,9 +32,7 @@ jobs:
       actions: write
       contents: read
     steps:
-      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-        with:
-          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
       - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
       - name: Run garbage collection
         run: '"${HESTIA_BIN:-hestia}" gc ${{ inputs.dry-run && ''--dry-run'' || '''' }}'
