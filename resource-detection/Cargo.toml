@@ -19,7 +19,7 @@ fs = { path = "../fs" }
 
 [target.'cfg(windows)'.dependencies]
 windows-link = "0.101.0"
-windows-registry = "0.100.0"
+windows-registry = "0.101.0"
 
 [dev-dependencies]
 assert_matches = { workspace = true }
