@@ -1,7 +1,8 @@
 mod ac_capabilities;
 mod ac_self_update;
 mod attributes;
-mod detach_sub_agents_on_stop;
+#[cfg(target_os = "linux")]
+mod cgroups;
 mod empty_config;
 mod file_logging;
 mod filesystem_ops;
@@ -17,6 +18,7 @@ mod no_orphan_processes;
 mod oci_auth;
 mod opamp;
 mod postdownload_hook;
+mod process_adoption;
 mod remote_agent_removal;
 mod restarting_processes;
 mod self_instrumentation_otel;
