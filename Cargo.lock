@@ -4129,7 +4129,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
- "windows-link 0.100.0",
+ "windows-link 0.101.0",
  "windows-registry 0.100.0",
 ]
 
@@ -5802,6 +5802,12 @@ name = "windows-link"
 version = "0.100.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
+
+[[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
 
 [[package]]
 name = "windows-numerics"

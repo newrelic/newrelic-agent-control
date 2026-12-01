@@ -18,7 +18,7 @@ http = { workspace = true }
 fs = { path = "../fs" }
 
 [target.'cfg(windows)'.dependencies]
-windows-link = "0.100.0"
+windows-link = "0.101.0"
 windows-registry = "0.100.0"
 
 [dev-dependencies]
