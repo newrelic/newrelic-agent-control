@@ -4,6 +4,7 @@
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::{ChildExt, CommandExt};
 use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 use tracing::warn;
 use windows::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
 use windows::Win32::System::JobObjects::{
@@ -93,6 +94,33 @@ impl JobHandle {
     pub fn terminate_processes(&self) -> Result<(), JobObjectError> {
         unsafe { TerminateJobObject(*self.handle, 0) }
             .map_err(|e| JobObjectError(format!("terminating JobObject: {e}")))
+    }
+
+    /// Blocks new processes, terminates every process in the JobObject and waits until none is
+    /// active, up to `timeout`. If new processes cannot be blocked it terminates anyway. Processes
+    /// still active after `timeout` are logged and not an error, as they were already terminated.
+    pub fn terminate_processes_and_wait(&self, timeout: Duration) -> Result<(), JobObjectError> {
+        if let Err(err) = self.block_new_processes() {
+            warn!(%err, "Could not block new processes in the JobObject before terminating it");
+        }
+        self.terminate_processes()?;
+
+        let deadline = Instant::now() + timeout;
+        loop {
+            let active = self.accounting()?.active_processes;
+            if active == 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                warn!(
+                    active,
+                    ?timeout,
+                    "Processes still active in the JobObject after terminating it"
+                );
+                return Ok(());
+            }
+            std::thread::sleep(EMPTY_POLL_INTERVAL);
+        }
     }
 
     /// Returns the process counters of the JobObject.
@@ -217,6 +245,9 @@ fn resume_main_thread(child: &Child) -> Result<(), JobObjectError> {
     Ok(())
 }
 
+/// How often the active process count is checked while waiting for a JobObject to empty.
+const EMPTY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
 /// Process ids [JobHandle::process_ids] makes room for in its first query. Any value is correct,
 /// since a larger list is retried with twice the room. 16 fits a sub-agent and a few of its
 /// children in a single query.
@@ -270,6 +301,23 @@ mod tests {
         assert!(has_flag(&job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE));
         let _ = second.kill();
         terminate_and_wait(&job, vec![first, second]);
+    }
+
+    #[test]
+    fn test_terminate_processes_and_wait_empties_the_job_and_blocks_new_processes() {
+        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let mut child = long_running_process();
+        job.assign_process(&child).unwrap();
+
+        job.terminate_processes_and_wait(Duration::from_secs(10))
+            .unwrap();
+
+        assert_eq!(job.accounting().unwrap().active_processes, 0);
+        child.wait().unwrap();
+        let mut late = long_running_process();
+        assert!(job.assign_process(&late).is_err());
+        let _ = late.kill();
+        let _ = late.wait();
     }
 
     /// `ping` runs for ~15s without a console, unlike `timeout` which exits right away without one.
