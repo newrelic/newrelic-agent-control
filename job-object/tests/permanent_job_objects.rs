@@ -287,4 +287,7 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     }
 
     assert_eq!(allowed, expected);
+
+    drop(cleanup);
+    process.wait().unwrap();
 }
