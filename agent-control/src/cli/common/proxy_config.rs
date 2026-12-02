@@ -61,7 +61,7 @@ fn is_false(v: &bool) -> bool {
 }
 
 // Custom parser to allow empty values as false booleans
-fn ignore_system_proxy_parser(s: &str) -> Result<bool, Infallible> {
+pub(crate) fn ignore_system_proxy_parser(s: &str) -> Result<bool, Infallible> {
     match s.to_lowercase().as_str() {
         "" | "false" => Ok(false),
         _ => Ok(true),

@@ -49,7 +49,10 @@ param(
     [string]$ProxyCABundleDir,
 
     [Parameter(Mandatory=$false)]
-    [switch]$ProxyIgnoreSystem = $false
+    [switch]$ProxyIgnoreSystem = $false,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$SkipConnectivityCheck = $false
 )
 
 function Set-RestrictedAcl {
@@ -131,6 +134,30 @@ $installMarkerPath = [IO.Path]::Combine($acProgramFilesDir, '.nr-ac-install')
 
 $acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
 
+# Proxy args (optional)
+$proxyArgs = @()
+if ($ProxyUrl) { $proxyArgs += @('--proxy-url', $ProxyUrl)}
+if ($ProxyIgnoreSystem) { $proxyArgs += '--ignore-system-proxy', 'true' }
+# The connectivity check does not take the CA options, the CA must be in the Windows certificate store
+$proxyCAArgs = @()
+if ($ProxyCABundleFile) { $proxyCAArgs += @('--proxy-ca-bundle-file', $ProxyCABundleFile) }
+if ($ProxyCABundleDir) { $proxyCAArgs += @('--proxy-ca-bundle-dir', $ProxyCABundleDir) }
+
+# The check goes before any change to the system, so a failure leaves nothing behind
+if ($FleetEnabled -and -not $SkipConnectivityCheck -and -not (Test-Path $installMarkerPath)) {
+    Write-Host "Checking connectivity to the Agent Control endpoints..."
+    $checkArgs = @('check-connectivity', '--region', $Region)
+    # The identity creation endpoint is only needed when the identity is not provisioned yet
+    if (-not $AuthClientId) { $checkArgs += '--check-identity-creation' }
+    $checkArgs += $proxyArgs
+    & ".\newrelic-agent-control-cli.exe" @checkArgs
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Connectivity check failed with exit code $LASTEXITCODE. Use -SkipConnectivityCheck to skip it"
+        exit $LASTEXITCODE
+    }
+}
+
 # If the service already exists and overwriting is allowed, the service is stopped and removed.
 $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existingService) {
@@ -201,11 +228,8 @@ if (-not $FleetEnabled) {
     if ($AuthClientId) { $cliArgs += @('--auth-client-id', $AuthClientId) }
 }
 
-# Proxy args (optional)
-if ($ProxyUrl) { $cliArgs += @('--proxy-url', $ProxyUrl)}
-if ($ProxyCABundleFile) { $cliArgs += @('--proxy-ca-bundle-file', $ProxyCABundleFile) }
-if ($ProxyCABundleDir) { $cliArgs += @('--proxy-ca-bundle-dir', $ProxyCABundleDir) }
-if ($ProxyIgnoreSystem) { $cliArgs += '--ignore-system-proxy', 'true' }
+$cliArgs += $proxyArgs
+$cliArgs += $proxyCAArgs
 
 # Logic to skip configuration generation if previously installed
 if (Test-Path $installMarkerPath) {
