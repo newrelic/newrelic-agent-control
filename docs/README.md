@@ -181,6 +181,16 @@ AC uses cloud provider instance metadata services to enrich its own telemetry wi
 | `169.254.169.254` | HTTP | AWS EC2, Azure |
 | `metadata.google.internal` | HTTP | Google Cloud (GCP) |
 
+#### Checking connectivity
+
+On-host, the `check-connectivity` command of `newrelic-agent-control-cli` checks that the Fleet Control (OpAMP), public keys and OAuth2 endpoints of a region answer. It uses the HTTP client of AC, so it honours the same proxy settings: `--proxy-url` (or the `HTTPS_PROXY`/`HTTP_PROXY` environment variables) and `--ignore-system-proxy`. If the proxy inspects TLS, its CA must be in the system trust store, the command does not take the proxy CA bundle options. Add `--check-identity-creation` to check also the endpoint used to create the system identity, which is only needed when the identity is not provisioned yet.
+
+```bash
+newrelic-agent-control-cli check-connectivity --region us --proxy-url http://proxy.example.com:3128
+```
+
+Any HTTP answer, including `302`, `401` or `405`, means that the endpoint is reachable. Redirects are not followed. When it is not reachable, the command reports the cause (untrusted TLS certificate, proxy authentication required, proxy or host name not resolved, connection refused, network or host unreachable, blocked by a firewall, timeout) and exits with code `75`.
+
 ### Kubernetes-only endpoints
 
 The following endpoints are only required when running AC on Kubernetes, where it manages agents via Helm releases and OCI image pulls.
