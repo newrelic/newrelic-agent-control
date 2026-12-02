@@ -1,5 +1,6 @@
-//! Verification that an existing Job Object was created by the account running this process, so
-//! that a job pre-created by another account under the expected name is never adopted.
+//! Verification that an existing permanent object, a job or the job directory, was created by the
+//! account running this process, so that one pre-created by another account under the expected
+//! name is never adopted. [super::security] builds the descriptor this module checks against.
 
 use super::security::{LocalMemory, current_user_sid_bytes};
 use crate::job_handle::JobObjectError;
@@ -17,9 +18,10 @@ const ACE_ALLOWED: u8 = ACCESS_ALLOWED_ACE_TYPE as u8;
 const ACE_DENIED: u8 = ACCESS_DENIED_ACE_TYPE as u8;
 
 /// Outcome of [check_trust].
+#[derive(Debug)]
 pub(super) enum Trust {
     Trusted,
-    /// The job must not be adopted, for the reason given.
+    /// The object must not be adopted, for the reason given.
     Untrusted(String),
 }
 
