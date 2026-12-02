@@ -119,6 +119,7 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     install_agent_control_from_recipe(&recipe_data);
 
     info!("Asserting the installation took the pre-seeded directories over");
+    log_diagnostics("after installation");
     assert_locked_down("after installation");
     assert!(
         !path_exists(PLANTED_FILE),
@@ -210,6 +211,31 @@ fn attacker_can_write_into(dir: &str) -> bool {
         "write_probe.ps1",
         &WRITE_PROBE_SCRIPT.replace("__DIR__", dir),
     )
+}
+
+/// Logs what is needed to understand a failure: the service state, what Windows recorded about it
+/// and the permissions of the data directory (read in backup mode, since an administrator may not
+/// be able to list a directory somebody else owns).
+fn log_diagnostics(when: &str) {
+    let script = r#"
+$ErrorActionPreference = 'Continue'
+Get-Service -Name 'newrelic-agent-control' | Format-List Name, Status | Out-String
+Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 8 -ErrorAction SilentlyContinue |
+    Format-List TimeCreated, Id, Message | Out-String
+Get-WinEvent -FilterHashtable @{ LogName = 'Application' } -MaxEvents 8 -ErrorAction SilentlyContinue |
+    Format-List TimeCreated, ProviderName, Message | Out-String
+$copy = Join-Path $env:TEMP 'ac-diagnostics'
+Remove-Item -Recurse -Force $copy -ErrorAction SilentlyContinue
+& robocopy 'C:\ProgramData\New Relic\newrelic-agent-control' $copy /E /B /COPYALL /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
+& icacls $copy /T | Out-String
+Get-ChildItem -LiteralPath $copy -Recurse -Force -Filter '*.log*' -ErrorAction SilentlyContinue |
+    ForEach-Object { "--- $($_.FullName)"; Get-Content -LiteralPath $_.FullName -Tail 40 }
+exit 0
+"#;
+    match exec_ps(script) {
+        Ok(out) => info!("Diagnostics {when}:\n{out}"),
+        Err(err) => warn!("Could not collect diagnostics {when}: {err}"),
+    }
 }
 
 /// Waits for the service to settle (it creates files while starting) and asserts nothing under
