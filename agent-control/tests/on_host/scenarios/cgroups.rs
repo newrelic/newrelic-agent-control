@@ -142,6 +142,16 @@ impl Scenario {
         ));
     }
 
+    /// Removes the sub-agent from the local config, as when it is removed while Agent Control is
+    /// stopped.
+    fn remove_sub_agent_from_local_config(&self) {
+        OnHostAgentControlConfigBuilder::new(
+            self.opamp_server.endpoint(),
+            self.opamp_server.jwks_endpoint(),
+        )
+        .write(self.dirs.local_dir());
+    }
+
     /// Removes the sub-agent through a remote config and waits for it to be applied.
     fn remove_sub_agent(&mut self) {
         let ac_instance_id = get_instance_id(&AgentID::AgentControl, self.dirs.base_paths());
@@ -247,8 +257,12 @@ fn wait_for_pid_file(path: &Path) -> i32 {
     })
 }
 
+/// Checks if the pid is still alive. False if zombie.
 fn is_alive(pid: i32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists()
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        let state = stat.rsplit(')').next().unwrap_or_default().trim_start();
+        !state.starts_with('Z')
+    })
 }
 
 fn cgroup_of(pid: i32) -> String {
@@ -339,5 +353,44 @@ fn a_process_that_leads_its_own_process_group_is_taken_for_the_main_process() {
     // It is supervised like the main process: stopping the sub-agent stops it and notices its exit.
     scenario.remove_sub_agent();
     wait_until("the adopted process to exit", || !is_alive(orphan_pid));
+    cgroup.wait_until_removed();
+}
+
+/// Given Agent Control left a sub-agent running, when the sub-agent is removed from the config
+/// while Agent Control is stopped, then a new Agent Control kills its processes and removes its
+/// cgroup.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
+    let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
+    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
+    let members = cgroup.wait_for_members(2);
+    scenario.stop();
+    assert!(members.iter().all(|pid| is_alive(*pid)));
+
+    scenario.remove_sub_agent_from_local_config();
+    scenario.restart_agent_control();
+
+    wait_until("every member to exit", || {
+        members.iter().all(|pid| !is_alive(*pid))
+    });
+    cgroup.wait_until_removed();
+}
+
+/// Given a process left in the cgroup of a sub-agent, when the sub-agent is removed by a remote
+/// config right after a new Agent Control starts, then the process is killed and the cgroup removed
+/// whether or not the new Agent Control had adopted the process yet. It does not wait for the
+/// adoption, so it covers the stop that arrives before the supervisor started the executable.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn a_sub_agent_removed_right_after_start_leaves_no_process_or_cgroup() {
+    let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
+    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
+    let orphan_pid = cgroup.spawn_orphan();
+
+    scenario.restart_agent_control();
+    scenario.remove_sub_agent();
+
+    wait_until("the process to exit", || !is_alive(orphan_pid));
     cgroup.wait_until_removed();
 }

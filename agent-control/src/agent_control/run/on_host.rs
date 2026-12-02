@@ -149,6 +149,8 @@ impl AgentControlRunner {
         let fleet_data_base = remote_dir.join(FOLDER_NAME_FLEET_DATA);
         let shared_filesystem_base = remote_dir.join(SHARED_FILESYSTEM_FOLDER_NAME);
         let dir_manager = Arc::new(DirectoryManagerFs);
+        let process_group_tracker = platform_process_group_tracker(self.detach_sub_agents_on_stop)
+            .map_err(|err| RunError(format!("failed to build the process tracker: {err}")))?;
         let resource_cleaner = OnHostCleaner::new(
             instance_id_storer,
             yaml_config_repository.clone(),
@@ -159,6 +161,7 @@ impl AgentControlRunner {
             agents_package_manager.clone(),
             self.agent_type_registry.clone(),
             shared_filesystem_base,
+            process_group_tracker.clone(),
         );
         debug!("Cleaning up resources of agents removed while Agent Control was stopped");
         resource_cleaner.cleanup_stale_agents(&agent_control_config.dynamic.agents);
@@ -217,12 +220,7 @@ impl AgentControlRunner {
         let supervisor_builder = SupervisorBuilderOnHost {
             logging_base_path: log_dir,
             package_manager: agents_package_manager,
-            // Built once at startup and cloned into every supervisor, so a host that cannot support
-            // the tracker fails Agent Control's start instead of each sub-agent.
-            process_group_tracker: platform_process_group_tracker(self.detach_sub_agents_on_stop)
-                .map_err(|err| {
-                RunError(format!("failed to build the process tracker: {err}"))
-            })?,
+            process_group_tracker,
             detach_on_stop: self.detach_sub_agents_on_stop,
         };
 

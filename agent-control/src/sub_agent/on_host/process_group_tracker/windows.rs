@@ -28,29 +28,44 @@ impl ProcessGroupTracker for JobObjectProcessGroupTracker {
 
     fn group(
         &self,
-        _agent_id: &AgentID,
+        agent_id: &AgentID,
         _exec_id: &str,
     ) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
         TemporaryJobObject::new(self.on_close)
-            .map(JobObjectProcessGroup)
+            .map(|job_object| JobObjectProcessGroup {
+                job_object,
+                agent_id: agent_id.clone(),
+            })
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+    }
+
+    /// The anonymous Job Objects cannot be found again, so there are none to return.
+    fn tracked_groups(&self) -> Result<Vec<JobObjectProcessGroup>, ProcessGroupTrackerError> {
+        Ok(Vec::new())
     }
 }
 
 /// The Job Object of an executable. Its processes are killed when the group is dropped, unless it
 /// was created with [`OnClose::Detach`].
-pub struct JobObjectProcessGroup(TemporaryJobObject);
+pub struct JobObjectProcessGroup {
+    job_object: TemporaryJobObject,
+    agent_id: AgentID,
+}
 
 impl TrackedProcessGroup for JobObjectProcessGroup {
+    fn agent_id(&self) -> &AgentID {
+        &self.agent_id
+    }
+
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        self.0
+        self.job_object
             .spawn(&mut command)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
-        self.0
-            .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
+        self.job_object
+            .terminate_processes(JOB_EMPTY_TIMEOUT)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
