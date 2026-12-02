@@ -754,4 +754,45 @@ mod tests {
             .delete_not_declared(&LocalFile, &DirectoryManagerFs)
             .unwrap();
     }
+
+    /// NR-656749: a directory an unprivileged user created before installation must not be adopted
+    /// as is. Writing the declared tree has to leave every directory in it (declared or implied as
+    /// a file's parent) owned by Administrators and exclusive to them.
+    #[cfg(target_family = "windows")]
+    #[rstest]
+    #[case::declared_dir(|base: &Path| (
+        dir_entry(BTreeMap::from([(PathBuf::from("a.yml"), file_entry_with_text("a"))])),
+        base.to_path_buf(),
+    ))]
+    #[case::dir_content_from_map(|base: &Path| (
+        map_dir_entry(BTreeMap::from([(PathBuf::from("a.yml"), "a".into())])),
+        base.to_path_buf(),
+    ))]
+    #[case::parent_of_a_file(|base: &Path| (file_entry_with_text("a"), base.to_path_buf()))]
+    fn write_takes_over_a_directory_preseeded_by_an_unprivileged_user(
+        #[case] entry: fn(&Path) -> (RenderedEntry, PathBuf),
+    ) {
+        use fs::win_test_support::{
+            assert_owned_by_and_exclusive_to_administrators, preseed_as_unprivileged_user,
+        };
+        let tmp = TempDir::new().unwrap();
+        let managed = tmp
+            .path()
+            .join("shared-filesystem")
+            .join("infra-agent-ohi-configs");
+        preseed_as_unprivileged_user(&managed);
+        let (entry, dir) = entry(&managed);
+        // For `parent_of_a_file` the declared path is a file inside the pre-seeded directory.
+        let declared = if matches!(entry, RenderedEntry::File { .. }) {
+            managed.join("config.yml")
+        } else {
+            managed.clone()
+        };
+
+        FileSystem::new(BTreeMap::from([(declared, entry)]))
+            .write(&LocalFile, &DirectoryManagerFs)
+            .unwrap();
+
+        assert_owned_by_and_exclusive_to_administrators(&dir);
+    }
 }

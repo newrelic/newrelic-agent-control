@@ -710,6 +710,67 @@ pub mod tests {
         assert_inherited_admin_ace(&child);
     }
 
+    // ---- NR-656749: directories pre-created by an unprivileged user ----
+    //
+    // Every entry point that establishes or re-checks a managed directory must leave it owned by
+    // Administrators and exclusive to them, even if an ordinary user created it first. Each entry
+    // point is a case, so new ones only need a new row. Requires an elevated process.
+
+    use crate::directory_manager::{DirectoryManager, DirectoryManagerFs};
+    use crate::win_test_support::{
+        assert_owned_by_and_exclusive_to_administrators as assert_locked_down,
+        preseed_as_unprivileged_user,
+    };
+    use rstest::rstest;
+
+    fn via_create(path: &Path) {
+        DirectoryManagerFs
+            .create(path)
+            .expect("create should succeed");
+    }
+    fn via_stamp(path: &Path) {
+        set_file_permissions_for_administrator(path).expect("stamping should succeed");
+    }
+    fn via_startup_repair(path: &Path) {
+        let report = ensure_managed_permissions([path]);
+        assert!(!report.has_failed(), "repair should succeed: {report:?}");
+    }
+
+    #[rstest]
+    #[case::directory_manager_create(via_create)]
+    #[case::stamp_permissions(via_stamp)]
+    #[case::startup_repair(via_startup_repair)]
+    fn preseeded_directory_is_taken_over(#[case] establish: fn(&Path)) {
+        let tempdir = tempfile::tempdir().unwrap();
+        let managed = tempdir
+            .path()
+            .join("shared-filesystem")
+            .join("infra-agent-ohi-configs");
+        preseed_as_unprivileged_user(&managed);
+
+        establish(&managed);
+
+        assert_locked_down(&managed);
+    }
+
+    /// Content the attacker already planted inside a pre-seeded directory keeps their ACEs, and
+    /// would be loaded by SYSTEM: the whole subtree must be taken over, not only the root.
+    #[test]
+    fn startup_repair_takes_over_attacker_content_inside_preseeded_directory() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let managed = tempdir.path().join("infra-agent-ohi-configs");
+        let nested = managed.join("nested");
+        preseed_as_unprivileged_user(&nested);
+        let planted = managed.join("proof.yml");
+        fs::write(&planted, b"integrations: []").unwrap();
+
+        via_startup_repair(&managed);
+
+        assert_locked_down(&managed);
+        assert_locked_down(&nested);
+        assert_locked_down(&planted);
+    }
+
     /// Regression test for the **repairing permissions** path:
     /// a runtime-created child left with an empty DACL by an
     /// older (pre-fix) Agent Control must regain Administrators access after the fix runs.

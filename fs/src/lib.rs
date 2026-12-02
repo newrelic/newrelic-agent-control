@@ -16,6 +16,9 @@ pub mod utils;
 /// Windows-only helpers for restricting file permissions via ACLs.
 #[cfg(target_family = "windows")]
 pub mod win_permissions;
+/// Windows-only test helpers for the pre-seeded (attacker-owned) directory scenario.
+#[cfg(all(target_family = "windows", any(test, feature = "mocks")))]
+pub mod win_test_support;
 
 /// `mockall`-generated mocks of the file traits, enabled by the `mocks` feature.
 #[cfg(feature = "mocks")]

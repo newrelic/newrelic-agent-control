@@ -1744,6 +1744,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "mockall",
+ "rstest",
  "tempfile",
  "tracing",
  "windows",

@@ -24,6 +24,7 @@ encoding_rs = "0.8.44"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+rstest = { workspace = true }
 
 [features]
 mocks = ["dep:mockall"]
