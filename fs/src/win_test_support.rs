@@ -47,6 +47,28 @@ pub fn preseed_as_unprivileged_user(path: &Path) {
     icacls(path, &["/grant", "*S-1-5-32-544:(OI)(CI)F"]);
 }
 
+/// Creates a file with `content` that the unprivileged user owns, as one it planted itself.
+pub fn plant_file_as_unprivileged_user(path: &Path, content: &str) {
+    std::fs::write(path, content).expect("planting the file should succeed");
+    icacls(path, &["/setowner", USERS_SID]);
+    icacls(path, &["/grant", &format!("{USERS_SID}:F")]);
+}
+
+/// Makes the unprivileged user own `path` (a file or a directory) again.
+pub fn hand_to_unprivileged_user(path: &Path) {
+    icacls(path, &["/setowner", USERS_SID]);
+    icacls(path, &["/grant", &format!("{USERS_SID}:(OI)(CI)F")]);
+}
+
+/// Output of `icacls <path>`: owner-independent view of who has which access.
+pub fn icacls_listing(path: &Path) -> String {
+    let output = Command::new("icacls")
+        .arg(path)
+        .output()
+        .expect("icacls should be runnable");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 /// Asserts `path` is owned by `BUILTIN\Administrators` and that every ACE in its DACL belongs to
 /// Administrators: nobody else can read, write or re-grant themselves access.
 #[track_caller]

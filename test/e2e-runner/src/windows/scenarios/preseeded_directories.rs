@@ -27,6 +27,9 @@ const DATA_DIR: &str = r"C:\ProgramData\New Relic\newrelic-agent-control";
 /// Agent Control writes its logs here, so unlike the pre-seeded `shared-filesystem` entries (that
 /// it prunes as undeclared by any agent) it is always present once the service has started.
 const LOG_DIR: &str = r"C:\ProgramData\New Relic\newrelic-agent-control\log";
+const PLANTED_FILE: &str = r"C:\ProgramData\New Relic\newrelic-agent-control\log\planted.yml";
+const PLANTED_AGAIN_FILE: &str =
+    r"C:\ProgramData\New Relic\newrelic-agent-control\log\planted-again.yml";
 
 /// Pre-creates, as an ordinary user, the directories the PoC in NR-656749 uses (and a file in one
 /// of them), granting Administrators access so that the later installation proceeds normally.
@@ -37,6 +40,9 @@ $shared = "$base\shared-filesystem"
 New-Item -ItemType Directory -Force -Path "$shared\infra-agent-ohi-configs" | Out-Null
 New-Item -ItemType Directory -Force -Path "$shared\infra-agent-ohi-binaries" | Out-Null
 Set-Content -Path "$shared\infra-agent-ohi-configs\planted.yml" -Value 'integrations: []'
+# `log` is never pruned by Agent Control, so what is planted here is still there to be found.
+New-Item -ItemType Directory -Force -Path "$base\log" | Out-Null
+Set-Content -Path "$base\log\planted.yml" -Value 'integrations: []'
 & icacls "$base" /grant '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 "#;
 
@@ -69,6 +75,11 @@ foreach ($path in $paths) {
             $offenders += "$path grants access to $($rule.IdentityReference.Value)"
         }
     }
+}
+# The shared parent is not restricted (other products live in it) but must not belong to the user.
+$parentOwner = (Get-Acl -LiteralPath (Split-Path -Parent $base)).GetOwner($sid).Value
+if ($trusted -notcontains $parentOwner -and $parentOwner -ne 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464') {
+    $offenders += "$(Split-Path -Parent $base) is owned by $parentOwner"
 }
 if ($offenders.Count -gt 0) { $offenders | ForEach-Object { Write-Output $_ }; exit 1 }
 "#;
@@ -110,6 +121,14 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     info!("Asserting the installation took the pre-seeded directories over");
     assert_locked_down("after installation");
     assert!(
+        !path_exists(PLANTED_FILE),
+        "a file the unprivileged user planted must be deleted, not adopted"
+    );
+    assert!(
+        path_exists(LOG_DIR),
+        "the log directory must still exist, otherwise the assertions above prove little"
+    );
+    assert!(
         !attacker_can_write_into(DATA_DIR),
         "the unprivileged user must not be able to write into the pre-seeded data directory"
     );
@@ -141,11 +160,12 @@ if ($LASTEXITCODE -ne 0) {{ exit 1 }}"#
     info!("Asserting Agent Control took the directory over on startup");
     assert_locked_down("after restarting Agent Control");
     assert!(
-        exec_ps(format!(
-            "if (Test-Path -LiteralPath '{LOG_DIR}') {{ exit 0 }} else {{ exit 1 }}"
-        ))
-        .is_ok(),
+        path_exists(LOG_DIR),
         "the log directory must still exist, otherwise the assertions above prove nothing"
+    );
+    assert!(
+        !path_exists(PLANTED_AGAIN_FILE),
+        "a file owned by the unprivileged user must be deleted on startup, not adopted"
     );
     assert!(
         !attacker_can_write_into(LOG_DIR),
@@ -174,6 +194,13 @@ fn run_as_attacker(name: &str, script: &str) -> bool {
 $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory 'C:\Windows\Temp' `
   -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', '{path}' -Wait -PassThru -WindowStyle Hidden
 exit $process.ExitCode"#
+    ))
+    .is_ok()
+}
+
+fn path_exists(path: &str) -> bool {
+    exec_ps(format!(
+        "if (Test-Path -LiteralPath '{path}') {{ exit 0 }} else {{ exit 1 }}"
     ))
     .is_ok()
 }

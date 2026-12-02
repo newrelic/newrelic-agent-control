@@ -1,26 +1,30 @@
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::{ffi, fmt, fs, io, mem, ptr};
 use tracing::{debug, info, trace, warn};
-use windows::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, HLOCAL, LUID, LocalFree,
+};
 use windows::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-    SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
+    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT, SET_ACCESS,
+    SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, AdjustTokenPrivileges,
     CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
     GetAclInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME, SECURITY_MAX_SID_SIZE,
-    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, WELL_KNOWN_SID_TYPE,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    SE_BACKUP_NAME, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME,
+    SECURITY_MAX_SID_SIZE, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    READ_CONTROL,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
@@ -91,7 +95,7 @@ fn enable_privilege(name: PCWSTR) -> io::Result<()> {
 
 /// Enables, once per process, the privileges needed to take ownership of a directory somebody
 /// else owns and whose DACL grants Administrators nothing: `SeTakeOwnershipPrivilege` (grants
-/// `WRITE_OWNER`) and `SeRestorePrivilege`. Both are held, but disabled, by elevated Administrators
+/// `WRITE_OWNER`), `SeRestorePrivilege` and `SeBackupPrivilege`. They are held, but disabled, by elevated Administrators
 /// and by SYSTEM. Best-effort: if the token lacks them, setting the owner fails later with a clear
 /// error.
 fn enable_ownership_privileges() {
@@ -100,6 +104,8 @@ fn enable_ownership_privileges() {
         for (name, label) in [
             (SE_TAKE_OWNERSHIP_NAME, "SeTakeOwnershipPrivilege"),
             (SE_RESTORE_NAME, "SeRestorePrivilege"),
+            // Lets us read the owner of, and delete, entries whose DACL denies Administrators.
+            (SE_BACKUP_NAME, "SeBackupPrivilege"),
         ] {
             if let Err(err) = enable_privilege(name) {
                 debug!(privilege = label, %err, "Could not enable privilege");
@@ -208,6 +214,57 @@ pub(crate) fn set_file_permissions_for_administrator(path: &Path) -> io::Result<
         trace!(path = %path.display(), "Applied Administrators-only DACL");
         Ok(())
     }
+}
+
+/// Whether the owner of `path` is Administrators or SYSTEM, read through a handle opened with
+/// backup semantics so that a DACL denying Administrators (an attacker can create one on what they
+/// own) cannot hide the owner. Never follows a reparse point.
+fn owner_is_trusted(path: &Path) -> io::Result<bool> {
+    enable_ownership_privileges();
+    let file = fs::OpenOptions::new()
+        .access_mode(READ_CONTROL.0)
+        .share_mode(0x7) // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(path)?;
+    let (admin_sid, system_sid) = (get_administrator_sid()?, get_system_sid()?);
+    unsafe {
+        let mut owner = PSID::default();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        GetSecurityInfo(
+            HANDLE(file.as_raw_handle()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            Some(&mut descriptor),
+        )
+        .ok()
+        .map_err(|e| io::Error::other(format!("failed to read the owner: {e}")))?;
+        let trusted = !owner.0.is_null()
+            && [&admin_sid, &system_sid]
+                .iter()
+                .any(|sid| EqualSid(owner, PSID(sid.as_ptr() as *mut ffi::c_void)).is_ok());
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        Ok(trusted)
+    }
+}
+
+/// Deletes the file, empty directory or reparse point (the link itself, never its target) at
+/// `path`, whatever its DACL says: `SeRestorePrivilege` grants `DELETE` when opening with backup
+/// semantics.
+fn delete_ignoring_permissions(path: &Path) -> io::Result<()> {
+    enable_ownership_privileges();
+    fs::OpenOptions::new()
+        .access_mode(DELETE.0)
+        .share_mode(0x7)
+        .custom_flags(
+            (FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_DELETE_ON_CLOSE)
+                .0,
+        )
+        .open(path)
+        .map(drop)
 }
 
 /// Makes sure the existing object at `path` is owned by and exclusive to Administrators, stamping
@@ -385,6 +442,10 @@ fn permissions_need_repair(path: &Path) -> bool {
 pub struct RepairReport {
     repaired: Vec<PathBuf>,
     failed: Vec<(PathBuf, io::Error)>,
+    /// Subset of `failed` that must stop Agent Control, see [`RepairReport::has_fatal_failures`].
+    fatal: Vec<PathBuf>,
+    /// Entries removed because their owner is not Administrators or SYSTEM.
+    removed: Vec<PathBuf>,
 }
 
 impl RepairReport {
@@ -393,22 +454,29 @@ impl RepairReport {
         !self.failed.is_empty()
     }
 
-    /// Whether any *directory* could not be repaired. A directory that stays under somebody else's
-    /// control lets them plant content that Agent Control's services later trust, so callers are
-    /// expected to refuse to continue (NR-656749). A file that cannot be repaired is not as severe:
-    /// a directory above it that is secured stops anybody else from reaching it.
-    pub fn has_failed_directories(&self) -> bool {
-        self.failed.iter().any(|(path, _)| path.is_dir())
+    /// Whether something that must be trusted could not be made so: a directory that could not be
+    /// taken over, or content owned by somebody else (or a link) that could not be removed. A
+    /// directory that stays under somebody else's control lets them plant content that Agent
+    /// Control's services later trust, so callers are expected to refuse to continue (NR-656749).
+    /// A regular file that cannot be repaired is not as severe: a directory above it that is
+    /// secured stops anybody else from reaching it.
+    pub fn has_fatal_failures(&self) -> bool {
+        !self.fatal.is_empty()
     }
 
-    /// One `path: reason` line per failed directory, for error messages.
-    pub fn failed_directories(&self) -> String {
+    /// One `path: reason` entry per fatal failure, for error messages.
+    pub fn fatal_failures(&self) -> String {
         self.failed
             .iter()
-            .filter(|(path, _)| path.is_dir())
+            .filter(|(path, _)| self.fatal.contains(path))
             .map(|(path, err)| format!("{}: {err}", path.display()))
             .collect::<Vec<_>>()
             .join("; ")
+    }
+
+    /// Entries that were removed because somebody other than Administrators or SYSTEM owned them.
+    pub fn removed(&self) -> &[PathBuf] {
+        &self.removed
     }
 
     /// Emits a single tracing record summarizing the outcome, so the two states never print as
@@ -424,6 +492,13 @@ impl RepairReport {
     /// Per-entry detail (which path was repaired, or why one was flagged) is logged during the walk
     /// at `debug`/`trace`; this is only the summary.
     pub fn log(&self) {
+        if !self.removed.is_empty() {
+            warn!(
+                removed = self.removed.len(),
+                paths = %self.removed.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; "),
+                "Removed content owned by a principal other than Administrators or SYSTEM"
+            );
+        }
         if !self.failed.is_empty() {
             warn!(
                 repaired = self.repaired.len(),
@@ -447,9 +522,18 @@ impl RepairReport {
 
     /// Records an entry that could not be repaired (or listed), logging its specific error at
     /// `debug` so the cause is visible during the walk — even without the aggregate `warn`.
-    fn record_failure(&mut self, path: &Path, error: io::Error) {
+    /// Records an entry that could not be repaired, and whether that must stop Agent Control.
+    fn record_failure(&mut self, path: &Path, error: io::Error, fatal: bool) {
         debug!(path = %path.display(), %error, "Could not repair managed entry");
+        if fatal {
+            self.fatal.push(path.to_path_buf());
+        }
         self.failed.push((path.to_path_buf(), error));
+    }
+
+    fn record_removed(&mut self, path: &Path) {
+        debug!(path = %path.display(), "Removed content not owned by Administrators or SYSTEM");
+        self.removed.push(path.to_path_buf());
     }
 }
 
@@ -474,47 +558,97 @@ impl fmt::Display for FailedEntries<'_> {
 /// reason)` on failure — before continuing. It never short-circuits, which is what makes the walk
 /// exhaustive and lets [`ensure_managed_permissions`] report *all* outcomes, not just the first
 /// failure.
-fn repair_tree(path: &Path, report: &mut RepairReport) {
-    // Never follow a reparse point (symlink, junction, ...). Re-owning and re-ACLing is done as
-    // SYSTEM, so one planted by the previous owner of a pre-seeded directory would otherwise let
-    // them hand any file on the machine to Administrators or lock it down (NR-656749). The link
-    // itself is left alone and reported: leaving it in place leaves a way out of the managed tree.
-    match fs::symlink_metadata(path) {
+///
+/// Ownership decides what is kept. Re-owning an entry makes it look as if Administrators created
+/// it, so doing it to content the previous (untrusted) owner of a pre-seeded directory planted would
+/// launder it into something SYSTEM services trust (NR-656749): a config file or an executable
+/// dropped in a folder an agent loads from, or a package folder Agent Control then treats as
+/// installed. So, below the root:
+/// - a file or link whose owner is not Administrators or SYSTEM is deleted, never re-owned;
+/// - a directory with such an owner is taken over, and removed too if nothing trusted is left in it
+///   (Agent Control recreates what it needs);
+/// - a link is never followed, and is removed: re-owning or re-ACLing is done as SYSTEM, so a link
+///   planted by that owner would let them hand any file on the machine to Administrators or lock
+///   it down.
+///
+/// The `root` itself cannot be removed: it is taken over.
+fn repair_tree(path: &Path, report: &mut RepairReport, is_root: bool) {
+    let meta = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return,
-        Err(e) => return report.record_failure(path, e),
-        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
+        Err(e) => return report.record_failure(path, e, true),
+        Ok(meta) => meta,
+    };
+
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        if is_root {
             return report.record_failure(
                 path,
-                io::Error::other("reparse points are not followed inside managed directories"),
+                io::Error::other("a managed root cannot be a reparse point"),
+                true,
             );
         }
-        Ok(_) => {}
+        match delete_ignoring_permissions(path) {
+            Ok(()) => report.record_removed(path),
+            // A link left in place is a way out of the managed tree: never carry on.
+            Err(e) => report.record_failure(path, e, true),
+        }
+        return;
+    }
+
+    // `Err`: the owner could not be read at all. Treat as trusted, i.e. keep and re-stamp, which is
+    // what happens to files Agent Control itself left with a broken DACL (NR-601065).
+    let untrusted_owner = match owner_is_trusted(path) {
+        Ok(trusted) => !trusted,
+        Err(e) => {
+            trace!(path = %path.display(), error = %e, "Cannot read the owner, keeping the entry");
+            false
+        }
+    };
+
+    if untrusted_owner && !is_root && !meta.is_dir() {
+        match delete_ignoring_permissions(path) {
+            Ok(()) => report.record_removed(path),
+            Err(e) => report.record_failure(path, e, true),
+        }
+        return;
     }
 
     if permissions_need_repair(path) {
         match set_file_permissions_for_administrator(path) {
             Ok(()) => report.record_repaired(path),
-            Err(e) => report.record_failure(path, e),
+            Err(e) => report.record_failure(path, e, meta.is_dir()),
         }
     } else {
         trace!(path = %path.display(), "Managed permissions intact, skipping");
     }
 
-    if path.is_dir() {
+    if meta.is_dir() {
         match fs::read_dir(path) {
             Ok(entries) => {
                 entries.for_each(|entry| match entry {
-                    Ok(entry) => repair_tree(&entry.path(), report),
+                    Ok(entry) => repair_tree(&entry.path(), report, false),
                     Err(e) => report.record_failure(
                         path,
                         io::Error::other(format!("failed to read a directory entry: {e}")),
+                        true,
                     ),
                 });
             }
             Err(e) => report.record_failure(
                 path,
                 io::Error::other(format!("failed to list directory: {e}")),
+                true,
             ),
+        }
+
+        // Everything the untrusted owner put here is gone: do not leave their empty directory
+        // around (e.g. an empty "package folder" would otherwise count as installed).
+        let is_empty = fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none());
+        if untrusted_owner && !is_root && is_empty {
+            match delete_ignoring_permissions(path) {
+                Ok(()) => report.record_removed(path),
+                Err(e) => report.record_failure(path, e, false),
+            }
         }
     }
 }
@@ -549,7 +683,7 @@ pub fn ensure_managed_permissions<'a>(roots: impl IntoIterator<Item = &'a Path>)
     let mut report = RepairReport::default();
     for root in roots {
         debug!(path = %root.display(), "Ensuring correct ACL for managed root");
-        repair_tree(root, &mut report);
+        repair_tree(root, &mut report, true);
     }
     report
 }
@@ -941,6 +1075,73 @@ pub mod tests {
         assert_locked_down(&managed);
         assert_locked_down(&nested);
         assert_locked_down(&planted);
+    }
+
+    /// Re-owning what the previous owner of a pre-seeded directory planted would turn it into
+    /// content SYSTEM services trust: a config an agent loads, an executable it runs, a package
+    /// folder treated as installed. Content they own must be deleted, not adopted; what Agent
+    /// Control itself created in there is kept.
+    #[test]
+    fn startup_repair_deletes_content_owned_by_the_unprivileged_user_and_keeps_trusted_content() {
+        use crate::win_test_support::plant_file_as_unprivileged_user;
+        let tempdir = tempfile::tempdir().unwrap();
+        let managed = tempdir.path().join("infra-agent-ohi-binaries");
+        preseed_as_unprivileged_user(&managed);
+        let planted = managed.join("planted.exe");
+        plant_file_as_unprivileged_user(&planted, "MZ");
+        let package_dir = managed.join("package");
+        preseed_as_unprivileged_user(&package_dir);
+        let planted_package = package_dir.join("1.0.0");
+        preseed_as_unprivileged_user(&planted_package);
+        plant_file_as_unprivileged_user(&planted_package.join("agent.exe"), "MZ");
+        // Created by the (administrator) test process, as Agent Control would have.
+        let legit = managed.join("legit.exe");
+        fs::write(&legit, b"MZ").unwrap();
+
+        via_startup_repair(&managed);
+
+        assert!(!planted.exists(), "attacker-owned file must be deleted");
+        assert!(
+            !managed.join("package").exists(),
+            "attacker-owned directories left empty must be deleted"
+        );
+        assert!(legit.exists(), "content Agent Control created must be kept");
+        assert_locked_down(&managed);
+        assert_locked_down(&legit);
+    }
+
+    /// Following a link planted in a pre-seeded directory would hand whatever it points at to
+    /// Administrators (re-owned, DACL replaced) as SYSTEM.
+    #[test]
+    fn startup_repair_removes_junctions_without_touching_their_target() {
+        use crate::win_test_support::icacls_listing;
+        let tempdir = tempfile::tempdir().unwrap();
+        let target = tempdir.path().join("somewhere-else");
+        fs::create_dir(&target).unwrap();
+        let target_file = target.join("secret.txt");
+        fs::write(&target_file, b"secret").unwrap();
+        let before = icacls_listing(&target_file);
+        let managed = tempdir.path().join("managed");
+        preseed_as_unprivileged_user(&managed);
+        let junction = managed.join("link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .expect("cmd should be runnable");
+        assert!(status.status.success(), "creating the junction should work");
+
+        let report = ensure_managed_permissions([managed.as_path()]);
+
+        assert!(!report.has_fatal_failures(), "{}", report.fatal_failures());
+        assert!(!junction.exists(), "the junction itself must be removed");
+        assert!(target_file.exists(), "the target must be left alone");
+        assert_eq!(
+            before,
+            icacls_listing(&target_file),
+            "target ACL must not change"
+        );
     }
 
     /// Regression test for the **repairing permissions** path:

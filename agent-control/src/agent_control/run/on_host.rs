@@ -103,8 +103,9 @@ impl AgentControlRunner {
         //
         // Entries that cannot be repaired are logged as a warning and do NOT stop startup (a
         // self-update can still heal permissions, so blocking on e.g. a locked file would risk
-        // locking AC out of the very update that would fix it), except for directories: running on
-        // one we could not take over is not safe, so startup fails closed.
+        // locking AC out of the very update that would fix it), except for a directory we could not
+        // take over and content owned by somebody else (or a link) we could not remove: running on
+        // those is not safe, so startup fails closed.
         #[cfg(target_family = "windows")]
         {
             let report = fs::win_permissions::ensure_managed_permissions([
@@ -112,10 +113,10 @@ impl AgentControlRunner {
                 local_dir.as_path(),
             ]);
             report.log();
-            if report.has_failed_directories() {
+            if report.has_fatal_failures() {
                 return Err(RunError(format!(
-                    "refusing to start: could not secure managed directories: {}",
-                    report.failed_directories()
+                    "refusing to start: could not secure the managed directories: {}",
+                    report.fatal_failures()
                 )));
             }
         }

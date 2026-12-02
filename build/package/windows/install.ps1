@@ -60,9 +60,13 @@ function Set-RestrictedAcl {
     if (-not (Test-Path -Path $Path)) { return }
     # Take the directory over before restricting it: any local user can create a directory under
     # %ProgramData% before installation, and its owner keeps the right to rewrite its permissions
-    # (and whatever they planted inside it keeps its own) no matter what is granted afterwards.
-    # So: make Administrators the owner, reset every ACL in the tree, then remove inheritance and
-    # grant Administrators only.
+    # no matter what is granted afterwards. So: make Administrators the owner, reset its ACL, then
+    # remove inheritance and grant Administrators only.
+    #
+    # Only the directory itself, deliberately not what is inside it: re-owning (/setowner /T) would
+    # make content the previous owner planted look like it was created by Administrators. The
+    # inheritable grant below still reaches everything inside, and Agent Control, on its first
+    # start, deletes content owned by anybody but Administrators or SYSTEM and takes over the rest.
     #
     # Use SID instead of group name to avoid localization issues. The group name changes
     # based on the configured language.
@@ -71,14 +75,37 @@ function Set-RestrictedAcl {
     # S-1-5-32-544 is the well-known SID for BUILTIN\Administrators.
     # Reference: https://learn.microsoft.com/es-es/windows-server/identity/ad-ds/manage/understand-security-identifiers
     #
-    # /L acts on symbolic links themselves instead of following them, so a link planted in the
-    # directory cannot be used to change the owner or permissions of something else.
-    Invoke-AclTool -Path $Path -ToolArgs '/setowner', '*S-1-5-32-544', '/T', '/L'
-    Invoke-AclTool -Path $Path -ToolArgs '/reset', '/T', '/L'
+    # /L acts on a symbolic link itself instead of following it.
+    Invoke-AclTool -Path $Path -ToolArgs '/setowner', '*S-1-5-32-544', '/L'
+    Invoke-AclTool -Path $Path -ToolArgs '/reset', '/L'
     # Remove inheritance and replace explicit grants with Administrators members only
     # Giving Full Control Access (F) and making it apply to all child objects (OI)(CI)
     Invoke-AclTool -Path $Path -ToolArgs '/inheritance:r'
     Invoke-AclTool -Path $Path -ToolArgs '/grant', '*S-1-5-32-544:(OI)(CI)F'
+}
+
+function Protect-SharedParentDir {
+    # The directory shared by every New Relic product (e.g. %ProgramData%\New Relic) is not
+    # restricted, since other products live in it. If an unprivileged user created it, though, that
+    # user could rename our directory away while the service is stopped and put theirs in its
+    # place, so it gets the same ownership treatment, but only when its owner is not trusted and
+    # never what is inside it.
+    param (
+        [string]$Path
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    # SYSTEM, Administrators and TrustedInstaller
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    try {
+        $owner = (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        $owner = $null
+    }
+    if ($trusted -contains $owner) { return }
+    Write-Host "'$Path' is owned by '$owner', not by Administrators or SYSTEM. Taking it over."
+    Invoke-AclTool -Path $Path -ToolArgs '/setowner', '*S-1-5-32-544', '/L'
+    Invoke-AclTool -Path $Path -ToolArgs '/reset', '/L'
 }
 
 function Invoke-AclTool {
@@ -169,6 +196,7 @@ Write-Host "Creating New Relic Agent Control directories..."
 [System.IO.Directory]::CreateDirectory("$acProgramFilesDir") | Out-Null
 [System.IO.Directory]::CreateDirectory("$acDataDir") | Out-Null
 Set-RestrictedAcl -Path $acProgramFilesDir
+Protect-SharedParentDir -Path (Split-Path -Parent $acDataDir)
 Set-RestrictedAcl -Path $acDataDir
 [System.IO.Directory]::CreateDirectory("$acLogsDir") | Out-Null
 [System.IO.Directory]::CreateDirectory("$acLocalConfigDir") | Out-Null
