@@ -751,44 +751,44 @@ mod tests {
             .unwrap();
     }
 
-    /// NR-656749: a directory an unprivileged user created before installation must not be adopted
-    /// as is. Writing the declared tree has to leave every directory in it (declared or implied as
-    /// a file's parent) owned by Administrators and exclusive to them.
-    #[cfg(target_family = "windows")]
+    /// NR-656749: an existing directory must still go through `DirectoryManager::create`: on
+    /// Windows that is what takes over a directory an unprivileged user created before the
+    /// installation (and leaves a conforming one untouched). Skipping it for existing directories,
+    /// as `ensure_dir` once did, adopts them as they are. The ownership and ACL outcome itself is
+    /// covered by the `fs` tests and the Windows e2e scenario.
     #[rstest]
-    #[case::declared_dir(|base: &Path| (
-        dir_entry(BTreeMap::from([(PathBuf::from("a.yml"), file_entry_with_text("a"))])),
-        base.to_path_buf(),
-    ))]
-    #[case::dir_content_from_map(|base: &Path| (
-        map_dir_entry(BTreeMap::from([(PathBuf::from("a.yml"), "a".into())])),
-        base.to_path_buf(),
-    ))]
-    #[case::parent_of_a_file(|base: &Path| (file_entry_with_text("a"), base.to_path_buf()))]
-    fn write_takes_over_a_directory_preseeded_by_an_unprivileged_user(
-        #[case] entry: fn(&Path) -> (RenderedEntry, PathBuf),
+    #[case::declared_dir(dir_entry(BTreeMap::new()))]
+    #[case::dir_content_from_map(map_dir_entry(BTreeMap::new()))]
+    fn write_creates_through_the_directory_manager_even_if_the_directory_exists(
+        #[case] entry: RenderedEntry,
     ) {
-        use fs::win_test_support::{
-            assert_owned_by_and_exclusive_to_administrators, preseed_as_unprivileged_user,
-        };
+        use fs::directory_manager::mock::MockDirectoryManager;
         let tmp = TempDir::new().unwrap();
-        let managed = tmp
-            .path()
-            .join("shared-filesystem")
-            .join("infra-agent-ohi-configs");
-        preseed_as_unprivileged_user(&managed);
-        let (entry, dir) = entry(&managed);
-        // For `parent_of_a_file` the declared path is a file inside the pre-seeded directory.
-        let declared = if matches!(entry, RenderedEntry::File { .. }) {
-            managed.join("config.yml")
-        } else {
-            managed.clone()
-        };
+        let existing = tmp.path().join("shared-filesystem");
+        std::fs::create_dir(&existing).unwrap();
+        let mut dir_manager = MockDirectoryManager::new();
+        dir_manager.should_create(&existing);
+        dir_manager.expect_list().returning(|_| Ok(Vec::new()));
 
-        FileSystem::new(BTreeMap::from([(declared, entry)]))
-            .write(&LocalFile, &DirectoryManagerFs)
+        FileSystem::new(BTreeMap::from([(existing, entry)]))
+            .write(&LocalFile, &dir_manager)
             .unwrap();
+    }
 
-        assert_owned_by_and_exclusive_to_administrators(&dir);
+    #[test]
+    fn write_creates_the_parent_of_a_file_through_the_directory_manager_even_if_it_exists() {
+        use fs::directory_manager::mock::MockDirectoryManager;
+        let tmp = TempDir::new().unwrap();
+        let existing = tmp.path().join("shared-filesystem");
+        std::fs::create_dir(&existing).unwrap();
+        let mut dir_manager = MockDirectoryManager::new();
+        dir_manager.should_create(&existing);
+
+        FileSystem::new(BTreeMap::from([(
+            existing.join("config.yml"),
+            file_entry_with_text("a"),
+        )]))
+        .write(&LocalFile, &dir_manager)
+        .unwrap();
     }
 }
