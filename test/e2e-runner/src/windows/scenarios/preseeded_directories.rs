@@ -226,25 +226,33 @@ Get-WinEvent -FilterHashtable @{ LogName = 'Application' } -MaxEvents 8 -ErrorAc
     Format-List TimeCreated, ProviderName, Message | Out-String
 $copy = Join-Path $env:TEMP 'ac-diagnostics'
 Remove-Item -Recurse -Force $copy -ErrorAction SilentlyContinue
-& robocopy 'C:\ProgramData\New Relic\newrelic-agent-control' $copy /E /B /COPYALL /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
-& icacls $copy /T | Out-String
+& robocopy 'C:\ProgramData\New Relic\newrelic-agent-control' $copy /E /B /COPY:DAT /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
 Get-ChildItem -LiteralPath $copy -Recurse -Force -Filter '*.log*' -ErrorAction SilentlyContinue |
     ForEach-Object { "--- $($_.FullName)"; Get-Content -LiteralPath $_.FullName -Tail 40 }
-# Reading the permissions of what the administrator cannot open needs taking it over first.
-$log = 'C:\ProgramData\New Relic\newrelic-agent-control\log'
-"--- log permissions before taking it over"
-& icacls $log | Out-String
-& takeown /f $log /r /d y | Out-Null
-& icacls $log /T | Out-String
-# The service restarts itself after failing: stop it and run the same command in the foreground
-# to see why it exits.
-Stop-Service -Name 'newrelic-agent-control' -Force -ErrorAction SilentlyContinue
-$command = (Get-CimInstance Win32_Service -Filter "Name='newrelic-agent-control'").PathName
-"--- foreground run of: $command"
-$out = Join-Path $env:TEMP 'ac-foreground.txt'
-$process = Start-Process cmd.exe -ArgumentList "/c `"$command`" > `"$out`" 2>&1" -PassThru -WindowStyle Hidden
-if (-not $process.WaitForExit(15000)) { & taskkill /T /F /PID $process.Id | Out-Null }
-Get-Content -LiteralPath $out -Tail 60 -ErrorAction SilentlyContinue
+# Backup and restore privileges let an administrator read a descriptor whose DACL grants it nothing.
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class Priv {
+  [StructLayout(LayoutKind.Sequential, Pack = 1)] struct TP { public int Count; public long Luid; public int Attr; }
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, int a, out IntPtr t);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long l);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool d, ref TP n, int len, IntPtr p, IntPtr r);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  public static void Enable(string name) {
+    IntPtr token; OpenProcessToken(GetCurrentProcess(), 0x28, out token);
+    long luid; LookupPrivilegeValue(null, name, out luid);
+    TP tp = new TP { Count = 1, Luid = luid, Attr = 2 };
+    AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+  }
+}
+"@
+[Priv]::Enable('SeBackupPrivilege'); [Priv]::Enable('SeRestorePrivilege')
+foreach ($path in 'C:\ProgramData\New Relic', 'C:\ProgramData\New Relic\newrelic-agent-control',
+                  'C:\ProgramData\New Relic\newrelic-agent-control\log',
+                  'C:\ProgramData\New Relic\newrelic-agent-control\shared-filesystem') {
+    "--- SDDL of $path"
+    try { (Get-Acl -LiteralPath $path).Sddl } catch { "cannot read: $_" }
+}
 exit 0
 "#;
     match exec_ps(script) {
