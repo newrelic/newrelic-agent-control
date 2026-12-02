@@ -23,8 +23,10 @@ const ATTACKER: &str = "ac-e2e-attacker";
 const ATTACKER_PASSWORD: &str = "Pr3seed!Attacker-2026";
 /// World-readable, so the attacker can run the scripts written here.
 const SCRIPTS_DIR: &str = r"C:\Users\Public\ac-e2e-attacker";
-const SHARED_CONFIGS_DIR: &str =
-    r"C:\ProgramData\New Relic\newrelic-agent-control\shared-filesystem\infra-agent-ohi-configs";
+const DATA_DIR: &str = r"C:\ProgramData\New Relic\newrelic-agent-control";
+/// Agent Control writes its logs here, so unlike the pre-seeded `shared-filesystem` entries (that
+/// it prunes as undeclared by any agent) it is always present once the service has started.
+const LOG_DIR: &str = r"C:\ProgramData\New Relic\newrelic-agent-control\log";
 
 /// Pre-creates, as an ordinary user, the directories the PoC in NR-656749 uses (and a file in one
 /// of them), granting Administrators access so that the later installation proceeds normally.
@@ -38,13 +40,11 @@ Set-Content -Path "$shared\infra-agent-ohi-configs\planted.yml" -Value 'integrat
 & icacls "$base" /grant '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 "#;
 
-/// Exits 0 only if the ordinary user can still write inside the directory (new file and existing
-/// file alike).
+/// Exits 0 only if the ordinary user can still create a file in `__DIR__`.
 const WRITE_PROBE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
-$dir = 'C:\ProgramData\New Relic\newrelic-agent-control\shared-filesystem\infra-agent-ohi-configs'
 try {
-    Set-Content -Path "$dir\second.yml" -Value 'integrations: []'
+    Set-Content -Path '__DIR__\second.yml' -Value 'integrations: []'
     exit 0
 } catch {
     exit 1
@@ -56,6 +56,7 @@ try {
 const ASSERT_LOCKED_DOWN_SCRIPT: &str = r#"
 $trusted = 'S-1-5-32-544', 'S-1-5-18'
 $sid = [System.Security.Principal.SecurityIdentifier]
+$ErrorActionPreference = 'Stop'
 $base = 'C:\ProgramData\New Relic\newrelic-agent-control'
 $paths = @($base) + @(Get-ChildItem -LiteralPath $base -Recurse -Force | ForEach-Object { $_.FullName })
 $offenders = @()
@@ -109,8 +110,8 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     info!("Asserting the installation took the pre-seeded directories over");
     assert_locked_down("after installation");
     assert!(
-        !run_as_attacker("write_probe.ps1", WRITE_PROBE_SCRIPT),
-        "the unprivileged user must not be able to write into the pre-seeded directory"
+        !attacker_can_write_into(DATA_DIR),
+        "the unprivileged user must not be able to write into the pre-seeded data directory"
     );
 
     // The installer fixes the tree, but Agent Control must not rely on it: it also repairs it on
@@ -119,12 +120,20 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     info!("Re-poisoning a directory while Agent Control is stopped");
     stop_service(SERVICE_NAME);
     exec_ps(format!(
-        r#"& icacls '{SHARED_CONFIGS_DIR}' /setowner '{ATTACKER}' | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit 1 }}
-& icacls '{SHARED_CONFIGS_DIR}' /grant '{ATTACKER}:(OI)(CI)F' | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit 1 }}
-Set-Content -Path '{SHARED_CONFIGS_DIR}\planted-again.yml' -Value 'integrations: []'
-& icacls '{SHARED_CONFIGS_DIR}\planted-again.yml' /setowner '{ATTACKER}' | Out-Null; if ($LASTEXITCODE -ne 0) {{ exit 1 }}"#
+        r#"$ErrorActionPreference = 'Stop'
+Set-Content -Path '{LOG_DIR}\planted-again.yml' -Value 'integrations: []'
+foreach ($path in '{LOG_DIR}', '{LOG_DIR}\planted-again.yml') {{
+    & icacls $path /setowner '{ATTACKER}' | Out-Null
+    if ($LASTEXITCODE -ne 0) {{ exit 1 }}
+}}
+& icacls '{LOG_DIR}' /grant '{ATTACKER}:(OI)(CI)F' | Out-Null
+if ($LASTEXITCODE -ne 0) {{ exit 1 }}"#
     ))
-    .expect("should be able to hand the directory back to the unprivileged user");
+    .expect("should be able to hand the log directory back to the unprivileged user");
+    assert!(
+        attacker_can_write_into(LOG_DIR),
+        "sanity check: the unprivileged user should control the log directory again"
+    );
 
     restart_service(SERVICE_NAME, STATUS_RUNNING);
     wait_until_healthy(DEFAULT_STATUS_PORT);
@@ -132,8 +141,15 @@ Set-Content -Path '{SHARED_CONFIGS_DIR}\planted-again.yml' -Value 'integrations:
     info!("Asserting Agent Control took the directory over on startup");
     assert_locked_down("after restarting Agent Control");
     assert!(
-        !run_as_attacker("write_probe.ps1", WRITE_PROBE_SCRIPT),
-        "the unprivileged user must not be able to write into the directory after a restart"
+        exec_ps(format!(
+            "if (Test-Path -LiteralPath '{LOG_DIR}') {{ exit 0 }} else {{ exit 1 }}"
+        ))
+        .is_ok(),
+        "the log directory must still exist, otherwise the assertions above prove nothing"
+    );
+    assert!(
+        !attacker_can_write_into(LOG_DIR),
+        "the unprivileged user must not be able to write into the log directory after a restart"
     );
     info!("Pre-seeded directories scenario passed");
 }
@@ -160,6 +176,13 @@ $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile
 exit $process.ExitCode"#
     ))
     .is_ok()
+}
+
+fn attacker_can_write_into(dir: &str) -> bool {
+    run_as_attacker(
+        "write_probe.ps1",
+        &WRITE_PROBE_SCRIPT.replace("__DIR__", dir),
+    )
 }
 
 /// Waits for the service to settle (it creates files while starting) and asserts nothing under

@@ -73,25 +73,24 @@ function Set-RestrictedAcl {
     #
     # /L acts on symbolic links themselves instead of following them, so a link planted in the
     # directory cannot be used to change the owner or permissions of something else.
-    Invoke-Icacls $Path '/setowner' '*S-1-5-32-544' '/T' '/L'
-    Invoke-Icacls $Path '/reset' '/T' '/L'
+    Invoke-AclTool -Path $Path -ToolArgs '/setowner', '*S-1-5-32-544', '/T', '/L'
+    Invoke-AclTool -Path $Path -ToolArgs '/reset', '/T', '/L'
     # Remove inheritance and replace explicit grants with Administrators members only
     # Giving Full Control Access (F) and making it apply to all child objects (OI)(CI)
-    Invoke-Icacls $Path '/inheritance:r'
-    Invoke-Icacls $Path '/grant' '*S-1-5-32-544:(OI)(CI)F'
+    Invoke-AclTool -Path $Path -ToolArgs '/inheritance:r'
+    Invoke-AclTool -Path $Path -ToolArgs '/grant', '*S-1-5-32-544:(OI)(CI)F'
 }
 
-function Invoke-Icacls {
+function Invoke-AclTool {
     # Fails the installation if icacls does: carrying on would leave a directory that may still be
     # controlled by an unprivileged user.
     param (
         [string]$Path,
-        [Parameter(ValueFromRemainingArguments = $true)]
-        [string[]]$IcaclsArgs
+        [string[]]$ToolArgs
     )
-    & icacls $Path @IcaclsArgs | Out-Null
+    & icacls $Path @ToolArgs | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "icacls $($IcaclsArgs -join ' ') failed for '$Path' (exit code $LASTEXITCODE)"
+        throw "icacls $($ToolArgs -join ' ') failed for '$Path' (exit code $LASTEXITCODE)"
     }
 }
 
