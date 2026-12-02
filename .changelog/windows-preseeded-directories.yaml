@@ -1,0 +1,2 @@
+type: security
+message: On Windows, Agent Control and its installer now take ownership of managed directories that a local user created before installation, instead of keeping that user's access. Agent Control refuses to start if it cannot secure one of them.

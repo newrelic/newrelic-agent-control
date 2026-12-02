@@ -58,8 +58,11 @@ function Set-RestrictedAcl {
     )
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
     if (-not (Test-Path -Path $Path)) { return }
-    # Remove inheritance and replace explicit grants with Administrators members only
-    # Giving Full Control Access (F) and making it apply to all child objects (OI)(CI)
+    # Take the directory over before restricting it: any local user can create a directory under
+    # %ProgramData% before installation, and its owner keeps the right to rewrite its permissions
+    # (and whatever they planted inside it keeps its own) no matter what is granted afterwards.
+    # So: make Administrators the owner, reset every ACL in the tree, then remove inheritance and
+    # grant Administrators only.
     #
     # Use SID instead of group name to avoid localization issues. The group name changes
     # based on the configured language.
@@ -67,8 +70,29 @@ function Set-RestrictedAcl {
     #
     # S-1-5-32-544 is the well-known SID for BUILTIN\Administrators.
     # Reference: https://learn.microsoft.com/es-es/windows-server/identity/ad-ds/manage/understand-security-identifiers
-    & icacls $Path /inheritance:r | Out-Null
-    & icacls $Path /grant "*S-1-5-32-544:(OI)(CI)F" | Out-Null
+    #
+    # /L acts on symbolic links themselves instead of following them, so a link planted in the
+    # directory cannot be used to change the owner or permissions of something else.
+    Invoke-Icacls $Path '/setowner' '*S-1-5-32-544' '/T' '/L'
+    Invoke-Icacls $Path '/reset' '/T' '/L'
+    # Remove inheritance and replace explicit grants with Administrators members only
+    # Giving Full Control Access (F) and making it apply to all child objects (OI)(CI)
+    Invoke-Icacls $Path '/inheritance:r'
+    Invoke-Icacls $Path '/grant' '*S-1-5-32-544:(OI)(CI)F'
+}
+
+function Invoke-Icacls {
+    # Fails the installation if icacls does: carrying on would leave a directory that may still be
+    # controlled by an unprivileged user.
+    param (
+        [string]$Path,
+        [Parameter(ValueFromRemainingArguments = $true)]
+        [string[]]$IcaclsArgs
+    )
+    & icacls $Path @IcaclsArgs | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls $($IcaclsArgs -join ' ') failed for '$Path' (exit code $LASTEXITCODE)"
+    }
 }
 
 function Remove-StandaloneInfraAgent {

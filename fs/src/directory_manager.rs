@@ -6,7 +6,8 @@ use tracing::instrument;
 
 /// Creates and removes directories on disk.
 pub trait DirectoryManager: Send + Sync {
-    /// create will create a folder
+    /// Creates the folder (and any missing parents). On Windows the folder ends up owned by and
+    /// exclusive to Administrators, also when it already existed with another owner or DACL.
     fn create(&self, path: &Path) -> io::Result<()>;
 
     /// Delete the folder and its contents. If the folder does not exist it
@@ -37,10 +38,21 @@ impl DirectoryManager for DirectoryManagerFs {
             directory_builder.mode(DirectoryManagerFs::get_directory_permissions().mode());
         }
 
+        #[cfg(target_family = "windows")]
+        let existed = path.is_dir();
+
         directory_builder.create(path)?;
 
+        // A directory somebody else created first (any local user can, e.g. under `ProgramData`)
+        // keeps its owner and DACL unless we take them over; one we just created is always stamped.
         #[cfg(target_family = "windows")]
-        crate::win_permissions::set_file_permissions_for_administrator(path).map_err(|err| {
+        let permissions = if existed {
+            crate::win_permissions::ensure_administrator_permissions(path)
+        } else {
+            crate::win_permissions::set_file_permissions_for_administrator(path)
+        };
+        #[cfg(target_family = "windows")]
+        permissions.map_err(|err| {
             io::Error::other(format!(
                 "failed to set Windows permissions for {}: {}",
                 path.display(),

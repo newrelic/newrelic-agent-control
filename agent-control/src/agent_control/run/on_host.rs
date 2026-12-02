@@ -96,16 +96,29 @@ impl AgentControlRunner {
         let remote_dir = self.base_paths.remote_dir;
         let log_dir = self.base_paths.log_dir;
 
-        // Windows-only: best-effort repair of the managed data tree before anything reads/writes/
-        // deletes it (see NR-601065). Any entries that could not be repaired are logged as a warning
-        // and do NOT stop startup — a self-update can still heal permissions, so blocking here would
-        // risk locking AC out of the very update that would fix it.
+        // Windows-only: repair of the managed data tree before anything reads/writes/deletes it
+        // (see NR-601065). This also takes over directories somebody else created before
+        // installation (NR-656749): any local user can create them under `ProgramData` and would
+        // keep control of content that SYSTEM services later trust.
+        //
+        // Entries that cannot be repaired are logged as a warning and do NOT stop startup (a
+        // self-update can still heal permissions, so blocking on e.g. a locked file would risk
+        // locking AC out of the very update that would fix it), except for directories: running on
+        // one we could not take over is not safe, so startup fails closed.
         #[cfg(target_family = "windows")]
-        fs::win_permissions::ensure_managed_permissions([
-            remote_dir.as_path(),
-            local_dir.as_path(),
-        ])
-        .log();
+        {
+            let report = fs::win_permissions::ensure_managed_permissions([
+                remote_dir.as_path(),
+                local_dir.as_path(),
+            ]);
+            report.log();
+            if report.has_failed_directories() {
+                return Err(RunError(format!(
+                    "refusing to start: could not secure managed directories: {}",
+                    report.failed_directories()
+                )));
+            }
+        }
 
         let file_store = Arc::new(FileStore::new_local_fs(
             local_dir.clone(),

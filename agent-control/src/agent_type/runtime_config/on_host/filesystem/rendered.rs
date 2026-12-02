@@ -182,10 +182,9 @@ impl SharedFileSystem {
 }
 
 /// Creates `dir` (and any missing parents), with error context. Clears a stale file left at
-/// `dir` first (e.g. by a previous Agent Type declaring it as `kind: file`). Does nothing if
-/// `dir` already exists as a directory: on Windows, `dir_manager.create` also resets on-disk
-/// permissions to Administrators-only, which would strip access from whatever already owns a
-/// pre-existing directory.
+/// `dir` first (e.g. by a previous Agent Type declaring it as `kind: file`). An existing directory
+/// goes through `dir_manager.create` too: on Windows that takes over a directory somebody else
+/// created first (NR-656749) and leaves one that is already Administrators-only untouched.
 fn ensure_dir(
     file_ops: &impl FileDeleter,
     dir_manager: &impl DirectoryManager,
@@ -193,10 +192,7 @@ fn ensure_dir(
 ) -> Result<(), FileSystemEntriesError> {
     clear_if_wrong_shape(dir, true, file_ops, dir_manager)
         .map_err(|err| FileSystemEntriesError(format!("clearing {dir:?}: {err}")))?;
-    if dir.is_dir() {
-        return Ok(());
-    }
-    trace!("Creating directory {}", dir.display());
+    trace!("Ensuring directory {}", dir.display());
     dir_manager
         .create(dir)
         .map_err(|err| FileSystemEntriesError(format!("creating directory {dir:?}: {err}")))

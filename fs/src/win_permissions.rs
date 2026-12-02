@@ -1,38 +1,111 @@
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::{ffi, fmt, fs, io, mem, ptr};
 use tracing::{debug, info, trace, warn};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID};
 use windows::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
     SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, CONTAINER_INHERIT_ACE,
-    CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
-    OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_MAX_SID_SIZE, WinBuiltinAdministratorsSid,
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, AdjustTokenPrivileges,
+    CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetAclInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME, SECURITY_MAX_SID_SIZE,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, WELL_KNOWN_SID_TYPE,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{PCWSTR, PWSTR};
 
-fn get_administrator_sid() -> io::Result<Vec<u8>> {
+fn get_well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Vec<u8>> {
     let mut sid_size = SECURITY_MAX_SID_SIZE;
     let mut sid: Vec<u8> = vec![0; sid_size as usize];
 
     unsafe {
         // We define the buffer with the right size to be retrieved avoiding an error 122 (ERROR_INSUFICIENT_BUFFER)
         CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
+            kind,
             None,
             Some(PSID(sid.as_mut_ptr() as *mut ffi::c_void)),
             &mut sid_size,
         )
-        .map_err(|e| io::Error::other(format!("failed to create administrator SID: {e}")))?;
+        .map_err(|e| io::Error::other(format!("failed to create well-known SID: {e}")))?;
     }
 
     Ok(sid)
+}
+
+fn get_administrator_sid() -> io::Result<Vec<u8>> {
+    get_well_known_sid(WinBuiltinAdministratorsSid)
+        .map_err(|e| io::Error::other(format!("failed to create administrator SID: {e}")))
+}
+
+fn get_system_sid() -> io::Result<Vec<u8>> {
+    get_well_known_sid(WinLocalSystemSid)
+        .map_err(|e| io::Error::other(format!("failed to create SYSTEM SID: {e}")))
+}
+
+fn enable_privilege(name: PCWSTR) -> io::Result<()> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|e| io::Error::other(format!("failed to open the process token: {e}")))?;
+
+        let result = (|| {
+            let mut luid = LUID::default();
+            LookupPrivilegeValueW(PCWSTR::null(), name, &mut luid)
+                .map_err(|e| io::Error::other(format!("failed to look up privilege: {e}")))?;
+            let privileges = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
+                .map_err(|e| io::Error::other(format!("failed to adjust privileges: {e}")))?;
+            // AdjustTokenPrivileges succeeds even if the token does not hold the privilege.
+            if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+                return Err(io::Error::other(
+                    "the process token does not hold the privilege",
+                ));
+            }
+            Ok(())
+        })();
+        let _ = CloseHandle(token);
+        result
+    }
+}
+
+/// Enables, once per process, the privileges needed to take ownership of a directory somebody
+/// else owns and whose DACL grants Administrators nothing: `SeTakeOwnershipPrivilege` (grants
+/// `WRITE_OWNER`) and `SeRestorePrivilege`. Both are held, but disabled, by elevated Administrators
+/// and by SYSTEM. Best-effort: if the token lacks them, setting the owner fails later with a clear
+/// error.
+fn enable_ownership_privileges() {
+    static ENABLED: OnceLock<()> = OnceLock::new();
+    ENABLED.get_or_init(|| {
+        for (name, label) in [
+            (SE_TAKE_OWNERSHIP_NAME, "SeTakeOwnershipPrivilege"),
+            (SE_RESTORE_NAME, "SeRestorePrivilege"),
+        ] {
+            if let Err(err) = enable_privilege(name) {
+                debug!(privilege = label, %err, "Could not enable privilege");
+            }
+        }
+    });
 }
 
 /// Removes any other ACL from a file only granting
@@ -47,12 +120,33 @@ fn get_administrator_sid() -> io::Result<Vec<u8>> {
 /// flags, and with the DACL protected from parent inheritance below, such runtime-created files
 /// would be created with an empty DACL and be inaccessible even to the Administrator/LocalSystem
 /// process that created them ("Access is denied"). Inheritance keeps everything Administrators-only.
+///
+/// The owner is set to Administrators too: the owner of an object can always rewrite its DACL
+/// (implicit `WRITE_DAC`), so a directory an ordinary user created before installation would stay
+/// under that user's control even with an Administrators-only DACL (NR-656749).
 pub(crate) fn set_file_permissions_for_administrator(path: &Path) -> io::Result<()> {
     // Conversion to UTF-16 format (native string representation in Windows OS)
     let path_wstr: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
 
     let admin_sid = get_administrator_sid()
         .map_err(|e| io::Error::other(format!("failed to get administrator SID: {e}")))?;
+
+    enable_ownership_privileges();
+    // Owner first: once Administrators own the object, the DACL write below needs nothing else.
+    // https://learn.microsoft.com/en-us/windows/win32/api/aclapi/nf-aclapi-setnamedsecurityinfow
+    unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(path_wstr.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(PSID(admin_sid.as_ptr() as *mut ffi::c_void)),
+            None,
+            None,
+            None,
+        )
+        .ok()
+        .map_err(|e| io::Error::other(format!("failed to set owner to Administrators: {e}")))?;
+    }
 
     // Define the trustee (windows ACL entity) with the current user SID
     let trustee = TRUSTEE_W {
@@ -116,6 +210,16 @@ pub(crate) fn set_file_permissions_for_administrator(path: &Path) -> io::Result<
     }
 }
 
+/// Makes sure the existing object at `path` is owned by and exclusive to Administrators, stamping
+/// it only if it is not already: a conforming object is left untouched, so calling this before
+/// every write does not keep rewriting (and re-propagating to children) a healthy tree.
+pub(crate) fn ensure_administrator_permissions(path: &Path) -> io::Result<()> {
+    if permissions_need_repair(path) {
+        set_file_permissions_for_administrator(path)?;
+    }
+    Ok(())
+}
+
 /// True iff `ace` is an `Allow` ACE for `admin_sid` granting the full managed rights
 /// (`FILE_GENERIC_READ | WRITE | EXECUTE | DELETE`, i.e. Modify) and, when `require_inheritable`
 /// (the entry is a directory), inheritable (`OI|CI`). This is the policy that
@@ -170,21 +274,22 @@ fn grants_managed_admin_access(
 /// function to misread. Noted here as a defense-in-depth gap in case a `Deny` ACE is ever introduced
 /// by something other than this code path (e.g. third-party security tooling).
 fn permissions_need_repair(path: &Path) -> bool {
-    let Ok(admin_sid) = get_administrator_sid() else {
-        // Can't even build the Administrators SID to compare against; err on the side of repairing.
+    let (Ok(admin_sid), Ok(system_sid)) = (get_administrator_sid(), get_system_sid()) else {
+        // Can't even build the SIDs to compare against; err on the side of repairing.
         return true;
     };
 
     let path_wstr: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
 
     unsafe {
+        let mut owner = PSID::default();
         let mut dacl: *mut ACL = ptr::null_mut();
         let mut security_descriptor = PSECURITY_DESCRIPTOR::default();
         if let Err(err) = GetNamedSecurityInfoW(
             PCWSTR(path_wstr.as_ptr()),
             SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            None,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
             None,
             Some(&mut dacl),
             None,
@@ -193,6 +298,17 @@ fn permissions_need_repair(path: &Path) -> bool {
         .ok()
         {
             trace!(path = %path.display(), error = %err.message(), "Cannot read DACL, flagging permissions for repair");
+            return true;
+        }
+        // The owner can rewrite the DACL at will, so anybody but Administrators or SYSTEM owning
+        // the object defeats whatever the DACL says (NR-656749).
+        let is_trusted = |sid: PSID| {
+            [&admin_sid, &system_sid]
+                .iter()
+                .any(|trusted| EqualSid(sid, PSID(trusted.as_ptr() as *mut ffi::c_void)).is_ok())
+        };
+        if owner.0.is_null() || !is_trusted(owner) {
+            trace!(path = %path.display(), "Owner is not Administrators or SYSTEM, flagging permissions for repair");
             return true;
         }
         if dacl.is_null() {
@@ -214,6 +330,31 @@ fn permissions_need_repair(path: &Path) -> bool {
         // Conforming iff some `Allow` ACE already grants Administrators the full managed rights (and,
         // on a directory, is inheritable) — the policy lives in `grants_managed_admin_access`. If no
         // ACE qualifies (empty DACL, missing DELETE/execute, non-inheritable directory), repair.
+        // The same scan also rejects any other principal being granted access (e.g. the `Users`
+        // ACE a pre-seeded directory carries, inherited by everything planted inside it).
+        let foreign_access = (0..acl_size_info.AceCount).any(|i| {
+            let mut ace_ptr: *mut ffi::c_void = ptr::null_mut();
+            if GetAce(dacl, i, &mut ace_ptr).is_err() {
+                return true;
+            }
+            let Some(ace) = ptr::NonNull::new(ace_ptr as *mut ACCESS_ALLOWED_ACE) else {
+                return true;
+            };
+            let ace = &*ace.as_ptr();
+            match ace.Header.AceType {
+                // ACCESS_ALLOWED_ACE_TYPE: grants access, so its principal must be trusted.
+                0 => !is_trusted(PSID(&ace.SidStart as *const u32 as *mut ffi::c_void)),
+                // ACCESS_DENIED_ACE_TYPE: only restricts, harmless.
+                1 => false,
+                // Anything else (object/callback/...) has a different layout: do not trust it.
+                _ => true,
+            }
+        });
+        if foreign_access {
+            trace!(path = %path.display(), "DACL grants access to a principal other than Administrators or SYSTEM, flagging permissions for repair");
+            return true;
+        }
+
         let conforming = (0..acl_size_info.AceCount).any(|i| {
             let mut ace_ptr: *mut ffi::c_void = ptr::null_mut();
             if let Err(err) = GetAce(dacl, i, &mut ace_ptr) {
@@ -252,10 +393,29 @@ impl RepairReport {
         !self.failed.is_empty()
     }
 
+    /// Whether any *directory* could not be repaired. A directory that stays under somebody else's
+    /// control lets them plant content that Agent Control's services later trust, so callers are
+    /// expected to refuse to continue (NR-656749). A file that cannot be repaired is not as severe:
+    /// a directory above it that is secured stops anybody else from reaching it.
+    pub fn has_failed_directories(&self) -> bool {
+        self.failed.iter().any(|(path, _)| path.is_dir())
+    }
+
+    /// One `path: reason` line per failed directory, for error messages.
+    pub fn failed_directories(&self) -> String {
+        self.failed
+            .iter()
+            .filter(|(path, _)| path.is_dir())
+            .map(|(path, err)| format!("{}: {err}", path.display()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     /// Emits a single tracing record summarizing the outcome, so the two states never print as
     /// separate, seemingly-contradictory lines:
     /// - **any failures** → one `warn` (with the repaired/failed counts and the per-entry failures),
-    ///   since that's the actionable state — startup continues regardless;
+    ///   since that's the actionable state (whether startup continues is up to the caller, see
+    ///   [`RepairReport::has_failed_directories`]);
     /// - **only repairs, no failures** → one `info` with the repaired count (a healed machine is
     ///   worth surfacing, but it's not a problem);
     /// - **nothing to repair** → silent (the per-entry `trace` "intact, skipping" lines already
@@ -269,7 +429,7 @@ impl RepairReport {
                 repaired = self.repaired.len(),
                 failed = self.failed.len(),
                 failures = %FailedEntries(&self.failed),
-                "Some managed permissions could not be repaired; continuing startup"
+                "Some managed permissions could not be repaired"
             );
         } else if !self.repaired.is_empty() {
             info!(
@@ -315,8 +475,20 @@ impl fmt::Display for FailedEntries<'_> {
 /// exhaustive and lets [`ensure_managed_permissions`] report *all* outcomes, not just the first
 /// failure.
 fn repair_tree(path: &Path, report: &mut RepairReport) {
-    if !path.exists() {
-        return;
+    // Never follow a reparse point (symlink, junction, ...). Re-owning and re-ACLing is done as
+    // SYSTEM, so one planted by the previous owner of a pre-seeded directory would otherwise let
+    // them hand any file on the machine to Administrators or lock it down (NR-656749). The link
+    // itself is left alone and reported: leaving it in place leaves a way out of the managed tree.
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+        Err(e) => return report.record_failure(path, e),
+        Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => {
+            return report.record_failure(
+                path,
+                io::Error::other("reparse points are not followed inside managed directories"),
+            );
+        }
+        Ok(_) => {}
     }
 
     if permissions_need_repair(path) {
