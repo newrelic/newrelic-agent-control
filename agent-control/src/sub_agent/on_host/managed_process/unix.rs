@@ -148,7 +148,7 @@ mod tests {
         CountingProcessGroup, CountingProcessGroupTracker, Leadership,
     };
     use crate::sub_agent::on_host::process_group_tracker::{
-        PassthroughProcessGroupTracker, ProcessGroupTracker,
+        PlatformProcessGroupTracker, ProcessGroupTracker,
     };
     use crate::utils::retry::retry;
     use nix::unistd::getpgid;
@@ -158,11 +158,11 @@ mod tests {
     fn spawn(
         bin: &str,
         args: &[&str],
-    ) -> SupervisedProcess<<PassthroughProcessGroupTracker as ProcessGroupTracker>::Group> {
+    ) -> SupervisedProcess<<PlatformProcessGroupTracker as ProcessGroupTracker>::Group> {
         let executable = ExecutableData::new("test".to_string(), bin.to_string())
             .with_args(args.iter().map(|arg| arg.to_string()).collect());
         SupervisedProcess::start(
-            &PassthroughProcessGroupTracker,
+            &PlatformProcessGroupTracker::default(),
             &AgentID::AgentControl,
             &executable,
             None,

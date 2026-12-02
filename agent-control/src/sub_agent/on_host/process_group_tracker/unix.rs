@@ -36,10 +36,10 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
         exec_id: &str,
     ) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(tracker) => tracker
+            Self::Passthrough(passthrough_tracker) => passthrough_tracker
                 .group(agent_id, exec_id)
                 .map(UnixProcessGroup::Passthrough),
-            Self::Cgroup(tracker) => tracker
+            Self::Cgroup(cgroup_tracker) => cgroup_tracker
                 .group(agent_id, exec_id)
                 .map(UnixProcessGroup::Cgroup),
         }
@@ -55,29 +55,29 @@ pub enum UnixProcessGroup {
 impl TrackedProcessGroup for UnixProcessGroup {
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(group) => group.spawn(command),
-            Self::Cgroup(group) => group.spawn(command),
+            Self::Passthrough(process_group) => process_group.spawn(command),
+            Self::Cgroup(cgroup) => cgroup.spawn(command),
         }
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(group) => group.kill(),
-            Self::Cgroup(group) => group.kill(),
+            Self::Passthrough(process_group) => process_group.kill(),
+            Self::Cgroup(cgroup) => cgroup.kill(),
         }
     }
 
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(group) => group.try_adopt(),
-            Self::Cgroup(group) => group.try_adopt(),
+            Self::Passthrough(process_group) => process_group.try_adopt(),
+            Self::Cgroup(cgroup) => cgroup.try_adopt(),
         }
     }
 
     fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
         match self {
-            Self::Passthrough(group) => group.is_leader(pid),
-            Self::Cgroup(group) => group.is_leader(pid),
+            Self::Passthrough(process_group) => process_group.is_leader(pid),
+            Self::Cgroup(cgroup) => cgroup.is_leader(pid),
         }
     }
 }

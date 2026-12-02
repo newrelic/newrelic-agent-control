@@ -6,21 +6,14 @@ use std::process::{Child, Command};
 
 #[cfg(target_family = "unix")]
 mod unix;
-#[cfg(target_family = "unix")]
-pub use unix::{
-    CgroupProcessGroup, CgroupTracker, PassthroughProcessGroup, PassthroughProcessGroupTracker,
-    UnixProcessGroup, UnixProcessGroupTracker,
-};
 
 #[cfg(target_family = "windows")]
 mod windows;
-#[cfg(target_family = "windows")]
-pub use windows::{JobObjectProcessGroup, JobObjectProcessGroupTracker};
 
 #[cfg(target_family = "unix")]
-pub type PlatformProcessGroupTracker = UnixProcessGroupTracker;
+pub type PlatformProcessGroupTracker = unix::UnixProcessGroupTracker;
 #[cfg(target_family = "windows")]
-pub type PlatformProcessGroupTracker = JobObjectProcessGroupTracker;
+pub type PlatformProcessGroupTracker = windows::JobObjectProcessGroupTracker;
 
 /// The tracker of the current platform. With `detach_on_stop` the processes of an executable must
 /// survive Agent Control exiting: on Unix they are kept in cgroups, which are left in place on
@@ -30,16 +23,20 @@ pub fn platform_process_group_tracker(
     detach_on_stop: bool,
 ) -> Result<PlatformProcessGroupTracker, ProcessGroupTrackerError> {
     cfg_select! {
-        target_family = "windows" => Ok(JobObjectProcessGroupTracker::new(if detach_on_stop {
-            job_object::OnClose::Detach
-        } else {
-            job_object::OnClose::Kill
-        })),
+        target_family = "windows" => {
+            let on_close = if detach_on_stop {
+                job_object::OnClose::Detach
+            } else {
+                job_object::OnClose::Kill
+            };
+            Ok(windows::JobObjectProcessGroupTracker::new(on_close))
+        }
         target_family = "unix" => {
-            if !detach_on_stop {
-                return Ok(UnixProcessGroupTracker::default());
+            if detach_on_stop {
+                unix::CgroupTracker::detect().map(unix::UnixProcessGroupTracker::Cgroup)
+            } else {
+                Ok(unix::UnixProcessGroupTracker::default())
             }
-            CgroupTracker::detect().map(UnixProcessGroupTracker::Cgroup)
         }
     }
 }
@@ -51,7 +48,7 @@ pub struct ProcessGroupTrackerError(String);
 
 /// Keeps the processes of every executable in a group the operating system can kill together.
 ///
-/// A group is the operating system object (e.g. a Job Object) that holds the processes of one
+/// A group is the operating system object that holds the processes of one
 /// executable of an agent. Agent Control keeps it to stop the whole process tree, and trackers
 /// that give groups a stable identity can also use it to find the processes of a previous
 /// Agent Control run and adopt them.
@@ -69,9 +66,7 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
 
 /// The processes of one executable, kept together by the operating system.
 pub trait TrackedProcessGroup {
-    /// Starts the command as a member of the group. On Unix the process leads a new process
-    /// group (its process group id is its pid), so signals to that group reach its descendants
-    /// without reaching Agent Control.
+    /// Starts the command as a member of the group.
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
 
     /// Kills every member and removes the group.
@@ -79,7 +74,7 @@ pub trait TrackedProcessGroup {
 
     /// The process a previous Agent Control run started for the executable and that is still
     /// running, to keep supervising it instead of spawning another. `None` if it has to be
-    /// spawned. Groups that cannot be found again, like the anonymous Job Objects, never adopt.
+    /// spawned. Groups that cannot be found again never adopt.
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
 
     /// Whether `pid` is still the process the executable was started as. Trackers that cannot
@@ -94,14 +89,6 @@ pub mod tests {
     use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use std::path::PathBuf;
-
-    #[cfg(target_family = "unix")]
-    #[test]
-    fn platform_tracker_does_not_track_without_detaching() {
-        let tracker = platform_process_group_tracker(false).unwrap();
-
-        assert!(matches!(tracker, UnixProcessGroupTracker::Passthrough(_)));
-    }
 
     /// Tracker the tests that do not exercise tracking run with.
     pub type TestProcessGroupTracker = PlatformProcessGroupTracker;

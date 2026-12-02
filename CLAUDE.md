@@ -36,12 +36,11 @@ Before considering work done:
 
 ## Code conventions
 
-Full style guides live under [`docs/style/`](docs/style/), check that folder for the complete, current set.
+Full style guides live under [`docs/style/`](docs/style/), check that folder for the complete, current set. When reviewing code always load the complete set and use it to validate.
 
 Rules worth keeping top of mind while writing code:
 - **Errors (`thiserror`)**: messages start lowercase, no trailing period. Start with a struct error; promote to an enum only when callers need to match specific variants. Avoid `#[from]` unless the convenience is worth losing an explicit call site and clippy's unused-variant detection.
 - **Logs (`tracing`)**: messages start with a capital letter, no trailing period, with the error included in the message text even though it's otherwise static. Use structured, `snake_case` fields for dynamic content, not format strings. Spans are short-lived and always level `INFO`; a `DEBUG` span silently drops context from its child `INFO` events.
-- Comments should be concise and never compare the current approach to a previous one.
 
 ## Key external dependencies
 
