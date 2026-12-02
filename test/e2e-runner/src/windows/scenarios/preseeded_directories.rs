@@ -139,7 +139,7 @@ Set-Content -Path '{SHARED_CONFIGS_DIR}\planted-again.yml' -Value 'integrations:
 }
 
 fn create_attacker() {
-    write(format!(r"{SCRIPTS_DIR}\.keep"), "");
+    std::fs::create_dir_all(SCRIPTS_DIR).expect("should create the attacker scripts directory");
     exec_ps(format!(
         "Remove-LocalUser -Name '{ATTACKER}' -ErrorAction SilentlyContinue; \
          New-LocalUser -Name '{ATTACKER}' \
