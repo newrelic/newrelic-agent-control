@@ -230,6 +230,15 @@ Remove-Item -Recurse -Force $copy -ErrorAction SilentlyContinue
 & icacls $copy /T | Out-String
 Get-ChildItem -LiteralPath $copy -Recurse -Force -Filter '*.log*' -ErrorAction SilentlyContinue |
     ForEach-Object { "--- $($_.FullName)"; Get-Content -LiteralPath $_.FullName -Tail 40 }
+# The service restarts itself after failing: stop it and run the same command in the foreground
+# to see why it exits.
+Stop-Service -Name 'newrelic-agent-control' -Force -ErrorAction SilentlyContinue
+$command = (Get-CimInstance Win32_Service -Filter "Name='newrelic-agent-control'").PathName
+"--- foreground run of: $command"
+$out = Join-Path $env:TEMP 'ac-foreground.txt'
+$process = Start-Process cmd.exe -ArgumentList "/c $command > `"$out`" 2>&1" -PassThru -WindowStyle Hidden
+if (-not $process.WaitForExit(15000)) { & taskkill /T /F /PID $process.Id | Out-Null }
+Get-Content -LiteralPath $out -Tail 60 -ErrorAction SilentlyContinue
 exit 0
 "#;
     match exec_ps(script) {
