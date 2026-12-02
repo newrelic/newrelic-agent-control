@@ -8,15 +8,19 @@ mod unix;
 mod windows;
 
 use crate::agent_control::agent_id::AgentID;
-use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
-use spawned_process::{error::CommandError, os_process::OsProcessConfig};
-use std::process::ExitStatus;
+use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, TrackedProcessGroup};
+use spawned_process::{
+    error::CommandError, executable_data::ExecutableData, log_files::std_streams,
+};
+use std::fmt::{self, Display, Formatter};
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
 #[cfg(target_family = "unix")]
 use std::thread;
 use std::time::Duration;
 #[cfg(target_family = "unix")]
 use std::time::Instant;
-use tracing::warn;
+use tracing::{info, warn};
 
 #[cfg(target_family = "windows")]
 use windows::process_handle::ProcessHandle;
@@ -32,9 +36,7 @@ pub struct SupervisedProcess<G> {
     agent_id: AgentID,
     #[cfg(target_family = "unix")]
     shutdown_timeout: Duration,
-    /// Tracked process group the process runs in, killed on a forced stop. Only read on Windows
-    /// until the unix trackers kill their groups too.
-    #[cfg_attr(target_family = "unix", allow(dead_code))]
+    /// Tracked process group the process runs in, killed when the process ends.
     group: G,
     /// Keeps the process object alive so the exit code remains retrievable even after the
     /// process exits quickly and before we get a chance to query it.
@@ -42,22 +44,129 @@ pub struct SupervisedProcess<G> {
     process_handle: ProcessHandle,
 }
 
+/// How a process ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessExit {
+    Status(ExitStatus),
+    /// The process is not a child of Agent Control (e.g. adopted from a previous run), so the
+    /// operating system does not report how it ended.
+    Unknown,
+}
+
+impl ProcessExit {
+    /// Whether the process ended successfully. An unknown exit is never a success.
+    pub fn success(&self) -> bool {
+        matches!(self, Self::Status(status) if status.success())
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        match self {
+            Self::Status(status) => status.code(),
+            Self::Unknown => None,
+        }
+    }
+}
+
+impl Display for ProcessExit {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Status(status) => status.fmt(formatter),
+            Self::Unknown => write!(formatter, "unknown exit status"),
+        }
+    }
+}
+
 /// Result of a non-blocking liveness check.
 pub enum ProcessState<G> {
     /// The process is still running; ownership of the [`SupervisedProcess`] is returned.
     Running(SupervisedProcess<G>),
     /// The process has exited.
-    Exited(ExitStatus),
+    Exited(ProcessExit),
 }
 
 impl<G: TrackedProcessGroup> SupervisedProcess<G> {
-    /// Starts a new process from the config and supervises it.
-    pub fn spawn(config: OsProcessConfig<G>) -> Result<Self, CommandError> {
-        // TODO OsProcess abstraction doesn't seem to help much, remove it in the future.
-        config.start().and_then(Self::from_started)
+    /// Supervises the executable: the process a previous Agent Control run left running in its
+    /// group, or a new one. Its stdout/stderr are written to log files in `maybe_log_dir` when
+    /// provided, and discarded otherwise.
+    pub fn start<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        agent_id: &AgentID,
+        executable: &ExecutableData,
+        maybe_log_dir: Option<PathBuf>,
+    ) -> Result<Self, CommandError> {
+        let group = process_group_tracker
+            .group(agent_id, &executable.id)
+            .map_err(CommandError::Tracker)?;
+        match group.try_adopt().map_err(CommandError::Tracker)? {
+            Some(pid) => {
+                info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
+                Self::new(pid, agent_id, executable.shutdown_timeout, group)
+            }
+            None => {
+                // Whatever the group still holds is leftovers of a process that is gone. A Job
+                // Object is created empty, so on Windows this terminates an empty job and the
+                // spawn runs in a new one.
+                group.kill().map_err(CommandError::Tracker)?;
+                let group = process_group_tracker
+                    .group(agent_id, &executable.id)
+                    .map_err(CommandError::Tracker)?;
+                Self::spawn_in_group(group, agent_id, executable, maybe_log_dir)
+            }
+        }
     }
 
-    pub fn shutdown(self) -> Result<ExitStatus, CommandError> {
+    /// Supervises the process `pid`, spawned by this run or adopted from a previous one. The
+    /// `Child` handle of a spawned process is dropped after this returns: the process keeps
+    /// running and is managed by its pid alone. A process that is not our child has no exit
+    /// status, its exit is observed through its group.
+    ///
+    /// Callers guarantee the pid cannot have been recycled: a spawned process holds its `Child`
+    /// until this returns, an adopted one is vouched for by its group.
+    #[cfg_attr(target_family = "windows", allow(unused_variables))]
+    fn new(
+        pid: u32,
+        agent_id: &AgentID,
+        shutdown_timeout: Duration,
+        group: G,
+    ) -> Result<Self, CommandError> {
+        Ok(Self {
+            pid,
+            agent_id: agent_id.clone(),
+            #[cfg(target_family = "unix")]
+            shutdown_timeout,
+            group,
+            // Pins the process object so its exit code stays retrievable once the `Child` is gone.
+            #[cfg(target_family = "windows")]
+            process_handle: ProcessHandle::open(pid)?,
+        })
+    }
+
+    fn spawn_in_group(
+        group: G,
+        agent_id: &AgentID,
+        executable: &ExecutableData,
+        maybe_log_dir: Option<PathBuf>,
+    ) -> Result<Self, CommandError> {
+        let (stdout, stderr) = std_streams(&maybe_log_dir)?;
+        let mut command = Command::new(&executable.bin);
+        command
+            .args(&executable.args)
+            .envs(&executable.env)
+            .stdout(stdout)
+            .stderr(stderr);
+        match group.spawn(command) {
+            Ok(child) => Self::new(child.id(), agent_id, executable.shutdown_timeout, group),
+            Err(err) => {
+                // A failed spawn can leave the group behind.
+                if let Err(kill_err) = group.kill() {
+                    warn!(%agent_id, "Failed to kill the process group after the executable failed to spawn: {kill_err}");
+                }
+                Err(CommandError::Tracker(err))
+            }
+        }
+    }
+
+    pub fn shutdown(self) -> Result<ProcessExit, CommandError> {
         cfg_select! {
             target_family = "windows" => {
                 // On Windows there is no direct equivalent to sending SIGTERM. Applications that run as
@@ -102,16 +211,20 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
+    use crate::agent_control::defaults::STDOUT_LOG_FILE_NAME;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
+    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        TestProcessGroup, test_process_config,
+        TestProcessGroup, start_test_process,
     };
+    use crate::utils::retry::retry;
+    use std::collections::HashMap;
     use std::time::Instant;
 
     /// Blocking wait used only in Windows tests to verify exit-code retrieval via `ProcessHandle`.
     #[cfg(target_family = "windows")]
     impl SupervisedProcess<TestProcessGroup> {
-        pub(crate) fn wait(self) -> Result<ExitStatus, spawned_process::error::CommandError> {
+        pub(crate) fn wait(self) -> Result<ProcessExit, spawned_process::error::CommandError> {
             let mut current = self;
             loop {
                 match current.try_wait() {
@@ -153,9 +266,7 @@ mod tests {
         }
 
         fn spawn(&self) -> (SupervisedProcess<TestProcessGroup>, u32) {
-            let process =
-                SupervisedProcess::spawn(test_process_config(AgentID::AgentControl, self, None))
-                    .unwrap();
+            let process = start_test_process(AgentID::AgentControl, self, None).unwrap();
             let pid = process.pid;
             (process, pid)
         }
@@ -218,6 +329,226 @@ mod tests {
                     current = running;
                 }
             }
+        }
+    }
+
+    /// Prints `late-output` to stdout after a short delay.
+    fn delayed_output_command() -> (String, Vec<String>) {
+        #[cfg(target_family = "unix")]
+        let (bin, args) = ("sh", ["-c", "sleep 1; echo late-output"]);
+        #[cfg(target_family = "windows")]
+        let (bin, args) = (
+            "powershell",
+            [
+                "-NoProfile",
+                "-Command",
+                "Start-Sleep -Seconds 1; Write-Output late-output",
+            ],
+        );
+        (bin.to_string(), args.map(String::from).to_vec())
+    }
+
+    #[test]
+    fn process_output_is_appended_to_the_existing_log_file() {
+        let log_dir = tempfile::tempdir().unwrap();
+        let stdout_log = log_dir.path().join(STDOUT_LOG_FILE_NAME);
+        std::fs::write(&stdout_log, "previous-output\n").unwrap();
+        let (bin, args) = delayed_output_command();
+        let exec_data = ExecutableData {
+            id: "late-writer".to_string(),
+            bin,
+            args,
+            env: HashMap::new(),
+            restart_policy: RestartPolicy::default(),
+            shutdown_timeout: Default::default(),
+        };
+
+        // A supervised process holds no handle to the process or its log files, only its group.
+        let _process = start_test_process(
+            AgentID::AgentControl,
+            &exec_data,
+            Some(log_dir.path().to_path_buf()),
+        )
+        .unwrap();
+
+        retry(10, Duration::from_millis(500), || {
+            let content = std::fs::read_to_string(&stdout_log).map_err(|e| e.to_string())?;
+            // The pre-existing content must be preserved, with the new output appended after it.
+            (content.starts_with("previous-output\n") && content.contains("late-output"))
+                .then_some(())
+                .ok_or_else(|| format!("process output was not appended, got: {content:?}"))
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn unknown_exit_is_not_a_success() {
+        assert!(!ProcessExit::Unknown.success());
+        assert_eq!(ProcessExit::Unknown.code(), None);
+        assert_eq!(ProcessExit::Unknown.to_string(), "unknown exit status");
+    }
+
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn status_exit_delegates_to_the_exit_status() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let failed = ProcessExit::Status(ExitStatus::from_raw(3 << 8));
+
+        assert!(!failed.success());
+        assert_eq!(failed.code(), Some(3));
+        assert!(ProcessExit::Status(ExitStatus::from_raw(0)).success());
+    }
+
+    #[cfg(target_family = "unix")]
+    mod grouped {
+        use super::*;
+        use crate::sub_agent::on_host::process_group_tracker::tests::{
+            CountingProcessGroup, CountingProcessGroupTracker, Leadership,
+        };
+
+        /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
+        /// tests count what happens afterwards.
+        fn spawn_in_group(
+            executable: &ExecutableData,
+            tracker: &CountingProcessGroupTracker,
+        ) -> SupervisedProcess<CountingProcessGroup> {
+            let process =
+                SupervisedProcess::start(tracker, &AgentID::AgentControl, executable, None)
+                    .unwrap();
+            tracker.reset_kills();
+            process
+        }
+
+        fn wait_for_exit(process: SupervisedProcess<CountingProcessGroup>) -> ProcessExit {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut current = process;
+            loop {
+                match current.try_wait() {
+                    ProcessState::Exited(exit_status) => break exit_status,
+                    ProcessState::Running(running) => {
+                        assert!(Instant::now() < deadline, "process did not exit in time");
+                        std::thread::sleep(POLL_INTERVAL);
+                        current = running;
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn natural_exit_kills_the_group_once() {
+            let tracker = CountingProcessGroupTracker::default();
+            let process = spawn_in_group(&ExecutableData::short_lived(), &tracker);
+
+            let exit_status = wait_for_exit(process);
+
+            assert!(exit_status.success());
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn shutdown_kills_the_group_once() {
+            let tracker = CountingProcessGroupTracker::default();
+            let process = spawn_in_group(&ExecutableData::long_running(), &tracker);
+
+            process.shutdown().unwrap();
+
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn force_kill_kills_the_group_once() {
+            let tracker = CountingProcessGroupTracker::default();
+            let process = spawn_in_group(&ExecutableData::long_running(), &tracker);
+
+            let exit_status = process.force_kill().unwrap();
+
+            assert!(!exit_status.success());
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn running_process_does_not_kill_the_group() {
+            let tracker = CountingProcessGroupTracker::default();
+            let process = spawn_in_group(&ExecutableData::long_running(), &tracker);
+
+            let ProcessState::Running(process) = process.try_wait() else {
+                panic!("expected process to be running");
+            };
+
+            assert_eq!(tracker.kills(), 0);
+            process.shutdown().unwrap();
+        }
+
+        #[test]
+        fn a_failing_group_kill_does_not_change_the_exit_status() {
+            let tracker = CountingProcessGroupTracker::default();
+            let process = spawn_in_group(&ExecutableData::short_lived(), &tracker);
+            tracker.fail_kills();
+
+            let exit_status = wait_for_exit(process);
+
+            assert!(exit_status.success());
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn start_clears_the_group_before_spawning() {
+            let tracker = CountingProcessGroupTracker::default();
+
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(tracker.kills(), 1);
+            process.shutdown().unwrap();
+        }
+
+        #[test]
+        fn start_does_not_spawn_when_clearing_the_group_fails() {
+            let tracker = CountingProcessGroupTracker::with_failing_kill();
+            // A binary that does not exist: reaching the spawn would add a second kill.
+            let executable =
+                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+
+            let result =
+                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+
+            assert!(matches!(result, Err(CommandError::Tracker(_))));
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn start_kills_the_group_again_when_the_spawn_fails() {
+            let tracker = CountingProcessGroupTracker::default();
+            let executable =
+                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+
+            let result =
+                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+
+            assert!(result.is_err());
+            // Once to clear the group and once after the failed spawn.
+            assert_eq!(tracker.kills(), 2);
+        }
+
+        #[test]
+        fn start_adopts_the_process_the_group_reports() {
+            let tracker = CountingProcessGroupTracker::adopting(4242, Leadership::Is(true));
+            // A binary that does not exist: any spawn attempt would fail the start.
+            let executable =
+                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+
+            let process =
+                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None)
+                    .unwrap();
+
+            assert_eq!(process.pid, 4242);
+            assert_eq!(tracker.kills(), 0);
         }
     }
 }
