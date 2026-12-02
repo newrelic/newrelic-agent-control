@@ -132,6 +132,11 @@ enum WindowsScenarios {
     /// handle open in the install directory. Asserts that the
     /// script emits a warning and does not silently report success.
     UninstallLockedDirectory(InstallationArgs),
+    /// Creates an ordinary (non-administrator) local user that pre-creates Agent Control's data
+    /// directories before installation, as in NR-656749. Installs Agent Control and asserts that
+    /// the user no longer owns or has access to anything in them, then hands a directory back to
+    /// the user and asserts that Agent Control takes it over again on startup.
+    PreseededDirectories(InstallationArgs),
     /// Exercises the Windows service lifecycle end to end: breaks the config to force immediate
     /// exits and asserts the SCM restarts the service ≥5 times via Event ID 7031 entries, fixes
     /// the config and asserts the service recovers and reports healthy, then stops the healthy

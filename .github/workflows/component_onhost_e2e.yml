@@ -213,6 +213,7 @@ jobs:
           - all-ohis-no-service
           - uninstall-and-reinstall
           - uninstall-locked-directory
+          - preseeded-directories
           - service-lifecycle
     steps:
       - name: Record job start time
