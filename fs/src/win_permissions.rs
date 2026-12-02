@@ -483,7 +483,7 @@ impl RepairReport {
     /// separate, seemingly-contradictory lines:
     /// - **any failures** → one `warn` (with the repaired/failed counts and the per-entry failures),
     ///   since that's the actionable state (whether startup continues is up to the caller, see
-    ///   [`RepairReport::has_failed_directories`]);
+    ///   [`RepairReport::has_fatal_failures`]);
     /// - **only repairs, no failures** → one `info` with the repaired count (a healed machine is
     ///   worth surfacing, but it's not a problem);
     /// - **nothing to repair** → silent (the per-entry `trace` "intact, skipping" lines already
@@ -1183,22 +1183,28 @@ pub mod tests {
         assert_locked_down(&managed);
     }
 
-    /// Content the attacker already planted inside a pre-seeded directory keeps their ACEs, and
-    /// would be loaded by SYSTEM: the whole subtree must be taken over, not only the root.
+    /// Content inside a pre-seeded directory keeps the attacker's ACEs, and would be loaded by
+    /// SYSTEM: what is kept must be taken over, not only the root, and an attacker-owned directory
+    /// left empty is removed.
     #[test]
-    fn startup_repair_takes_over_attacker_content_inside_preseeded_directory() {
+    fn startup_repair_takes_over_the_subtree_of_a_preseeded_directory() {
         let tempdir = tempfile::tempdir().unwrap();
         let managed = tempdir.path().join("infra-agent-ohi-configs");
         let nested = managed.join("nested");
         preseed_as_unprivileged_user(&nested);
-        let planted = managed.join("proof.yml");
-        fs::write(&planted, b"integrations: []").unwrap();
+        // Owned by the (administrator) test process, as content Agent Control created would be, but
+        // inheriting the attacker's ACE from the directory.
+        let kept = managed.join("config.yml");
+        fs::write(&kept, b"integrations: []").unwrap();
 
         via_startup_repair(&managed);
 
         assert_locked_down(&managed);
-        assert_locked_down(&nested);
-        assert_locked_down(&planted);
+        assert_locked_down(&kept);
+        assert!(
+            !nested.exists(),
+            "an empty attacker-owned directory must be removed"
+        );
     }
 
     /// Re-owning what the previous owner of a pre-seeded directory planted would turn it into
