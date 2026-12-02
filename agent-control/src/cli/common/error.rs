@@ -23,6 +23,10 @@ pub enum CliError {
     #[error("file system error: {0}")]
     FileSystemError(String),
 
+    /// Some of the endpoints the command checks could not be reached.
+    #[error("{0}")]
+    Connectivity(String),
+
     /// The input data provided to the command was invalid.
     #[error("{0}")]
     Validation(String),
@@ -43,6 +47,8 @@ impl From<CliError> for ExitCode {
             CliError::Command(_) => Self::from(1),
             CliError::FileSystemError(_) => Self::from(1),
             CliError::Validation(_) => Self::from(65),
+            // EX_TEMPFAIL: the network may work if the user retries after fixing the setup
+            CliError::Connectivity(_) => Self::from(75),
         }
     }
 }

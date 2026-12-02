@@ -2,7 +2,10 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use newrelic_agent_control::cli::common::agent_type_validation;
-use newrelic_agent_control::cli::{common::logs, on_host::config_gen};
+use newrelic_agent_control::cli::{
+    common::logs,
+    on_host::{check_connectivity, config_gen},
+};
 use tracing::{Level, error};
 
 #[derive(Debug, clap::Parser)]
@@ -22,6 +25,9 @@ enum Commands {
     /// Generate Agent Control configuration according to the provided configuration data.
     /// It generates the AC config, and it creates the system identity
     GenerateConfig(config_gen::Args),
+    /// Checks that the New Relic endpoints needed by Agent Control are reachable, through the proxy
+    /// when there is one, and reports why when they are not.
+    CheckConnectivity(check_connectivity::Args),
     /// Operations on agent type definitions.
     #[command(subcommand)]
     AgentType(AgentTypeCommand),
@@ -52,6 +58,7 @@ fn main() -> ExitCode {
                     .exit()
             }
         },
+        Commands::CheckConnectivity(args) => check_connectivity::check(args),
         Commands::AgentType(AgentTypeCommand::Validate(args)) => {
             agent_type_validation::validate(args)
         }

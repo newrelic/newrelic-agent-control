@@ -1,0 +1,2 @@
+type: enhancement
+message: "On-host: add the `check-connectivity` command to `newrelic-agent-control-cli`, which checks that Agent Control can reach New Relic using its proxy and CA settings. The Windows installer runs it when Fleet Control is enabled."

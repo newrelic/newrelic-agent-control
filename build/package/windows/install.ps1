@@ -49,7 +49,11 @@ param(
     [string]$ProxyCABundleDir,
 
     [Parameter(Mandatory=$false)]
-    [switch]$ProxyIgnoreSystem = $false
+    [switch]$ProxyIgnoreSystem = $false,
+
+    # Skips the check of the endpoints needed by Agent Control (only done when Fleet Control is enabled)
+    [Parameter(Mandatory=$false)]
+    [switch]$SkipConnectivityCheck = $false
 )
 
 function Set-RestrictedAcl {
@@ -102,8 +106,6 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     exit 1
 }
 
-Remove-StandaloneInfraAgent
-
 $serviceName = "newrelic-agent-control"
 $serviceDisplayName = "New Relic Agent Control"
 
@@ -119,6 +121,30 @@ $installMarkerPath = [IO.Path]::Combine($acProgramFilesDir, '.nr-ac-install')
 
 $acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
 $acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
+
+# Proxy args (optional)
+$proxyArgs = @()
+if ($ProxyUrl) { $proxyArgs += @('--proxy-url', $ProxyUrl)}
+if ($ProxyCABundleFile) { $proxyArgs += @('--proxy-ca-bundle-file', $ProxyCABundleFile) }
+if ($ProxyCABundleDir) { $proxyArgs += @('--proxy-ca-bundle-dir', $ProxyCABundleDir) }
+if ($ProxyIgnoreSystem) { $proxyArgs += '--ignore-system-proxy', 'true' }
+
+# The check goes before any change to the system, so a failure leaves nothing behind
+if ($FleetEnabled -and -not $SkipConnectivityCheck -and -not (Test-Path $installMarkerPath)) {
+    Write-Host "Checking connectivity to the Agent Control endpoints..."
+    $checkArgs = @('check-connectivity', '--region', $Region)
+    # The identity creation endpoint is only needed when the identity is not provisioned yet
+    if (-not $AuthClientId) { $checkArgs += '--check-identity-creation' }
+    $checkArgs += $proxyArgs
+    & ".\newrelic-agent-control-cli.exe" @checkArgs
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Connectivity check failed with exit code $LASTEXITCODE. Use -SkipConnectivityCheck to skip it"
+        exit $LASTEXITCODE
+    }
+}
+
+Remove-StandaloneInfraAgent
 
 # If the service already exists and overwriting is allowed, the service is stopped and removed.
 $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -190,11 +216,7 @@ if (-not $FleetEnabled) {
     if ($AuthClientId) { $cliArgs += @('--auth-client-id', $AuthClientId) }
 }
 
-# Proxy args (optional)
-if ($ProxyUrl) { $cliArgs += @('--proxy-url', $ProxyUrl)}
-if ($ProxyCABundleFile) { $cliArgs += @('--proxy-ca-bundle-file', $ProxyCABundleFile) }
-if ($ProxyCABundleDir) { $cliArgs += @('--proxy-ca-bundle-dir', $ProxyCABundleDir) }
-if ($ProxyIgnoreSystem) { $cliArgs += '--ignore-system-proxy', 'true' }
+$cliArgs += $proxyArgs
 
 # Logic to skip configuration generation if previously installed
 if (Test-Path $installMarkerPath) {

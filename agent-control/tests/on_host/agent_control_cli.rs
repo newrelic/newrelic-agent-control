@@ -148,6 +148,87 @@ NEW_RELIC_LICENSE_KEY: fake_license
     assert_eq!(actual_value, expected_value);
 }
 
+/// Returns a local address nothing listens on, to use as a proxy that refuses every connection.
+fn closed_proxy_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    url
+}
+
+#[test]
+fn test_check_connectivity_unreachable_endpoints() {
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.args(["check-connectivity", "--region", "us", "--proxy-url"])
+        .arg(closed_proxy_url());
+
+    cmd.assert()
+        .code(75)
+        .stderr(predicates::str::contains("opamp.service.newrelic.com"))
+        .stderr(predicates::str::contains("publickeys.newrelic.com"))
+        .stderr(predicates::str::contains(
+            "system-identity-oauth.service.newrelic.com",
+        ))
+        .stderr(predicates::str::contains("the connection was refused"))
+        .stderr(predicates::str::contains("3 of 3 endpoints"));
+}
+
+#[test]
+fn test_check_connectivity_identity_creation_endpoint_is_optional() {
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.args([
+        "check-connectivity",
+        "--region",
+        "eu",
+        "--check-identity-creation",
+        "--proxy-url",
+    ])
+    .arg(closed_proxy_url());
+
+    cmd.assert()
+        .code(75)
+        .stderr(predicates::str::contains("api.eu.newrelic.com"))
+        .stderr(predicates::str::contains("4 of 4 endpoints"));
+}
+
+#[test]
+fn test_check_connectivity_uses_the_proxy_from_the_environment() {
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.args(["check-connectivity", "--region", "us"])
+        .env("HTTPS_PROXY", closed_proxy_url())
+        .env_remove("HTTP_PROXY");
+
+    cmd.assert()
+        .code(75)
+        .stderr(predicates::str::contains("the connection was refused"));
+}
+
+#[test]
+fn test_check_connectivity_invalid_proxy_url() {
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.args([
+        "check-connectivity",
+        "--region",
+        "us",
+        "--proxy-url",
+        "https::/invalid",
+    ]);
+
+    cmd.assert()
+        .code(1)
+        .stderr(predicates::str::contains("invalid proxy configuration"));
+}
+
+#[test]
+fn test_check_connectivity_requires_the_region() {
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.arg("check-connectivity");
+
+    cmd.assert()
+        .code(2)
+        .stderr(predicates::str::contains("--region"));
+}
+
 #[cfg(target_family = "windows")]
 const LOG_SECTION: &str = r#"
 log:
