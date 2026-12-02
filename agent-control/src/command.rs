@@ -371,8 +371,39 @@ impl Command {
                     .with_proxy_config(bootstrap_config.proxy.clone())
                     .with_headers_if_missing(default_otel_headers),
             );
+        // Windows-only: repair of the managed data tree (see NR-601065), before anything reads,
+        // writes or deletes in it, the log directory included: file logging has to create its
+        // directory, which an unprivileged user may have pre-created and left unusable. This also
+        // takes over directories somebody else created before installation (NR-656749): any local
+        // user can create them under `ProgramData` and would keep control of content that SYSTEM
+        // services later trust.
+        //
+        // Entries that cannot be repaired are logged as a warning and do NOT stop startup (a
+        // self-update can still heal permissions, so blocking on e.g. a locked file would risk
+        // locking AC out of the very update that would fix it), except for a directory we could not
+        // take over and content owned by somebody else (or a link) we could not remove: running on
+        // those is not safe, so startup fails closed.
+        #[cfg(target_family = "windows")]
+        let permissions_report = fs::win_permissions::ensure_managed_permissions([
+            base_paths.remote_dir.as_path(),
+            base_paths.local_dir.as_path(),
+        ]);
+
         let tracer = try_init_tracing(tracing_config)
             .map_err(|e| format!("Error on Agent Control tracing initialization: {e}"))?;
+
+        #[cfg(target_family = "windows")]
+        {
+            // Nothing could be logged before the tracer existed.
+            permissions_report.log();
+            if permissions_report.has_fatal_failures() {
+                return Err(format!(
+                    "refusing to start: could not secure the managed directories: {}",
+                    permissions_report.fatal_failures()
+                )
+                .into());
+            }
+        }
 
         info!("{}", binary_metadata(running_mode));
         info!("Starting NewRelic Agent Control with config folder '{config_folder_name}'",);
