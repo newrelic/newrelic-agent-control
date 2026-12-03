@@ -162,6 +162,8 @@ Limitations while this is experimental:
   like any other. It is not a child of the new instance, so its exit status is unknown and its exit is handled as a
   failure (unhealthy report and restart policy). If the cgroup has members but no main process, they are killed and
   the executable is started from scratch.
+- An adopted process keeps the definition it was started with: if the executable (binary, arguments or environment)
+  changes while Agent Control is stopped, the new definition takes effect when the process restarts.
 - Known limitation, to be fixed in a follow-up: a descendant that leads a process group of its own (for example one
   that calls `setsid`) is mistaken for the main process. If the main process dies while such a descendant survives,
   the executable is adopted as running although its main process is gone. Which of several matching members is chosen
@@ -419,16 +421,17 @@ cargo nextest run -p job-object --all-targets --run-ignored only _without_privil
 
 #### Tests of detached processes that require a delegated cgroup
 
-The tests of the experimental cgroup tracking of executables create cgroups on Unix, which needs a cgroup delegated to
-the test binary, as systemd owns the rest of the hierarchy. They are ignored, so the other targets leave them out. Run
-them with the test binary wrapped in a delegated scope, for example:
+The tests of what happens to the processes of the sub-agents when Agent Control stops and starts again, behind the
+experimental flag, are ignored, so the other targets leave them out. On Unix they need a cgroup delegated to the test
+binary, as systemd owns the rest of the hierarchy, and the adoption of the processes a previous run left is implemented
+for Linux only. Run them with the test binary wrapped in a delegated scope, for example:
 
 ```sh
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo systemd-run --scope --quiet --collect -p Delegate=yes --" \
   make -C agent-control test/onhost/detached-processes/integration
 ```
 
-On Windows the same target runs them without a runner.
+On Windows the same target runs the tests that apply there without a runner.
 
 ### Feature `k8s`
 
