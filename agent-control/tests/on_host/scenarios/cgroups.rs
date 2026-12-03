@@ -16,7 +16,7 @@ use crate::common::base_paths::TempBasePaths;
 use crate::common::remote_config_status::check_latest_remote_config_status_is_expected;
 use crate::common::retry::{retry, retry_never, wait_until};
 use crate::common::runtime::tokio_runtime;
-use crate::common::util::{unique_agent_id, wait_for_adoption};
+use crate::common::util::unique_agent_id;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
@@ -347,8 +347,6 @@ fn a_process_that_leads_its_own_process_group_is_taken_for_the_main_process() {
         }
         Ok(())
     });
-
-    wait_for_adoption();
 
     // It is supervised like the main process: stopping the sub-agent stops it and notices its exit.
     scenario.remove_sub_agent();
