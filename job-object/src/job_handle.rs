@@ -2,7 +2,9 @@
 //! ones: assigning processes, querying them and blocking new ones.
 
 use std::os::windows::io::AsRawHandle;
-use std::process::Child;
+use std::os::windows::process::{ChildExt, CommandExt};
+use std::process::{Child, Command};
+use tracing::warn;
 use windows::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -11,7 +13,11 @@ use windows::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows::Win32::System::Threading::ResumeThread;
 use windows::core::Owned;
+
+/// Process creation flag that leaves the main thread suspended until it is resumed.
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Error produced by a Windows Job Object operation.
 #[derive(thiserror::Error, Debug)]
@@ -35,6 +41,42 @@ pub struct JobAccounting {
 }
 
 impl JobHandle {
+    /// Starts `command` as a member of this JobObject. Processes it creates join the job too.
+    ///
+    /// The process is created suspended, assigned to the job and only then resumed, so it runs
+    /// nothing before being in the job: it cannot start a process that escapes the job. If the
+    /// assignment or the resume fails, the process is killed.
+    ///
+    /// If this process is killed between the creation and the assignment, the child stays
+    /// suspended and untracked: it never runs, and nothing else is affected.
+    ///
+    /// This sets the creation flags of `command`, replacing any set before.
+    pub fn spawn(&self, command: &mut Command) -> Result<Child, JobObjectError> {
+        let mut child = command
+            .creation_flags(CREATE_SUSPENDED)
+            .spawn()
+            .map_err(|e| JobObjectError(format!("failed to spawn process: {e}")))?;
+        if let Err(err) = self
+            .assign_process(&child)
+            .and_then(|()| resume_main_thread(&child))
+        {
+            if let Err(kill_err) = child.kill() {
+                warn!(
+                    pid = child.id(),
+                    "Failed to kill process that could not join the job: {kill_err}"
+                );
+            }
+            if let Err(wait_err) = child.wait() {
+                warn!(
+                    pid = child.id(),
+                    "Failed to wait for process that could not join the job: {wait_err}"
+                );
+            }
+            return Err(err);
+        }
+        Ok(child)
+    }
+
     /// Assigns the given process to this JobObject. Processes it creates join the job too.
     pub fn assign_process(&self, process: &Child) -> Result<(), JobObjectError> {
         unsafe {
@@ -160,6 +202,19 @@ impl JobHandle {
         .map_err(|e| JobObjectError(format!("querying JobObject limits: {e}")))?;
         Ok(limits)
     }
+}
+
+/// Resumes the main thread of `child`, created suspended.
+fn resume_main_thread(child: &Child) -> Result<(), JobObjectError> {
+    let thread = HANDLE(child.main_thread_handle().as_raw_handle());
+    // It returns the previous suspend count, or `u32::MAX` on failure.
+    if unsafe { ResumeThread(thread) } == u32::MAX {
+        return Err(JobObjectError(format!(
+            "resuming process: {}",
+            windows::core::Error::from_thread()
+        )));
+    }
+    Ok(())
 }
 
 /// Process ids [JobHandle::process_ids] makes room for in its first query. Any value is correct,

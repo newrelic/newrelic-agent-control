@@ -39,15 +39,9 @@ pub struct JobObjectProcessGroup(TemporaryJobObject);
 
 impl TrackedProcessGroup for JobObjectProcessGroup {
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        let mut child = command
-            .spawn()
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-        if let Err(err) = self.0.assign_process(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ProcessGroupTrackerError(err.to_string()));
-        }
-        Ok(child)
+        self.0
+            .spawn(&mut command)
+            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
