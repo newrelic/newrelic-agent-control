@@ -110,16 +110,18 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
         run_as_attacker("preseed.ps1", PRESEED_SCRIPT),
         "the unprivileged user should be able to pre-create the directories"
     );
+    // Any failure would do for `is_err`, so look for the offenders the script reports.
+    let error = exec_ps(ASSERT_LOCKED_DOWN_SCRIPT)
+        .expect_err("the pre-seeded directories should be controlled by the unprivileged user");
     assert!(
-        exec_ps(ASSERT_LOCKED_DOWN_SCRIPT).is_err(),
-        "sanity check: the pre-seeded directories should be controlled by the unprivileged user"
+        error.to_string().contains("is owned by"),
+        "the lock-down check should fail because of who owns the pre-seeded directories, not for another reason: {error}"
     );
 
     info!("Installing Agent Control");
     install_agent_control_from_recipe(&recipe_data);
 
     info!("Asserting the installation took the pre-seeded directories over");
-    log_diagnostics("after installation");
     assert_locked_down("after installation");
     assert!(
         !path_exists(PLANTED_FILE),
@@ -211,54 +213,6 @@ fn attacker_can_write_into(dir: &str) -> bool {
         "write_probe.ps1",
         &WRITE_PROBE_SCRIPT.replace("__DIR__", dir),
     )
-}
-
-/// Logs what is needed to understand a failure: the service state, what Windows recorded about it
-/// and the permissions of the data directory (read in backup mode, since an administrator may not
-/// be able to list a directory somebody else owns).
-fn log_diagnostics(when: &str) {
-    let script = r#"
-$ErrorActionPreference = 'Continue'
-Get-Service -Name 'newrelic-agent-control' | Format-List Name, Status | Out-String
-Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 8 -ErrorAction SilentlyContinue |
-    Format-List TimeCreated, Id, Message | Out-String
-Get-WinEvent -FilterHashtable @{ LogName = 'Application' } -MaxEvents 8 -ErrorAction SilentlyContinue |
-    Format-List TimeCreated, ProviderName, Message | Out-String
-$copy = Join-Path $env:TEMP 'ac-diagnostics'
-Remove-Item -Recurse -Force $copy -ErrorAction SilentlyContinue
-& robocopy 'C:\ProgramData\New Relic\newrelic-agent-control' $copy /E /B /COPY:DAT /R:0 /W:0 /NFL /NDL /NJH /NJS | Out-Null
-Get-ChildItem -LiteralPath $copy -Recurse -Force -Filter '*.log*' -ErrorAction SilentlyContinue |
-    ForEach-Object { "--- $($_.FullName)"; Get-Content -LiteralPath $_.FullName -Tail 40 }
-# Backup and restore privileges let an administrator read a descriptor whose DACL grants it nothing.
-Add-Type -TypeDefinition @"
-using System; using System.Runtime.InteropServices;
-public static class Priv {
-  [StructLayout(LayoutKind.Sequential, Pack = 1)] struct TP { public int Count; public long Luid; public int Attr; }
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, int a, out IntPtr t);
-  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long l);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool d, ref TP n, int len, IntPtr p, IntPtr r);
-  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
-  public static void Enable(string name) {
-    IntPtr token; OpenProcessToken(GetCurrentProcess(), 0x28, out token);
-    long luid; LookupPrivilegeValue(null, name, out luid);
-    TP tp = new TP { Count = 1, Luid = luid, Attr = 2 };
-    AdjustTokenPrivileges(token, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
-  }
-}
-"@
-[Priv]::Enable('SeBackupPrivilege'); [Priv]::Enable('SeRestorePrivilege')
-foreach ($path in 'C:\ProgramData\New Relic', 'C:\ProgramData\New Relic\newrelic-agent-control',
-                  'C:\ProgramData\New Relic\newrelic-agent-control\log',
-                  'C:\ProgramData\New Relic\newrelic-agent-control\shared-filesystem') {
-    "--- SDDL of $path"
-    try { (Get-Acl -LiteralPath $path).Sddl } catch { "cannot read: $_" }
-}
-exit 0
-"#;
-    match exec_ps(script) {
-        Ok(out) => info!("Diagnostics {when}:\n{out}"),
-        Err(err) => warn!("Could not collect diagnostics {when}: {err}"),
-    }
 }
 
 /// Waits for the service to settle (it creates files while starting) and asserts nothing under
