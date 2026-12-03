@@ -5,7 +5,7 @@ use crate::job_handle::{JobHandle, JobObjectError};
 use crate::job_name::JobName;
 use crate::trust::{Trust, check_trust};
 use std::ops::Deref;
-use tracing::{debug, warn};
+use tracing::debug;
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_SUCCESS, GetLastError,
@@ -77,18 +77,14 @@ impl PermanentJobObject {
 
     /// Opens the existing JobObject `name` with the `access`
     /// [rights](https://learn.microsoft.com/en-us/windows/win32/procthread/job-object-security-and-access-rights),
-    /// returning `None` if it does not exist or if it is not trusted.
+    /// returning `None` if it does not exist.
     ///
     /// The job is trusted only if its owner is the account running this process and its DACL
     /// grants access to no one but that account and `SYSTEM`, as set by
     /// [PermanentJobObject::new].
     ///
-    /// Any other job under the name, such as one pre-created by another account, is rejected:
-    /// none of its processes is adopted. The job is deleted on a best-effort basis: it is made
-    /// temporary (`NtMakeTemporaryObject`), so it is destroyed, and the name released for
-    /// [PermanentJobObject::new], once every handle to it is closed. Its processes are not
-    /// terminated: they keep running, no longer tracked by any job. The name stays taken if
-    /// another process holds a handle or the DACL denies us `DELETE`.
+    /// Any other job under the name, such as one pre-created by another account, fails with an
+    /// error. It is left untouched: none of its processes is adopted, and the name stays taken.
     ///
     /// The operations need:
     /// - `JOB_OBJECT_QUERY` for [JobHandle::accounting] and [JobHandle::process_ids].
@@ -127,13 +123,9 @@ impl PermanentJobObject {
                     name: name.clone(),
                 }))
             }
-            Trust::Untrusted(reason) => {
-                warn!(job_name=%name, "Rejecting existing JobObject because it is untrusted: {reason}");
-                // `handle` stays open until this returns, so the name cannot be released and
-                // taken by another job while `make_rejected_temporary` reopens it by name.
-                make_rejected_temporary(&wide_name);
-                Ok(None)
-            }
+            Trust::Untrusted(reason) => Err(JobObjectError(format!(
+                "existing JobObject {name} is untrusted: {reason}"
+            ))),
         }
     }
 
@@ -165,30 +157,6 @@ impl Deref for PermanentJobObject {
 
     fn deref(&self) -> &JobHandle {
         &self.job
-    }
-}
-
-/// Makes the rejected JobObject `name` temporary, so that its name is released once the last
-/// handle to it closes, letting a fresh job be created under that name.
-///
-/// The object is reopened by name with `DELETE` access, which `NtMakeTemporaryObject` requires.
-/// This does not terminate the job's processes or destroy the object while other handles remain
-/// open. Best effort: on failure a warning is logged and the name stays taken.
-fn make_rejected_temporary(name: &HSTRING) {
-    let handle = match unsafe { OpenJobObjectW(DELETE, false, name) } {
-        // Safety: the handle was just returned and is owned here.
-        Ok(handle) => unsafe { Owned::new(handle) },
-        Err(err) => {
-            warn!(%err, "Cannot open rejected JobObject with DELETE access");
-            return;
-        }
-    };
-    let status = unsafe { NtMakeTemporaryObject(*handle) };
-    if status.is_err() {
-        warn!(
-            status = status.0,
-            "NtMakeTemporaryObject failed on rejected JobObject"
-        );
     }
 }
 
@@ -401,7 +369,7 @@ mod tests {
         );
     }
 
-    /// A job that is not exactly this account's own is rejected: `open` returns `Ok(None)`.
+    /// A job that is not exactly this account's own is rejected: `open` fails with an error.
     #[rstest]
     // The expected descriptor plus read access for Everyone: any other trustee is rejected, even
     // with read-only rights.
@@ -427,57 +395,29 @@ mod tests {
         let name = test_job_name();
         let _job = create_with_sddl(&name, &sddl);
 
-        assert!(
-            PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
-                .unwrap()
-                .is_none()
-        );
+        let err = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+            .err()
+            .expect("an untrusted job should be rejected");
+
+        assert!(err.to_string().contains("is untrusted"), "{err}");
     }
 
-    /// Rejecting a job makes it temporary, but its name is only released once every handle is
-    /// closed, so while the creator keeps its handle `PermanentJobObject::new` still fails.
+    /// A rejected job is left as it was: the name stays taken, so `PermanentJobObject::new` fails
+    /// instead of replacing it.
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]
-    fn test_rejected_job_keeps_its_name_while_the_creator_holds_a_handle_with_privilege() {
+    fn test_rejected_job_is_left_untouched_with_privilege() {
         let name = test_job_name();
         let _cleanup = PermanentJobCleanup::new(&name);
-        let _creator = create_with_sddl(&name, &format!("{}(A;;GR;;;WD)", expected_sddl()));
-        assert!(
-            PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
-                .unwrap()
-                .is_none()
-        );
-
-        // The creator still holds a handle, so a fresh job cannot take the name.
-        assert!(PermanentJobObject::new(&name).is_err());
-    }
-
-    /// Rejecting a permanent job releases its name, so a fresh job can be created under it. This
-    /// is the recovery path for a job pre-created under the expected name: `open` rejects it and
-    /// makes it temporary, and once its last handle is closed `new` can take the name.
-    #[test]
-    #[ignore = "requires SeCreatePermanentPrivilege"]
-    fn test_rejected_permanent_job_releases_its_name_with_privilege() {
-        let name = test_job_name();
-        let _cleanup = PermanentJobCleanup::new(&name);
-
-        // A permanent job with an untrusted DACL (read access for Everyone) stands in for the
-        // pre-created job. Being permanent, it keeps the name even with no handles left.
         let squatter = create_with_sddl(&name, &format!("{}(A;;GR;;;WD)", expected_sddl()));
         unsafe { NtMakePermanentObject(*squatter) }.ok().unwrap();
-        // Permanent, so the job and its name outlive this handle. Closing it now leaves `open`
-        // as the only holder, so the job can be destroyed once `open` is done.
         drop(squatter);
 
-        // The job is rejected and made temporary, but it is not destroyed while a handle is open.
-        assert!(
-            PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
-                .unwrap()
-                .is_none()
-        );
+        assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
 
-        // `open` closed its handles, so the temporary job is gone and the name is free again.
-        PermanentJobObject::new(&name).expect("the rejected job should have released its name");
+        // Still there, still permanent: nothing made it temporary.
+        assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
+        assert!(PermanentJobObject::new(&name).is_err());
     }
 
     /// When the DACL does not grant this account the requested rights the open itself fails, so
