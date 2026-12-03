@@ -131,7 +131,7 @@ function Get-UntrustedControl {
 # right to rewrite its permissions at any time. Agent Control trusts the content of its data
 # directory as SYSTEM, so installing over a directory that another user controls would hand that
 # user a way to run code as SYSTEM. Refuse to do so instead of adopting it. Nothing is modified.
-function Assert-DataDirNotControlledByOthers {
+function Assert-DataDirIsTrusted {
     param (
         [string]$DataDir
     )
@@ -213,7 +213,7 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 $acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
 $acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
 
-Assert-DataDirNotControlledByOthers -DataDir $acDataDir
+Assert-DataDirIsTrusted -DataDir $acDataDir
 
 Remove-StandaloneInfraAgent
 

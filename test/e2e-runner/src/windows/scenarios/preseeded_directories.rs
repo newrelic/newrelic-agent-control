@@ -69,18 +69,21 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     );
 
     info!("Installing Agent Control, which must be rejected");
-    let error = try_install_agent_control_from_recipe(&recipe_data, 1)
-        .expect_err("the installation must fail when the data directory belongs to another user");
-    info!("The installation failed as expected: {error}");
-    let error = error.to_string();
+    // The New Relic CLI exits with 0 even when the installation step fails, so the rejection is
+    // found in what the installer printed, not in the exit code.
+    let output = match try_install_agent_control_from_recipe(&recipe_data, 1) {
+        Ok(output) => output,
+        Err(error) => error.to_string(),
+    };
+    info!("Installer output:\n{output}");
     // A failure for any other reason (network, recipe...) must not pass for the right one.
     assert!(
-        error.contains("Refusing to install"),
-        "the installation must be rejected by the ownership check: {error}"
+        output.contains("Refusing to install"),
+        "the installation must be rejected by the ownership check: {output}"
     );
     assert!(
-        error.contains(&format!("{DATA_DIR} is owned by")) && error.contains(ATTACKER),
-        "the error must name the pre-seeded directory and its owner: {error}"
+        output.contains(&format!("{DATA_DIR} is owned by")) && output.contains(ATTACKER),
+        "the installer must name the pre-seeded directory and its owner: {output}"
     );
 
     assert!(
