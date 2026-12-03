@@ -56,10 +56,10 @@ if ($LASTEXITCODE -ne 0) { exit 1 }
 Remove-Item -LiteralPath $base -Recurse -Force
 "#;
 
-/// Fails, listing the offenders, unless Administrators, SYSTEM or TrustedInstaller own the data
+/// Fails, listing the offenders, unless Administrators or SYSTEM own the data
 /// directory, its shared parent and everything in between.
 const ASSERT_TRUSTED_OWNERS_SCRIPT: &str = r#"
-$trusted = 'S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$trusted = 'S-1-5-32-544', 'S-1-5-18'
 $sid = [System.Security.Principal.SecurityIdentifier]
 $ErrorActionPreference = 'Stop'
 $base = 'C:\ProgramData\New Relic\newrelic-agent-control'

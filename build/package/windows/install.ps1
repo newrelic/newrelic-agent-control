@@ -71,12 +71,13 @@ function Set-RestrictedAcl {
     & icacls $Path /grant "*S-1-5-32-544:(OI)(CI)F" | Out-Null
 }
 
-# Well-known SIDs of the principals allowed to own, or to modify, what Agent Control trusts:
-# BUILTIN\Administrators, NT AUTHORITY\SYSTEM and NT SERVICE\TrustedInstaller.
+# Well-known SIDs of the only principals allowed to own what Agent Control trusts, so that no
+# other account can rewrite its permissions: BUILTIN\Administrators and NT AUTHORITY\SYSTEM.
+# They are the same on every Windows installation and independent of the system language.
+# Reference: https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-security-identifiers#well-known-sids
 $trustedSids = @(
     'S-1-5-32-544',
-    'S-1-5-18',
-    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    'S-1-5-18'
 )
 
 function Get-PrincipalName {
