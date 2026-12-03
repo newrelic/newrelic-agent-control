@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use job_object::{
-    JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
+    DELETE, JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
 };
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
@@ -23,10 +23,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How long a process being terminated can take to exit.
 const EXIT_DELAY: Duration = Duration::from_secs(1);
-
-/// Standard right to delete an object, which making a job temporary needs. The `windows` crate
-/// exposes it only as a file access right.
-pub const DELETE: u32 = 0x0001_0000;
 
 /// The rights [PermanentJobObject::terminate_processes_and_remove] needs.
 pub const REMOVE_ACCESS: u32 =
@@ -152,11 +148,11 @@ impl Drop for Processes {
 pub struct TestJobName(JobName);
 
 impl TestJobName {
-    pub fn new(tag: &str) -> Self {
+    pub fn new() -> Self {
         enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
             "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
         );
-        Self(unique_job_name(tag))
+        Self(unique_job_name())
     }
 }
 
@@ -176,9 +172,19 @@ impl Drop for TestJobName {
     }
 }
 
-/// Job name for the test `tag`, unique across test processes.
-pub fn unique_job_name(tag: &str) -> JobName {
-    JobName::try_from(format!("integration-test-{tag}-{}", std::process::id())).unwrap()
+/// Job name unique to the running test, or the case of a parametrized test, and to this test
+/// process. It is built from the name of the test thread, which libtest sets to the test path.
+pub fn unique_job_name() -> JobName {
+    let thread = std::thread::current();
+    let test = thread
+        .name()
+        .expect("job names are built from the thread of the running test")
+        .replace("::", "-")
+        .replace(
+            |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "_",
+        );
+    JobName::try_from(format!("integration-test-{test}-{}", std::process::id())).unwrap()
 }
 
 /// A process tree started by [gated_cmd]: the script of its root, and how many processes it has
