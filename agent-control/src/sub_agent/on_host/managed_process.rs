@@ -212,6 +212,7 @@ mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_control::defaults::STDOUT_LOG_FILE_NAME;
+    use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
@@ -241,9 +242,9 @@ mod tests {
     impl ExecutableData {
         fn long_running() -> Self {
             cfg_select! {
-                target_family = "unix" => Self::new("test".to_owned(), "sleep".to_owned()).with_args(vec!["30".to_owned()]),
+                target_family = "unix" => Self::new(exec_id("test"), "sleep".to_owned()).with_args(vec!["30".to_owned()]),
                 target_family = "windows" => {
-                    Self::new("test".to_owned(), "ping".to_owned()).with_args(vec![
+                    Self::new(exec_id("test"), "ping".to_owned()).with_args(vec![
                         "-n".to_owned(),
                         "30".to_owned(),
                         "127.0.0.1".to_owned(),
@@ -254,9 +255,9 @@ mod tests {
 
         fn short_lived() -> Self {
             cfg_select! {
-                target_family = "unix" => Self::new("test".to_owned(), "true".to_owned()),
+                target_family = "unix" => Self::new(exec_id("test"), "true".to_owned()),
                 target_family = "windows" => {
-                    Self::new("test".to_owned(), "cmd".to_owned()).with_args(vec![
+                    Self::new(exec_id("test"), "cmd".to_owned()).with_args(vec![
                         "/C".to_owned(),
                         "exit".to_owned(),
                         "0".to_owned(),
@@ -355,7 +356,7 @@ mod tests {
         std::fs::write(&stdout_log, "previous-output\n").unwrap();
         let (bin, args) = delayed_output_command();
         let exec_data = ExecutableData {
-            id: "late-writer".to_string(),
+            id: exec_id("late-writer"),
             bin,
             args,
             env: HashMap::new(),
@@ -513,7 +514,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::with_failing_kill();
             // A binary that does not exist: reaching the spawn would add a second kill.
             let executable =
-                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
             let result =
                 SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
@@ -526,7 +527,7 @@ mod tests {
         fn start_kills_the_group_again_when_the_spawn_fails() {
             let tracker = CountingProcessGroupTracker::default();
             let executable =
-                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
             let result =
                 SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
@@ -541,7 +542,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::adopting(4242, Leadership::Is(true));
             // A binary that does not exist: any spawn attempt would fail the start.
             let executable =
-                ExecutableData::new("exec-b".to_string(), "/nonexistent/binary".to_string());
+                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
             let process =
                 SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None)

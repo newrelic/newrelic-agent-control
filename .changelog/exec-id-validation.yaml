@@ -1,0 +1,2 @@
+type: enhancement
+message: "On-host: the `id` of an executable in an agent type must contain lowercase letters, digits and dashes only, start with a letter, have at most 64 characters, and not be templated. An agent type with an invalid or templated executable id is rejected when it is loaded."

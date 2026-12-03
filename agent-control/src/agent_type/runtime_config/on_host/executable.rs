@@ -1,7 +1,9 @@
 //! On-host executable definition: binary path, arguments, environment and restart policy.
 use std::collections::HashMap;
+use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::agent_type::variable::value::VariableValues;
 use crate::agent_type::{
@@ -12,10 +14,10 @@ use crate::agent_type::{
 
 pub mod rendered;
 
-#[derive(Debug, Deserialize, Serialize, Default, Clone, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub(super) struct Executable {
-    /// Executable identifier for the health checker.
-    pub(super) id: String,
+    /// Executable identifier, unique within the agent. It is not templated.
+    pub(super) id: ExecId,
 
     /// Executable binary path. If not an absolute path, the PATH will be searched in an OS-defined way.
     pub(super) path: TemplateableValue<String>, // make it templatable
@@ -38,7 +40,7 @@ impl Templateable for Executable {
 
     fn template_with(self, variables: &VariableValues) -> Result<Self::Output, AgentTypeError> {
         Ok(Self::Output {
-            id: self.id.template_with(variables)?,
+            id: self.id,
             path: self.path.template_with(variables)?,
             args: self.args.template_with(variables)?,
             env: self.env.template_with(variables)?,
@@ -79,5 +81,114 @@ impl Templateable for Env {
             .map(|(k, v)| Ok((k, v.template_with(variables)?)))
             .collect::<Result<HashMap<_, _>, _>>()
             .map(rendered::Env)
+    }
+}
+
+const EXEC_ID_MAX_LENGTH: usize = 64;
+
+/// Identifier of an executable, unique within its agent.
+///
+/// It must contain 64 characters at most, contain lowercase alphanumeric characters or dashes only,
+/// and start with a letter.
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
+#[serde(try_from = "String")]
+#[serde(into = "String")]
+pub struct ExecId(String);
+
+/// Error building an [`ExecId`] from an invalid string.
+#[derive(Error, Debug, PartialEq, Eq)]
+#[error(
+    "invalid executable id '{0}': it must have {EXEC_ID_MAX_LENGTH} characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
+)]
+pub struct ExecIdError(String);
+
+impl TryFrom<String> for ExecId {
+    type Error = ExecIdError;
+
+    fn try_from(input: String) -> Result<Self, Self::Error> {
+        let valid = input.len() <= EXEC_ID_MAX_LENGTH
+            && input.starts_with(|c: char| c.is_ascii_lowercase())
+            && input
+                .chars()
+                .all(|c| c == '-' || c.is_ascii_digit() || c.is_ascii_lowercase());
+        if !valid {
+            return Err(ExecIdError(input));
+        }
+        Ok(Self(input))
+    }
+}
+
+impl TryFrom<&str> for ExecId {
+    type Error = ExecIdError;
+
+    fn try_from(input: &str) -> Result<Self, Self::Error> {
+        Self::try_from(input.to_string())
+    }
+}
+
+impl From<ExecId> for String {
+    fn from(val: ExecId) -> Self {
+        val.0
+    }
+}
+
+impl Display for ExecId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rstest::rstest;
+
+    pub fn exec_id(id: &str) -> ExecId {
+        ExecId::try_from(id).unwrap()
+    }
+
+    #[rstest]
+    #[case::single_letter("a")]
+    #[case::with_dash("foo-bar")]
+    #[case::with_digits("a1-b2")]
+    #[case::trailing_dash("a-")]
+    #[case::max_length("a".repeat(EXEC_ID_MAX_LENGTH))]
+    fn valid_ids(#[case] input: String) {
+        let exec_id = ExecId::try_from(input.clone()).unwrap();
+
+        assert_eq!(exec_id.to_string(), input);
+        assert_eq!(String::from(exec_id), input);
+    }
+
+    #[rstest]
+    #[case::empty("")]
+    #[case::uppercase("Foo")]
+    #[case::underscore("a_b")]
+    #[case::leading_digit("1a")]
+    #[case::leading_dash("-a")]
+    #[case::dot("a.b")]
+    #[case::slash("a/b")]
+    #[case::backslash(r"a\b")]
+    #[case::space("a b")]
+    #[case::non_ascii("ñandú")]
+    #[case::template("${nr-var:id}")]
+    fn invalid_ids(#[case] input: &str) {
+        ExecId::try_from(input).unwrap_err();
+    }
+
+    #[test]
+    fn error_message_names_the_invalid_id() {
+        assert_eq!(
+            ExecId::try_from("A").unwrap_err().to_string(),
+            "invalid executable id 'A': it must have 64 characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
+        );
+    }
+
+    #[test]
+    fn deserialization_validates() {
+        let valid = serde_saphyr::from_str::<ExecId>("foo-bar").unwrap();
+        assert_eq!(valid, exec_id("foo-bar"));
+
+        serde_saphyr::from_str::<ExecId>("Bad_Id").unwrap_err();
     }
 }

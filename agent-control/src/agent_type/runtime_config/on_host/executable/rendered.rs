@@ -1,13 +1,14 @@
 //! On-host executable definition after templating.
+use super::ExecId;
 use crate::agent_type::runtime_config::restart_policy::rendered::RestartPolicyConfig;
 use serde::Deserialize;
 use std::collections::HashMap;
 
 /// Rendered on-host executable.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Executable {
-    /// Executable identifier for the health checker.
-    pub id: String,
+    /// Executable identifier, unique within the agent.
+    pub id: ExecId,
     /// Executable binary path. If not an absolute path, the PATH will be searched in an OS-defined way.
     pub path: String,
     /// Arguments passed to the executable.

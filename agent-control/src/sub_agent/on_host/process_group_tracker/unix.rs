@@ -6,6 +6,7 @@
 
 use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use cgroup_tracker::CgroupName;
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
@@ -33,7 +34,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
     fn group(
         &self,
         agent_id: &AgentID,
-        exec_id: &str,
+        exec_id: &ExecId,
     ) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
         match self {
             Self::Passthrough(passthrough_tracker) => passthrough_tracker
@@ -115,7 +116,7 @@ impl ProcessGroupTracker for PassthroughProcessGroupTracker {
     fn group(
         &self,
         agent_id: &AgentID,
-        _exec_id: &str,
+        _exec_id: &ExecId,
     ) -> Result<PassthroughProcessGroup, ProcessGroupTrackerError> {
         Ok(PassthroughProcessGroup(agent_id.clone()))
     }
@@ -177,11 +178,12 @@ impl CgroupTracker {
 impl ProcessGroupTracker for CgroupTracker {
     type Group = CgroupProcessGroup;
 
-    /// An invalid executable id fails only this executable, it never gets a cgroup.
+    /// The name is always valid for a cgroup, as any [`ExecId`] and [`AgentID`] make a valid one.
+    /// The error is kept because `CgroupName` is the one that decides.
     fn group(
         &self,
         agent_id: &AgentID,
-        exec_id: &str,
+        exec_id: &ExecId,
     ) -> Result<CgroupProcessGroup, ProcessGroupTrackerError> {
         // `<agent_id>_<exec_id>`: agent ids contain no `_`, so the agent can be told apart from the
         // executable, and the `_` keeps the name away from the names the kernel reserves.
@@ -300,6 +302,7 @@ fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
@@ -321,7 +324,7 @@ mod tests {
     fn passthrough_tracker_gives_passthrough_groups() {
         let tracker = UnixProcessGroupTracker::default();
 
-        let group = tracker.group(&agent_id(), "exec-b").unwrap();
+        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
 
         assert!(matches!(group, UnixProcessGroup::Passthrough(_)));
     }
@@ -331,7 +334,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tracker = UnixProcessGroupTracker::Cgroup(cgroup_tracker_in(&dir));
 
-        let group = tracker.group(&agent_id(), "exec-b").unwrap();
+        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
 
         assert!(matches!(group, UnixProcessGroup::Cgroup(_)));
     }
@@ -397,7 +400,9 @@ mod tests {
     fn group_knows_its_agent() {
         let dir = TempDir::new().unwrap();
 
-        let group = cgroup_tracker_in(&dir).group(&agent_id(), "exec").unwrap();
+        let group = cgroup_tracker_in(&dir)
+            .group(&agent_id(), &exec_id("exec"))
+            .unwrap();
 
         assert_eq!(group.agent_id(), &agent_id());
     }
@@ -431,19 +436,22 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tracker = cgroup_tracker_in(&dir);
 
-        let group = tracker.group(&agent_id(), "exec-b").unwrap();
+        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
 
         assert_eq!(group.name.to_string(), "agent-a_exec-b");
     }
 
     #[rstest]
-    #[case::slash("a/b")]
-    #[case::space("a b")]
-    fn cgroup_group_fails_for_an_invalid_executable_id(#[case] exec_id: &str) {
-        let dir = TempDir::new().unwrap();
-        let tracker = cgroup_tracker_in(&dir);
+    #[case::shortest("a")]
+    #[case::longest("a".repeat(64))]
+    #[case::digits_and_dashes("a0-9-z")]
+    fn cgroup_name_accepts_every_executable_id(#[case] exec_id: String) {
+        let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
+        let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        assert!(tracker.group(&agent_id(), exec_id).is_err());
+        let name = CgroupName::try_from(format!("{longest_agent_id}_{exec_id}")).unwrap();
+
+        assert_eq!(agent_id_of(&name), Some(longest_agent_id));
     }
 
     struct CgroupFixture {
@@ -459,7 +467,7 @@ mod tests {
 
         fn group(&self) -> CgroupProcessGroup {
             cgroup_tracker_in(&self.dir)
-                .group(&agent_id(), "exec-b")
+                .group(&agent_id(), &exec_id("exec-b"))
                 .unwrap()
         }
 
