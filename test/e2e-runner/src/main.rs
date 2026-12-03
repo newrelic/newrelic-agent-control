@@ -136,6 +136,12 @@ enum WindowsScenarios {
     /// directories before installation, as in NR-656749, and asserts that the installation is
     /// rejected instead of adopting them.
     PreseededDirectories(InstallationArgs),
+    /// Same pre-seeding as `preseeded-directories`, then takes the directories back as an
+    /// administrator, as the installer asks, and asserts that installing again succeeds.
+    PreseededDirectoriesRemediated(InstallationArgs),
+    /// Installs Agent Control twice in a row, without uninstalling it in between, and asserts that
+    /// the installer does not reject the directories that the first installation created.
+    ReinstallOverOwnDirectories(InstallationArgs),
     /// Exercises the Windows service lifecycle end to end: breaks the config to force immediate
     /// exits and asserts the SCM restarts the service ≥5 times via Event ID 7031 entries, fixes
     /// the config and asserts the service recovers and reports healthy, then stops the healthy

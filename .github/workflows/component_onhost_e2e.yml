@@ -214,6 +214,8 @@ jobs:
           - uninstall-and-reinstall
           - uninstall-locked-directory
           - preseeded-directories
+          - preseeded-directories-remediated
+          - reinstall-over-own-directories
           - service-lifecycle
     steps:
       - name: Record job start time
