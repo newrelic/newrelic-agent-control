@@ -25,7 +25,7 @@ use crate::common::util::unique_agent_id;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
-#[cfg(target_os = "linux")]
+#[cfg(target_family = "unix")]
 use cgroup_tracker::{CgroupName, CgroupTracker};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
@@ -69,7 +69,7 @@ impl Executable {
     }
 
     /// A `sleep` process that started another `sleep` as its child.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_family = "unix")]
     fn with_child() -> Self {
         Self {
             script: format!("sh {{child}} \"$1\" \"child-$2\" &\nsleep {SLEEP_SECONDS}"),
@@ -79,7 +79,7 @@ impl Executable {
 
     /// Exits by itself after three seconds, leaving a `sleep` that outlives it in a session of its
     /// own.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_family = "unix")]
     fn exiting_with_detached_child() -> Self {
         Self {
             script: "setsid sh {child} \"$1\" \"child-$2\" &\nsleep 3".to_string(),
@@ -88,7 +88,7 @@ impl Executable {
     }
 
     /// Gives the executable an id of its own, for scenarios with several executables.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_family = "unix")]
     fn named(self, id: &'static str) -> Self {
         Self {
             id,
@@ -98,7 +98,7 @@ impl Executable {
     }
 
     /// Changes what the tests look for, for a new definition of the same executable.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_family = "unix")]
     fn marked(self, marker: &str) -> Self {
         Self {
             marker: marker.to_string(),
@@ -149,7 +149,7 @@ impl Scenario {
 
     /// Finds the process the executable that tests do not name started as a child of its main
     /// process.
-    #[cfg(target_os = "linux")]
+    #[cfg(target_family = "unix")]
     fn child_pattern(&self) -> String {
         self.pattern_of(&format!("child-{DEFAULT_EXECUTABLE}"))
     }
@@ -241,7 +241,6 @@ impl Scenario {
         drop(self.agent_control.take());
     }
 
-    #[cfg(any(target_os = "linux", target_family = "windows"))]
     fn restart_agent_control(&mut self) {
         self.stop_agent_control();
         self.start_agent_control();
@@ -269,7 +268,7 @@ impl Drop for Scenario {
         for marker in &self.markers {
             kill_processes(&find_processes_by_pattern(&self.pattern_of(marker)));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(target_family = "unix")]
         if let Ok(tracker) = CgroupTracker::detect() {
             for exec_id in &self.exec_ids {
                 if let Ok(name) = CgroupName::try_from(format!("{}_{exec_id}", self.agent_id)) {
@@ -374,7 +373,7 @@ fn test_process_is_not_adopted_on_windows() {
     });
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_family = "unix")]
 mod adoption {
     use super::*;
     use crate::common::util::wait_for_adoption;

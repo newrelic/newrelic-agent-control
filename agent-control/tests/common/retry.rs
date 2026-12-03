@@ -55,3 +55,16 @@ impl<F: Fn()> Drop for DeferredCommand<F> {
         (self.cleanup_fn)()
     }
 }
+
+/// Polls `condition` every second for up to 30 seconds.
+/// # Panics
+/// When the condition is still false after that, mentioning `description`.
+pub fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
+    retry(30, Duration::from_secs(1), || {
+        if condition() {
+            Ok(())
+        } else {
+            Err(format!("timed out waiting for {description}").into())
+        }
+    });
+}

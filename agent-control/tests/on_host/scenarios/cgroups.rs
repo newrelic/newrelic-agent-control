@@ -14,7 +14,7 @@ use crate::common::agent_control::{
 };
 use crate::common::base_paths::TempBasePaths;
 use crate::common::remote_config_status::check_latest_remote_config_status_is_expected;
-use crate::common::retry::{retry, retry_never};
+use crate::common::retry::{retry, retry_never, wait_until};
 use crate::common::runtime::tokio_runtime;
 use crate::common::util::{unique_agent_id, wait_for_adoption};
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
@@ -37,9 +37,6 @@ const EXEC_ID: &str = "test-executable";
 const PID_FILE_SLEEP: &str = "echo $$ > {pid_dir}/{exec_id}.pid; exec sleep 3600";
 /// Leaves a `setsid` child that is out of the executable's process group but still in its cgroup.
 const DETACHED_SLEEP: &str = "setsid sleep 3600 & wait";
-
-const RESTART_POLICY_YAML: &str =
-    "    backoff_strategy:\n      type: fixed\n      max_retries: 2\n      backoff_delay: 0s\n";
 
 /// An agent control running one sub-agent with the given `(exec_id, script)` executables.
 ///
@@ -85,8 +82,17 @@ impl Scenario {
                     .replace("{pid_dir}", &pid_dir.path().to_string_lossy())
                     .replace("{exec_id}", exec_id);
                 format!(
-                    "- id: {exec_id}\n  path: sh\n  args:\n    - \"-c\"\n    - \"{script}\"\n  restart_policy:\n{}",
-                    RESTART_POLICY_YAML
+                    r#"- id: {exec_id}
+  path: sh
+  args:
+    - "-c"
+    - "{script}"
+  restart_policy:
+    backoff_strategy:
+      type: fixed
+      max_retries: 2
+      backoff_delay: 0s
+"#
                 )
             })
             .collect();
@@ -228,16 +234,6 @@ impl ExecutableCgroup {
             !self.tracker.cgroup(&self.name).path().exists()
         });
     }
-}
-
-fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
-    retry(30, Duration::from_secs(1), || {
-        if condition() {
-            Ok(())
-        } else {
-            Err(format!("timed out waiting for {description}").into())
-        }
-    });
 }
 
 /// Pid a script wrote with `echo $$ > file`.
