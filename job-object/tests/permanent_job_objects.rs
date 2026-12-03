@@ -20,11 +20,12 @@ mod common;
 
 use assert_matches::assert_matches;
 use common::{
-    DELETE, PING, Processes, REMOVE_ACCESS, TestJobName, assert_still_running,
-    child_and_grandchild, gated_cmd, grow_tree_in, three_generations, unique_job_name, wait_until,
+    PING, Processes, REMOVE_ACCESS, TestJobName, assert_still_running, child_and_grandchild,
+    gated_cmd, grow_tree_in, three_generations, unique_job_name, wait_until,
 };
 use job_object::{
-    JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
+    DELETE, JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE,
+    enable_privilege,
 };
 use rstest::rstest;
 use std::any::Any;
@@ -36,7 +37,7 @@ use windows::core::{HSTRING, Owned};
 
 #[test]
 fn opening_a_job_that_does_not_exist_returns_none() {
-    let name = unique_job_name("missing");
+    let name = unique_job_name();
 
     assert!(
         PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
@@ -52,7 +53,7 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
         enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE),
         Err(PrivilegeError::NotHeld(_))
     );
-    let name = unique_job_name("no-privilege");
+    let name = unique_job_name();
 
     let err = PermanentJobObject::new(&name).err().unwrap();
 
@@ -70,7 +71,7 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
-    let name = TestJobName::new("adopted");
+    let name = TestJobName::new();
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, three_generations());
     let mut pids = job.process_ids().unwrap();
@@ -104,7 +105,7 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
-    let name = TestJobName::new("removed");
+    let name = TestJobName::new();
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
 
@@ -121,7 +122,7 @@ fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() {
-    let name = TestJobName::new("not-removed");
+    let name = TestJobName::new();
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
     // It can block new processes and make the job temporary, but not terminate its processes.
@@ -144,7 +145,7 @@ fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() 
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
-    let name = TestJobName::new("reopened");
+    let name = TestJobName::new();
     let job = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
     drop(job);
@@ -172,21 +173,20 @@ fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
 #[test]
 #[ignore = "requires SeCreateGlobalPrivilege"]
 fn opening_a_name_taken_by_another_kind_of_object_fails_with_privilege() {
-    let name = unique_job_name("open-taken");
+    let name = unique_job_name();
     let _squatter = squat_with_an_event(&name);
 
     assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
 }
 
 #[rstest]
-#[case::by_a_job("job", squat_with_a_job)]
-#[case::by_an_event("event", squat_with_an_event)]
+#[case::by_a_job(squat_with_a_job)]
+#[case::by_an_event(squat_with_an_event)]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
-    #[case] squatter: &str,
     #[case] squat: fn(&JobName) -> Box<dyn Any>,
 ) {
-    let name = TestJobName::new(&format!("taken-by-{squatter}"));
+    let name = TestJobName::new();
     let _squatter = squat(&name);
 
     let err = PermanentJobObject::new(&name).err().unwrap();
@@ -203,7 +203,7 @@ fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privilege() {
-    let name = TestJobName::new("taken-with-processes");
+    let name = TestJobName::new();
     let existing = PermanentJobObject::new(&name).unwrap();
     let (_root, tree) = grow_tree_in(&existing, child_and_grandchild());
     let mut pids = existing.process_ids().unwrap();
@@ -261,7 +261,7 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     #[case] access: u32,
     #[case] expected: &[Operation],
 ) {
-    let name = TestJobName::new(&format!("access-{access:#x}"));
+    let name = TestJobName::new();
     PermanentJobObject::new(&name).unwrap();
     let opened = PermanentJobObject::open(&name, access).unwrap().unwrap();
     let mut process = gated_cmd(PING);

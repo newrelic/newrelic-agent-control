@@ -12,9 +12,10 @@ mod job_name;
 mod permanent;
 mod privileges;
 mod temporary;
+mod trust;
 
 pub use job_handle::{JobAccounting, JobHandle, JobObjectError};
 pub use job_name::{InvalidJobName, JobName};
-pub use permanent::PermanentJobObject;
+pub use permanent::{DELETE, PermanentJobObject};
 pub use privileges::{PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
 pub use temporary::{OnClose, TemporaryJobObject};
