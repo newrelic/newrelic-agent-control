@@ -97,8 +97,8 @@ impl JobHandle {
     }
 
     /// Blocks new processes, terminates every process in the JobObject and waits until none is
-    /// active, up to `timeout`. If new processes cannot be blocked it terminates anyway. Processes
-    /// still active after `timeout` are logged and not an error, as they were already terminated.
+    /// active, up to `timeout`. If new processes cannot be blocked it terminates anyway. It fails if
+    /// processes are still active after `timeout`.
     pub fn terminate_processes_and_wait(&self, timeout: Duration) -> Result<(), JobObjectError> {
         if let Err(err) = self.block_new_processes() {
             warn!(%err, "Could not block new processes in the JobObject before terminating it");
@@ -112,12 +112,9 @@ impl JobHandle {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                warn!(
-                    active,
-                    ?timeout,
-                    "Processes still active in the JobObject after terminating it"
-                );
-                return Ok(());
+                return Err(JobObjectError(format!(
+                    "{active} processes still active in the JobObject {timeout:?} after terminating it"
+                )));
             }
             std::thread::sleep(EMPTY_POLL_INTERVAL);
         }

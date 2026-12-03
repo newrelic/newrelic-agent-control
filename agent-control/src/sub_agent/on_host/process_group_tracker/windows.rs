@@ -70,20 +70,13 @@ mod tests {
     use super::*;
     use crate::utils::retry::retry;
     use rstest::rstest;
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Processes the tree has to reach before it is killed: `powershell` and two more.
     const MIN_ACTIVE_PROCESSES: u32 = 3;
 
-    /// First marker: the `-n` count of the `ping` of a tree. `ping` sends one echo per second, so
-    /// 3600 keeps it running for an hour: it only ends by being killed.
-    const FIRST_MARKER: u32 = 3600;
-
-    /// A marker no other case uses, to tell apart the processes of cases running in parallel.
-    fn unique_marker() -> u32 {
-        static NEXT: AtomicU32 = AtomicU32::new(FIRST_MARKER);
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    }
+    /// The `-n` count of the `ping` of a tree. `ping` sends one echo per second, so 3600 keeps it
+    /// running for an hour: it only ends by being killed.
+    const PING_COUNT: u32 = 3600;
 
     fn group(on_close: OnClose) -> JobObjectProcessGroup {
         JobObjectProcessGroupTracker::new(on_close)
@@ -99,27 +92,31 @@ mod tests {
         command
     }
 
-    fn static_tree(marker: u32) -> String {
+    fn static_tree() -> String {
         format!(
-            "Start-Process -FilePath 'cmd.exe' -ArgumentList '/C','ping -n {marker} 127.0.0.1' \
+            "Start-Process -FilePath 'cmd.exe' -ArgumentList '/C','ping -n {PING_COUNT} 127.0.0.1' \
              -WindowStyle Hidden -Wait"
         )
     }
 
-    fn spawning_tree(marker: u32) -> String {
+    fn spawning_tree() -> String {
         format!(
             "1..600 | ForEach-Object {{ \
-             Start-Process -FilePath 'ping.exe' -ArgumentList '-n','{marker}','127.0.0.1' \
+             Start-Process -FilePath 'ping.exe' -ArgumentList '-n','{PING_COUNT}','127.0.0.1' \
              -WindowStyle Hidden; Start-Sleep -Milliseconds 20 }}"
         )
     }
 
-    /// Counts the `ping.exe` run with `-n <marker>`. The job accounting is not used, as it stops
-    /// counting a process before it has exited.
-    fn running_with_marker(marker: u32) -> usize {
+    /// Counts the processes with these ids that still exist. The job accounting is not used, as
+    /// it stops counting a process before it has exited.
+    fn existing(pids: &[u32]) -> usize {
+        let ids = pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         let output = powershell(format!(
-            "(Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" | \
-             Where-Object {{ $_.CommandLine -like '*-n {marker} *' }} | Measure-Object).Count"
+            "(Get-Process -Id {ids} -ErrorAction SilentlyContinue | Measure-Object).Count"
         ))
         .output()
         .expect("failed to query the running processes");
@@ -143,22 +140,22 @@ mod tests {
     #[case::tree_that_keeps_spawning(OnClose::Kill, spawning_tree, 10)]
     fn kill_leaves_no_process_of_the_tree(
         #[case] on_close: OnClose,
-        #[case] tree: fn(u32) -> String,
+        #[case] tree: fn() -> String,
         #[case] rounds: usize,
     ) {
-        let marker = unique_marker();
         for round in 0..rounds {
             let group = group(on_close);
-            let mut root = group.spawn(powershell(tree(marker))).unwrap();
+            let mut root = group.spawn(powershell(tree())).unwrap();
             wait_until("the tree to start", || {
                 group.0.accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
 
+            let pids = group.0.process_ids().unwrap();
             group.kill().unwrap();
             let _ = root.wait();
 
             wait_until(&format!("the tree to exit in round {round}"), || {
-                running_with_marker(marker) == 0
+                existing(&pids) == 0
             });
         }
     }
