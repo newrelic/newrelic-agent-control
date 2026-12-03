@@ -42,14 +42,15 @@ Set-Content -Path "$shared\infra-agent-ohi-configs\planted.yml" -Value 'integrat
 "#;
 
 /// What the installer tells the administrator to do: take the directory back (here, by deleting
-/// it, which is what removes whatever the other user planted in it).
+/// it, which is what removes whatever the other user planted in it). `takeown /a` hands the
+/// ownership to the Administrators group instead of the invoking account.
 const REMEDIATE_SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $base = 'C:\ProgramData\New Relic\newrelic-agent-control'
 # The shared parent is only taken over, other products live in it.
-& takeown /f 'C:\ProgramData\New Relic' | Out-Null
+& takeown /a /f 'C:\ProgramData\New Relic' | Out-Null
 if ($LASTEXITCODE -ne 0) { exit 1 }
-& takeown /f $base /r /d y | Out-Null
+& takeown /a /f $base /r /d y | Out-Null
 if ($LASTEXITCODE -ne 0) { exit 1 }
 & icacls $base /grant '*S-1-5-32-544:(OI)(CI)F' /t /c | Out-Null
 Remove-Item -LiteralPath $base -Recurse -Force
