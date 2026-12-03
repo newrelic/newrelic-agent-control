@@ -71,6 +71,114 @@ function Set-RestrictedAcl {
     & icacls $Path /grant "*S-1-5-32-544:(OI)(CI)F" | Out-Null
 }
 
+# Well-known SIDs of the principals allowed to own, or to modify, what Agent Control trusts:
+# BUILTIN\Administrators, NT AUTHORITY\SYSTEM and NT SERVICE\TrustedInstaller.
+$trustedSids = @(
+    'S-1-5-32-544',
+    'S-1-5-18',
+    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+)
+
+function Get-PrincipalName {
+    param (
+        [System.Security.Principal.SecurityIdentifier]$Sid
+    )
+    try {
+        return $Sid.Translate([System.Security.Principal.NTAccount]).Value
+    } catch {
+        return $Sid.Value
+    }
+}
+
+# Describes how a principal other than the trusted ones controls $Path: by owning it (the owner can
+# always rewrite its permissions) or, if $CheckAccessRules is set, by being explicitly allowed to modify it.
+# Anything that cannot be inspected is reported too, so that the check fails closed.
+function Get-UntrustedControl {
+    param (
+        [string]$Path,
+        [bool]$CheckAccessRules
+    )
+    $sidType = [System.Security.Principal.SecurityIdentifier]
+    try {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $owner = $acl.GetOwner($sidType)
+    } catch {
+        return @("$Path cannot be inspected: $($_.Exception.Message)")
+    }
+
+    $found = @()
+    if ($trustedSids -notcontains $owner.Value) {
+        $found += "$Path is owned by $(Get-PrincipalName $owner), expected Administrators or SYSTEM"
+    }
+    if ($CheckAccessRules) {
+        $inheritOnly = [System.Security.AccessControl.PropagationFlags]::InheritOnly
+        $modifyRights = [System.Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+            if ($rule.AccessControlType -ne 'Allow') { continue }
+            # Inherited rules come from the parent, which is restricted below.
+            if ($rule.IsInherited) { continue }
+            if (($rule.PropagationFlags -band $inheritOnly) -ne 0) { continue }
+            if ($trustedSids -contains $rule.IdentityReference.Value) { continue }
+            if ([int]($rule.FileSystemRights -band $modifyRights) -ne 0) {
+                $found += "$Path can be modified by $(Get-PrincipalName $rule.IdentityReference), expected Administrators or SYSTEM only"
+            }
+        }
+    }
+    return $found
+}
+
+# Any local user can create folders under C:\ProgramData and owns what it creates, including the
+# right to rewrite its permissions at any time. Agent Control trusts the content of its data
+# directory as SYSTEM, so installing over a directory that another user controls would hand that
+# user a way to run code as SYSTEM. Refuse to do so instead of adopting it. Nothing is modified.
+function Assert-DataDirNotControlledByOthers {
+    param (
+        [string]$DataDir
+    )
+    $violations = @()
+
+    # The parent is shared with other products, so only its owner is checked, not its permissions.
+    $parent = [System.IO.Path]::GetDirectoryName($DataDir)
+    if ([System.IO.Directory]::Exists($parent)) {
+        $violations += @(Get-UntrustedControl -Path $parent -CheckAccessRules $false)
+    }
+
+    $pending = New-Object System.Collections.Generic.Stack[string]
+    if ([System.IO.Directory]::Exists($DataDir) -or [System.IO.File]::Exists($DataDir)) {
+        $pending.Push($DataDir)
+    }
+    while ($pending.Count -gt 0) {
+        $path = $pending.Pop()
+        try {
+            $attributes = [System.IO.File]::GetAttributes($path)
+        } catch {
+            $violations += "$path cannot be inspected: $($_.Exception.Message)"
+            continue
+        }
+        # Never follow links: what they point to is not under the data directory.
+        if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $violations += "$path is a link (reparse point), expected a regular file or directory"
+            continue
+        }
+        $violations += @(Get-UntrustedControl -Path $path -CheckAccessRules $true)
+        if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
+            try {
+                foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($path)) { $pending.Push($entry) }
+            } catch {
+                $violations += "$path cannot be listed: $($_.Exception.Message)"
+            }
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        foreach ($violation in $violations) {
+            Write-Host "Refusing to install: $violation"
+        }
+        Write-Host "Refusing to install: $DataDir is controlled by other users. Review it and delete it, or restore its owner and permissions, and run the installation again."
+        exit 1
+    }
+}
+
 function Remove-StandaloneInfraAgent {
     # Removes the standalone infra agent, mirroring what Linux packaging already does via Conflicts/Replaces.
     $infraAgent = Get-ItemProperty -Path @(
@@ -102,6 +210,11 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     exit 1
 }
 
+$acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
+$acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
+
+Assert-DataDirNotControlledByOthers -DataDir $acDataDir
+
 Remove-StandaloneInfraAgent
 
 $serviceName = "newrelic-agent-control"
@@ -116,9 +229,6 @@ $acExecPath = [IO.Path]::Combine($acProgramFilesDir, 'newrelic-agent-control.exe
 
 # Define marker file path to detect successful previous installations
 $installMarkerPath = [IO.Path]::Combine($acProgramFilesDir, '.nr-ac-install')
-
-$acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
-$acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
 
 # If the service already exists and overwriting is allowed, the service is stopped and removed.
 $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
