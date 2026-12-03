@@ -2,6 +2,7 @@
 
 use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use job_object::{OnClose, TemporaryJobObject};
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -29,7 +30,7 @@ impl ProcessGroupTracker for JobObjectProcessGroupTracker {
     fn group(
         &self,
         agent_id: &AgentID,
-        _exec_id: &str,
+        _exec_id: &ExecId,
     ) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
         TemporaryJobObject::new(self.on_close)
             .map(|job_object| JobObjectProcessGroup {
@@ -85,6 +86,7 @@ mod tests {
     use super::*;
     use crate::utils::retry::retry;
     use rstest::rstest;
+    use job_object::JobName;
 
     /// Processes the tree has to reach before it is killed: `powershell` and two more.
     const MIN_ACTIVE_PROCESSES: u32 = 3;
@@ -173,5 +175,15 @@ mod tests {
                 existing(&pids) == 0
             });
         }
+
+    #[rstest]
+    #[case::shortest("a")]
+    #[case::longest("a".repeat(64))]
+    #[case::digits_and_dashes("a0-9-z")]
+    fn job_name_accepts_every_executable_id(#[case] exec_id: String) {
+        let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
+        let exec_id = ExecId::try_from(exec_id).unwrap();
+
+        JobName::try_from(format!("{longest_agent_id}_{exec_id}")).unwrap();
     }
 }

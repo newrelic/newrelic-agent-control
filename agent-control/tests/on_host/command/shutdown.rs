@@ -27,7 +27,7 @@ fn non_blocking_runner() {
 
     #[cfg(target_family = "unix")]
     let executable = ExecutableData {
-        id: "sleep".to_string(),
+        id: "sleep".try_into().unwrap(),
         bin: "sleep".to_string(),
         args: vec!["5".to_string()],
         env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
@@ -36,7 +36,7 @@ fn non_blocking_runner() {
     };
     #[cfg(target_family = "windows")]
     let executable = ExecutableData {
-        id: "sleep".to_string(),
+        id: "sleep".try_into().unwrap(),
         bin: "powershell".to_string(),
         args: vec!["-Command".to_string(), "Start-Sleep -Seconds 5".to_string()],
         env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
@@ -58,7 +58,7 @@ fn command_shutdown_when_sigterm_is_ignored() {
     let cmd = start_process(
         &agent_id,
         &ExecutableData {
-            id: "test".to_string(),
+            id: "test".try_into().unwrap(),
             bin: "tests/on_host/data/ignore_sigterm.sh".to_string(),
             args: Default::default(),
             env: Default::default(),
@@ -86,7 +86,7 @@ fn command_shutdown_kill_orphan_process() {
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
     let id = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
     let executable = ExecutableData {
-        id: "test".to_string(),
+        id: "test".try_into().unwrap(),
         bin: "powershell".to_string(),
         args: vec![
             "-NoProfile".to_string(),
@@ -132,7 +132,7 @@ fn command_shutdown_sigterm_reaches_descendants() {
     let cmd = start_process(
         &agent_id,
         &ExecutableData {
-            id: "test".to_string(),
+            id: "test".try_into().unwrap(),
             bin: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/on_host/data/term_propagation.sh")
                 .to_string_lossy()

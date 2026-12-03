@@ -162,7 +162,7 @@ variables:
     required: true
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-var:bin}/fake_binary
 "#;
 
@@ -202,7 +202,7 @@ variables:
     required: true
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: /usr/bin/fake_binary
 "#;
 
@@ -219,7 +219,7 @@ variables:
     required: true
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-var:bin}/fake_binary
       args:
         - ${nr-sub:packages.fake_binary.dir}
@@ -239,7 +239,7 @@ variables:
     required: true
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-var:bin|indent 2}
 "#;
 
@@ -344,7 +344,7 @@ operating_system: linux
 variables: {}
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-var:foo}/${nr-var:bar}
 "#;
 
@@ -377,7 +377,7 @@ operating_system: linux
 variables: {}
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-bogus:foo}/fake_binary
 "#;
 
@@ -391,7 +391,7 @@ operating_system: linux
 variables: {}
 deployment:
   executables:
-    - id: fake_binary
+    - id: fake-binary
       path: ${nr-var:foo}/${nr-bogus:bar}
 "#;
 
