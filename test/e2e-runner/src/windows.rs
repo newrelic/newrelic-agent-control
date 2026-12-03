@@ -93,6 +93,9 @@ pub fn run_windows_e2e() {
         WindowsScenarios::UninstallLockedDirectory(args) => {
             scenarios::uninstall::test_uninstall_locked_directory(args);
         }
+        WindowsScenarios::PreseededDirectories(args) => {
+            scenarios::preseeded_directories::test_preseeded_directories(args);
+        }
         WindowsScenarios::ServiceLifecycle(args) => {
             scenarios::service_lifecycle::test_service_lifecycle(args);
         }
