@@ -8,6 +8,7 @@ use tracing::{info, warn};
 
 use crate::common::file::{remove_dirs, write};
 use crate::common::on_drop::CleanUp;
+use crate::common::test::TestResult;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::windows::AGENT_CONTROL_DIRS;
 use crate::windows::install::{
@@ -20,6 +21,7 @@ const ATTACKER: &str = "ac-e2e-attacker";
 const ATTACKER_PASSWORD: &str = "Pr3seed!Attacker-2026";
 /// World-readable, so the attacker can run the scripts written here.
 const SCRIPTS_DIR: &str = r"C:\Users\Public\ac-e2e-attacker";
+const DATA_DIR: &str = r"C:\ProgramData\New Relic\newrelic-agent-control";
 const PLANTED_FILE: &str = r"C:\ProgramData\New Relic\newrelic-agent-control\shared-filesystem\infra-agent-ohi-configs\planted.yml";
 
 /// Pre-creates, as an ordinary user, the directories the PoC in NR-656749 uses (and a file in one
@@ -58,8 +60,12 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
 
     info!("Pre-seeding the directories as the unprivileged user, before installation");
     assert!(
-        run_as_attacker("preseed.ps1", PRESEED_SCRIPT),
+        run_as_attacker("preseed.ps1", PRESEED_SCRIPT).is_ok(),
         "the unprivileged user should be able to pre-create the directories"
+    );
+    assert!(
+        preseeded_paths_owned_by_attacker().is_ok(),
+        "sanity check: the pre-seeded directories should be owned by the unprivileged user"
     );
 
     info!("Installing Agent Control, which must be rejected");
@@ -68,11 +74,11 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     info!("The installation failed as expected: {error}");
 
     assert!(
-        !service_exists(),
+        service_exists().is_err(),
         "no service must be registered by a rejected installation"
     );
     assert!(
-        path_exists(PLANTED_FILE),
+        path_exists(PLANTED_FILE).is_ok(),
         "a rejected installation must leave the pre-seeded content as it found it"
     );
     info!("Pre-seeded directories scenario passed");
@@ -89,8 +95,8 @@ fn create_attacker() {
     .expect("should create the unprivileged user");
 }
 
-/// Runs `script` as the unprivileged user and returns whether it exited with 0.
-fn run_as_attacker(name: &str, script: &str) -> bool {
+/// Runs `script` as the unprivileged user; fails if it exits with a non-zero code.
+fn run_as_attacker(name: &str, script: &str) -> TestResult<String> {
     let path = format!(r"{SCRIPTS_DIR}\{name}");
     write(&path, script);
     exec_ps(format!(
@@ -99,19 +105,35 @@ $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile
   -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', '{path}' -Wait -PassThru -WindowStyle Hidden
 exit $process.ExitCode"#
     ))
-    .is_ok()
 }
 
-fn path_exists(path: &str) -> bool {
+/// Fails unless `path` exists.
+fn path_exists(path: &str) -> TestResult<String> {
     exec_ps(format!(
         "if (Test-Path -LiteralPath '{path}') {{ exit 0 }} else {{ exit 1 }}"
     ))
-    .is_ok()
 }
 
-fn service_exists() -> bool {
+/// Fails unless the Agent Control service is registered.
+fn service_exists() -> TestResult<String> {
     exec_ps(format!(
         "if (Get-Service -Name '{SERVICE_NAME}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
     ))
-    .is_ok()
+}
+
+/// Fails, listing the offenders, unless every directory and file pre-seeded by the unprivileged
+/// user is owned by it.
+fn preseeded_paths_owned_by_attacker() -> TestResult<String> {
+    exec_ps(format!(
+        r#"$ErrorActionPreference = 'Stop'
+$base = '{DATA_DIR}'
+$paths = $base, "$base\shared-filesystem", "$base\shared-filesystem\infra-agent-ohi-configs",
+    "$base\shared-filesystem\infra-agent-ohi-binaries", '{PLANTED_FILE}'
+$offenders = @()
+foreach ($path in $paths) {{
+    $owner = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.NTAccount]).Value
+    if ($owner -notlike '*\{ATTACKER}') {{ $offenders += "$path is owned by $owner" }}
+}}
+if ($offenders.Count -gt 0) {{ $offenders | ForEach-Object {{ Write-Output $_ }}; exit 1 }}"#
+    ))
 }
