@@ -72,6 +72,16 @@ pub fn test_preseeded_directories(args: InstallationArgs) {
     let error = try_install_agent_control_from_recipe(&recipe_data, 1)
         .expect_err("the installation must fail when the data directory belongs to another user");
     info!("The installation failed as expected: {error}");
+    let error = error.to_string();
+    // A failure for any other reason (network, recipe...) must not pass for the right one.
+    assert!(
+        error.contains("Refusing to install"),
+        "the installation must be rejected by the ownership check: {error}"
+    );
+    assert!(
+        error.contains(&format!("{DATA_DIR} is owned by")) && error.contains(ATTACKER),
+        "the error must name the pre-seeded directory and its owner: {error}"
+    );
 
     assert!(
         service_exists().is_err(),
