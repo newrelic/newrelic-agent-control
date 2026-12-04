@@ -65,7 +65,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         self.job_object
-            .terminate_processes(JOB_EMPTY_TIMEOUT)
+            .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
@@ -162,10 +162,10 @@ mod tests {
             let group = group(on_close);
             let mut root = group.spawn(powershell(tree())).unwrap();
             wait_until("the tree to start", || {
-                group.0.accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
+                group.job_object.accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
 
-            let pids = group.0.process_ids().unwrap();
+            let pids = group.job_object.process_ids().unwrap();
             group.kill().unwrap();
             let _ = root.wait();
 

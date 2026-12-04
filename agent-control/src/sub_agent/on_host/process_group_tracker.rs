@@ -99,8 +99,6 @@ pub mod tests {
     use std::sync::{Arc, Mutex};
 
     #[cfg(target_family = "unix")]
-    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
-    #[cfg(target_family = "unix")]
     use std::os::unix::process::CommandExt;
 
     /// Tracker the tests that do not exercise tracking run with.
@@ -288,11 +286,13 @@ pub mod tests {
                 Leadership::Fails => Err(tracker_error("leader lookup failed")),
                 Leadership::Is(is_leader) => Ok(is_leader),
                 #[cfg(target_family = "unix")]
-                Leadership::WhileProcessExists => match kill(Pid::from_raw(pid as i32), None) {
-                    Ok(()) => Ok(true),
-                    Err(Errno::ESRCH) => Ok(false),
-                    Err(err) => Err(tracker_error(&err.to_string())),
-                },
+                Leadership::WhileProcessExists => {
+                    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
+                        Ok(()) => Ok(true),
+                        Err(nix::errno::Errno::ESRCH) => Ok(false),
+                        Err(err) => Err(tracker_error(&err.to_string())),
+                    }
+                }
             }
         }
     }

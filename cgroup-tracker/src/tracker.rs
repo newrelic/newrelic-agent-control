@@ -81,7 +81,12 @@ impl CgroupTracker {
     pub fn list(&self) -> Result<Vec<CgroupName>, CgroupTrackerError> {
         let names = read_subdirs(&self.base.join(CGROUP_ROOT))?
             .iter()
-            .filter_map(|path| CgroupName::try_from(path.file_name()?.to_str()?).ok())
+            .filter_map(|path| {
+                let entry = path.file_name()?.to_str()?;
+                CgroupName::try_from(entry)
+                    .inspect_err(|err| debug!(entry, %err, "Skipping an invalid cgroup name"))
+                    .ok()
+            })
             .collect();
         Ok(names)
     }

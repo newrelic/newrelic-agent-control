@@ -96,30 +96,28 @@ where
 
     /// Kills the process groups of one agent.
     fn kill_agent_groups(&self, agent_id: &AgentID) -> Result<(), OnHostCleanerError> {
-        let groups = self
+        let agent_groups = self
             .process_group_tracker
             .tracked_groups()
-            .map_err(OnHostCleanerError::ProcessGroups)?;
-        Self::kill_all(
-            groups
-                .into_iter()
-                .filter(|group| group.agent_id() == agent_id),
-        );
+            .map_err(OnHostCleanerError::ProcessGroups)?
+            .into_iter()
+            .filter(|group| group.agent_id() == agent_id);
+
+        Self::kill_all(agent_groups);
         Ok(())
     }
 
     /// Kills the process groups of every agent that is not in `configured`, which also catches the
     /// processes a previous Agent Control run left behind for an agent that was removed.
     fn kill_groups_not_in(&self, configured: &SubAgentsMap) -> Result<(), OnHostCleanerError> {
-        let groups = self
+        let removed_agent_groups = self
             .process_group_tracker
             .tracked_groups()
-            .map_err(OnHostCleanerError::ProcessGroups)?;
-        Self::kill_all(
-            groups
-                .into_iter()
-                .filter(|group| !configured.contains_key(group.agent_id())),
-        );
+            .map_err(OnHostCleanerError::ProcessGroups)?
+            .into_iter()
+            .filter(|group| !configured.contains_key(group.agent_id()));
+
+        Self::kill_all(removed_agent_groups);
         Ok(())
     }
 
