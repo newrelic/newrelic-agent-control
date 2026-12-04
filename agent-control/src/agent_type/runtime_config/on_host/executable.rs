@@ -84,8 +84,6 @@ impl Templateable for Env {
     }
 }
 
-const EXEC_ID_MAX_LENGTH: usize = 64;
-
 /// Identifier of an executable, unique within its agent.
 ///
 /// It must contain 64 characters at most, contain lowercase alphanumeric characters or dashes only,
@@ -95,10 +93,15 @@ const EXEC_ID_MAX_LENGTH: usize = 64;
 #[serde(into = "String")]
 pub struct ExecId(String);
 
+impl ExecId {
+    pub(crate) const MAX_LENGTH: usize = 64;
+}
+
 /// Error building an [`ExecId`] from an invalid string.
 #[derive(Error, Debug, PartialEq, Eq)]
 #[error(
-    "invalid executable id '{0}': it must have {EXEC_ID_MAX_LENGTH} characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
+    "invalid executable id '{0}': it must have {max_length} characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter",
+    max_length = ExecId::MAX_LENGTH
 )]
 pub struct ExecIdError(String);
 
@@ -106,7 +109,7 @@ impl TryFrom<String> for ExecId {
     type Error = ExecIdError;
 
     fn try_from(input: String) -> Result<Self, Self::Error> {
-        let valid = input.len() <= EXEC_ID_MAX_LENGTH
+        let valid = input.len() <= Self::MAX_LENGTH
             && input.starts_with(|c: char| c.is_ascii_lowercase())
             && input
                 .chars()
@@ -122,7 +125,7 @@ impl TryFrom<&str> for ExecId {
     type Error = ExecIdError;
 
     fn try_from(input: &str) -> Result<Self, Self::Error> {
-        Self::try_from(input.to_string())
+        Self::try_from(String::from(input))
     }
 }
 
@@ -152,7 +155,7 @@ pub(crate) mod tests {
     #[case::with_dash("foo-bar")]
     #[case::with_digits("a1-b2")]
     #[case::trailing_dash("a-")]
-    #[case::max_length("a".repeat(EXEC_ID_MAX_LENGTH))]
+    #[case::max_length("a".repeat(ExecId::MAX_LENGTH))]
     fn valid_ids(#[case] input: String) {
         let exec_id = ExecId::try_from(input.clone()).unwrap();
 
