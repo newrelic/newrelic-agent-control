@@ -106,6 +106,32 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
 
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
+fn open_or_create_creates_the_job_once_and_then_reuses_it_with_privilege() {
+    let name = TestJobName::new();
+    assert!(
+        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+            .unwrap()
+            .is_none()
+    );
+
+    let created = PermanentJobObject::open_or_create(&name).unwrap();
+    let (_root, tree) = grow_tree_in(&created, child_and_grandchild());
+    let mut pids = created.process_ids().unwrap();
+    drop(created);
+
+    // Where `new` would fail because the name is taken, the existing job is reused, with the
+    // rights to manage it.
+    let reused = PermanentJobObject::open_or_create(&name).unwrap();
+    let mut reused_pids = reused.process_ids().unwrap();
+    pids.sort();
+    reused_pids.sort();
+    assert_eq!(reused_pids, pids);
+    reused.terminate_processes().unwrap();
+    wait_until("every process of the tree to exit", || tree.running() == 0);
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
 fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
     let name = TestJobName::new();
     let job = PermanentJobObject::new(&name).unwrap();

@@ -17,19 +17,14 @@ pub type PlatformProcessGroupTracker = windows::JobObjectProcessGroupTracker;
 
 /// The tracker of the current platform. With `detach_on_stop` the processes of an executable must
 /// survive Agent Control exiting: on Unix they are kept in cgroups, which are left in place on
-/// exit, and on Windows their Job Objects do not kill them on close. Without it the Unix
-/// processes are not tracked. A host that cannot support the tracker fails here.
+/// exit, and on Windows in permanent named Job Objects, which do not kill them on close. Without
+/// it the Unix processes are not tracked. A host that cannot support the tracker fails here.
 pub fn platform_process_group_tracker(
     detach_on_stop: bool,
 ) -> Result<PlatformProcessGroupTracker, ProcessGroupTrackerError> {
     cfg_select! {
         target_family = "windows" => {
-            let on_close = if detach_on_stop {
-                job_object::OnClose::Detach
-            } else {
-                job_object::OnClose::Kill
-            };
-            Ok(windows::JobObjectProcessGroupTracker::new(on_close))
+            Ok(windows::JobObjectProcessGroupTracker::new(detach_on_stop))
         }
         target_family = "unix" => {
             if detach_on_stop {

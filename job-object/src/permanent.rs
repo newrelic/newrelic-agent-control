@@ -33,6 +33,11 @@ unsafe extern "system" {
 /// `windows` crate only exposes it as a file access right.
 pub const DELETE: u32 = 0x0001_0000;
 
+/// Every access right to a Job Object, documented in
+/// <https://learn.microsoft.com/en-us/windows/win32/procthread/job-object-security-and-access-rights>.
+/// It is what `CreateJobObjectW` grants to the handle it returns.
+const JOB_OBJECT_ALL_ACCESS: u32 = 0x001F_001F;
+
 /// Permanent named Job Object, without the "kill on job close" configuration: dropping it only
 /// closes the handle, so its processes keep running.
 pub struct PermanentJobObject {
@@ -68,6 +73,21 @@ impl PermanentJobObject {
             job: JobHandle { handle },
             name: name.clone(),
         })
+    }
+
+    /// Opens the JobObject `name` with every access right if it exists, so it is used as if it
+    /// had just been created, or creates it otherwise. A job that outlives its handles, e.g. after
+    /// its processes exit or this process restarts, is so reused instead of failing because its
+    /// name is taken.
+    ///
+    /// An existing job is reused only if it is trusted, see [PermanentJobObject::open]. If another
+    /// process creates the job between the two steps, it fails as [PermanentJobObject::new] does
+    /// when the name is taken.
+    pub fn open_or_create(name: &JobName) -> Result<Self, JobObjectError> {
+        match Self::open(name, JOB_OBJECT_ALL_ACCESS)? {
+            Some(existing) => Ok(existing),
+            None => Self::new(name),
+        }
     }
 
     /// Opens the existing JobObject `name` with the `access`

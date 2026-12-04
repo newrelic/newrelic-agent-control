@@ -146,12 +146,17 @@ What happens to the processes when Agent Control stops:
 | ----------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Linux, started directly | Terminated: `SIGTERM` to the process group, then `SIGKILL` after the timeout | Left running |
 | Linux, packaged `systemd` unit | Terminated by Agent Control | Left running by Agent Control, but `systemd` (`KillMode=mixed`) kills the rest of the service |
-| Windows | Terminated through the Job Object | Left running: the Job Object is created without "kill on close" |
+| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac-<agent_id>_<exec_id>` |
 
 Limitations while this is experimental:
 
 - On Windows a new Agent Control instance does not adopt the processes left running: it starts new ones next to them.
-  On Linux it does, see the cgroups below.
+  They share the Job Object of their executable, so removing the sub-agent terminates both. On Linux it does, see the
+  cgroups below.
+- On Windows, the name of a Job Object left behind only goes away when the host reboots.
+- On Windows, the flag assumes Agent Control runs as the installed service. If it is started inside a Job Object, e.g.
+  by a remote shell, a scheduled task or a CI runner, an instance started later from a different one cannot reuse the
+  Job Objects left behind, and their sub-agents fail to start.
 - The flag only decides what Agent Control does when it stops. It cannot prevent a service manager from killing the
   processes afterwards.
 - On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own (it fails to
@@ -404,11 +409,11 @@ make -C agent-control test/onhost/root/integration
 ```
 
 On Windows, root means `SYSTEM`: the root-required tests need `SeCreatePermanentPrivilege`, which elevated administrator
-accounts do not hold. Run them with [gsudo](https://github.com/gerardog/gsudo), as the CI does. The `job-object` crate
-has tests of its own that need it, ending in `_with_privilege`:
+accounts do not hold. Run them with [gsudo](https://github.com/gerardog/gsudo), as the CI does. On Windows the lib also
+has root-required tests, and the `job-object` crate has tests of its own that need it, ending in `_with_privilege`:
 
 ```sh
-gsudo --system make -C agent-control test/onhost/root/integration
+gsudo --system make -C agent-control test/onhost/root/integration test/onhost/root/lib
 gsudo --system cargo nextest run -p job-object --all-targets --run-ignored only _with_privilege
 ```
 
