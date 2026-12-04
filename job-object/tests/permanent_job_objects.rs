@@ -29,6 +29,8 @@ use job_object::{
 };
 use rstest::rstest;
 use std::any::Any;
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use windows::Win32::System::SystemServices::{
     JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
 };
@@ -221,6 +223,26 @@ fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privil
     pids.sort();
     reopened_pids.sort();
     assert_eq!(reopened_pids, pids);
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege() {
+    let name = TestJobName::new();
+    let job = PermanentJobObject::new(&name).unwrap();
+
+    let mut child = job.spawn(Command::new("cmd").raw_arg("/C exit 7")).unwrap();
+
+    // A suspended process runs none of its code, so it could neither exit by itself nor with the
+    // code of its own command: getting 7 means it was resumed.
+    assert_eq!(child.wait().unwrap().code(), Some(7));
+    // The job counts the processes it ever had, so it shows the process joined it, even though
+    // it already exited.
+    drop(job);
+    let reopened = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        .unwrap()
+        .expect("the job should keep its name");
+    assert_eq!(reopened.accounting().unwrap().total_processes, 1);
 }
 
 fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
