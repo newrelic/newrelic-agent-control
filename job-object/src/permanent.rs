@@ -2,8 +2,8 @@
 //! processes they track can be found again by name.
 
 mod directory;
+mod directory_listing;
 mod job_name;
-mod listing;
 mod nt;
 mod security;
 mod trust;
@@ -24,8 +24,8 @@ use windows::Win32::Foundation::{
 };
 use windows::core::Owned;
 
+pub use directory_listing::list_job_names;
 pub use job_name::{InvalidJobName, JobName};
-pub use listing::list_job_names;
 
 /// The standard `DELETE` right, needed by `NtMakeTemporaryObject` and so in the `access` of
 /// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove].
