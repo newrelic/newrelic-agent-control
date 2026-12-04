@@ -1,0 +1,2 @@
+type: security
+message: On Windows, the installer now refuses to install when the Agent Control data directory already exists and is controlled by a user other than Administrators or SYSTEM.

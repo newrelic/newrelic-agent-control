@@ -2,7 +2,10 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use newrelic_agent_control::cli::common::agent_type_validation;
-use newrelic_agent_control::cli::{common::logs, on_host::config_gen};
+use newrelic_agent_control::cli::{
+    common::logs,
+    on_host::{config_gen, data_dir_trust},
+};
 use tracing::{Level, error};
 
 #[derive(Debug, clap::Parser)]
@@ -22,6 +25,10 @@ enum Commands {
     /// Generate Agent Control configuration according to the provided configuration data.
     /// It generates the AC config, and it creates the system identity
     GenerateConfig(config_gen::Args),
+    /// Fails if the Agent Control data directory is controlled by users other than Administrators
+    /// or SYSTEM (Windows only), as installing over it would let them run code as SYSTEM.
+    /// Nothing is modified.
+    VerifyDataDir(data_dir_trust::Args),
     /// Operations on agent type definitions.
     #[command(subcommand)]
     AgentType(AgentTypeCommand),
@@ -52,6 +59,7 @@ fn main() -> ExitCode {
                     .exit()
             }
         },
+        Commands::VerifyDataDir(args) => data_dir_trust::verify(args),
         Commands::AgentType(AgentTypeCommand::Validate(args)) => {
             agent_type_validation::validate(args)
         }

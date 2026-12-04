@@ -102,6 +102,19 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     exit 1
 }
 
+$acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
+$acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
+
+# Any local user can create folders under C:\ProgramData and owns what it creates, including the
+# right to rewrite its permissions at any time. Agent Control trusts the content of its data
+# directory as SYSTEM, so installing over a directory that another user controls would hand that
+# user a way to run code as SYSTEM. Refuse to do so instead of adopting it. Nothing is modified.
+& ".\newrelic-agent-control-cli.exe" verify-data-dir --path $acDataDir
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Refusing to install: $acDataDir is controlled by other users. Review it and delete it, or restore its owner and permissions, and run the installation again."
+    exit 1
+}
+
 Remove-StandaloneInfraAgent
 
 $serviceName = "newrelic-agent-control"
@@ -116,9 +129,6 @@ $acExecPath = [IO.Path]::Combine($acProgramFilesDir, 'newrelic-agent-control.exe
 
 # Define marker file path to detect successful previous installations
 $installMarkerPath = [IO.Path]::Combine($acProgramFilesDir, '.nr-ac-install')
-
-$acDataDir = [IO.Path]::Combine($env:ProgramData, 'New Relic\newrelic-agent-control')
-$acLogsDir = [IO.Path]::Combine($acDataDir, 'log')
 
 # If the service already exists and overwriting is allowed, the service is stopped and removed.
 $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue

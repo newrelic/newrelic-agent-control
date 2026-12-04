@@ -7,6 +7,7 @@ use crate::common::RecipeData;
 use crate::common::exec::exec_cmd;
 use crate::common::file::write;
 use crate::common::logs::show_logs;
+use crate::common::test::TestResult;
 use crate::windows::DEFAULT_LOG_PATH;
 use crate::{common::test::retry, windows::powershell::exec_ps};
 
@@ -16,6 +17,17 @@ pub const UNINSTALL_SCRIPT: &str =
 
 /// Installs Agent Control using the recipe as configured in the provided [RecipeData].
 pub fn install_agent_control_from_recipe(data: &RecipeData) {
+    let output = try_install_agent_control_from_recipe(data, 3)
+        .unwrap_or_else(|err| panic!("failure executing recipe after retries: {err}"));
+    info!("Output:\n{output}");
+}
+
+/// Like [install_agent_control_from_recipe], but returns the installation error after `attempts`
+/// tries instead of panicking, for scenarios where the installation is expected to be rejected.
+pub fn try_install_agent_control_from_recipe(
+    data: &RecipeData,
+    attempts: i64,
+) -> TestResult<String> {
     info!("Installing Agent Control from recipe");
 
     // Obtain recipes repository
@@ -97,7 +109,7 @@ $env:NEW_RELIC_AGENT_CONTROL_SKIP_BINARY_SIGNATURE_VALIDATION='true'; `
         data.recipe_list,
     );
 
-    run_newrelic_install(install_command);
+    try_run_newrelic_install(install_command, attempts)
 }
 
 pub fn install_latest_agent_control(data: &RecipeData) {
@@ -129,7 +141,9 @@ $env:NEW_RELIC_AGENT_CONTROL='true'; `
         data.recipe_list,
     );
 
-    run_newrelic_install(install_command);
+    let output = try_run_newrelic_install(install_command, 3)
+        .unwrap_or_else(|err| panic!("failure executing recipe after retries: {err}"));
+    info!("Output:\n{output}");
 }
 
 fn install_newrelic_cli() {
@@ -147,7 +161,7 @@ msiexec.exe /qn /i "$env:TEMP\NewRelicCLIInstaller.msi" | Out-Null;
 // There's an option that allows running commands directly. That is "-Command". The
 // issue with that is that "-ExecutionPolicy" won't bypass all the checks. It seems
 // to only work properly using a ps1 script. We are forced to create a temporary script file.
-fn run_newrelic_install(install_command: String) {
+fn try_run_newrelic_install(install_command: String, attempts: i64) -> TestResult<String> {
     info!("Creating install script");
     info!("Install script content: \n{install_command}");
     let script_dir = tempdir().expect("failed to create temp dir for script");
@@ -155,20 +169,22 @@ fn run_newrelic_install(install_command: String) {
     write(&script_path, &install_command);
 
     info!("Executing install script to install Agent Control through the recipe");
-    let output = retry(3, Duration::from_secs(30), "recipe installation", || {
-        let mut cmd = Command::new("powershell.exe");
-        let cmd = cmd
-            .current_dir(script_dir.path())
-            .arg("-ExecutionPolicy")
-            .arg("Bypass")
-            .arg("-File")
-            .arg(&script_path);
+    retry(
+        attempts,
+        Duration::from_secs(30),
+        "recipe installation",
+        || {
+            let mut cmd = Command::new("powershell.exe");
+            let cmd = cmd
+                .current_dir(script_dir.path())
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(&script_path);
 
-        exec_cmd(cmd)
-    })
-    .unwrap_or_else(|err| panic!("failure executing recipe after retries: {err}"));
-
-    info!("Output:\n{output}");
+            exec_cmd(cmd)
+        },
+    )
 }
 
 pub fn tear_down_test() {
