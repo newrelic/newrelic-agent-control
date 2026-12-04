@@ -21,14 +21,15 @@ mod common;
 use assert_matches::assert_matches;
 use common::{
     PING, Processes, REMOVE_ACCESS, TestJobName, assert_still_running, child_and_grandchild,
-    gated_cmd, grow_tree_in, three_generations, unique_job_name, wait_until,
+    ensure_job_directory, gated_cmd, grow_tree_in, three_generations, unique_job_name, wait_until,
 };
 use job_object::{
     DELETE, JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE,
-    enable_privilege,
+    enable_privilege, list_job_names,
 };
 use rstest::rstest;
 use std::any::Any;
+use windows::Win32::System::JobObjects::CreateJobObjectW;
 use windows::Win32::System::SystemServices::{
     JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
 };
@@ -55,12 +56,9 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
     );
     let name = unique_job_name();
 
-    let err = PermanentJobObject::new(&name).err().unwrap();
-
-    assert!(
-        err.to_string().contains("making it permanent"),
-        "unexpected error: {err}"
-    );
+    // Without the privilege, making the job directory permanent fails if this creates it, and
+    // opening it fails if `SYSTEM` already did.
+    assert!(PermanentJobObject::new(&name).is_err());
     assert!(
         PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
             .unwrap()
@@ -171,12 +169,32 @@ fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
 }
 
 #[test]
-#[ignore = "requires SeCreateGlobalPrivilege"]
+#[ignore = "requires SeCreatePermanentPrivilege"]
 fn opening_a_name_taken_by_another_kind_of_object_fails_with_privilege() {
     let name = unique_job_name();
     let _squatter = squat_with_an_event(&name);
 
     assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn opening_a_job_secured_otherwise_fails_with_privilege() {
+    let name = unique_job_name();
+    ensure_job_directory();
+    // As another process could create it: with the default security of its account, which sets
+    // another owner or DACL depending on the account. It is temporary, so it goes away with the
+    // handle.
+    let job = unsafe { CreateJobObjectW(None, &win32_name(&name)) };
+    // Safety: the handle was just created and is owned here.
+    let _job = unsafe { Owned::new(job.unwrap()) };
+
+    let err = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        .err()
+        .expect("a job secured otherwise should be rejected");
+
+    // The default owner of the jobs of an account like `SYSTEM` is not the account itself.
+    assert!(err.to_string().contains("is untrusted"), "{err}");
 }
 
 #[rstest]
@@ -223,12 +241,71 @@ fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privil
     assert_eq!(reopened_pids, pids);
 }
 
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn listing_finds_permanent_jobs_after_their_handles_are_closed_with_privilege() {
+    let first = TestJobName::new();
+    let second = TestJobName::new();
+    // Create permanent jobs and close the handles; the jobs remain until their names are dropped.
+    drop(PermanentJobObject::new(&first).unwrap());
+    drop(PermanentJobObject::new(&second).unwrap());
+
+    assert!(is_listed(&first));
+    assert!(is_listed(&second));
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_listed_job_can_be_opened_and_removed_with_privilege() {
+    let name = TestJobName::new();
+    let job = PermanentJobObject::new(&name).unwrap();
+    let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
+    drop(job);
+
+    let listed = list_job_names()
+        .unwrap()
+        .into_iter()
+        .find(|n| n == &*name)
+        .expect("the job should be listed");
+    PermanentJobObject::open(&listed, REMOVE_ACCESS)
+        .unwrap()
+        .unwrap()
+        .terminate_processes_and_remove()
+        .unwrap();
+
+    wait_until("every process of the tree to exit", || tree.running() == 0);
+    assert!(!is_listed(&name));
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn listing_ignores_objects_in_the_job_directory_that_are_not_jobs_with_privilege() {
+    let name = unique_job_name();
+    let _squatter = squat_with_an_event(&name);
+
+    assert!(!is_listed(&name));
+}
+
+/// Whether the listing includes `name`. Tests check for their own names instead of comparing the whole
+/// list: the job directory is shared by every process of the account, so jobs of other tests
+/// running in parallel, or of Agent Control itself, are listed too.
+fn is_listed(name: &JobName) -> bool {
+    list_job_names().unwrap().contains(name)
+}
+
 fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
     Box::new(PermanentJobObject::new(name).unwrap())
 }
 
+/// The `Global\` alias of the NT path of `name`, for the Win32 functions that create the other
+/// kinds of objects squatting a name.
+fn win32_name(name: &JobName) -> HSTRING {
+    HSTRING::from(name.as_ref().replacen(r"\BaseNamedObjects", "Global", 1))
+}
+
 fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {
-    let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name.as_ref())) };
+    ensure_job_directory();
+    let event = unsafe { CreateEventW(None, true, false, &win32_name(name)) };
     Box::new(unsafe { Owned::new(event.unwrap()) })
 }
 
