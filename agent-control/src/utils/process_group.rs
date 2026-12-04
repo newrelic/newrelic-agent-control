@@ -20,21 +20,32 @@ pub struct ProcessGroup {
 }
 
 impl ProcessGroup {
-    /// Spawns `command` as the leader of a new process group and attaches to it, returning the
-    /// child together with a handle that can kill the whole group. If the group cannot be
-    /// established after a successful spawn, the child is killed and reaped before returning.
+    /// Spawns `command` as the leader of a new process group, returning the child together with a
+    /// handle that can kill the whole group.
+    #[cfg(target_family = "unix")]
     pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
-        Self::prepare(&mut command);
-        let mut child = command
+        use std::os::unix::process::CommandExt;
+        const USE_PID_AS_PGID: i32 = 0;
+        command.process_group(USE_PID_AS_PGID);
+        let child = command
             .spawn()
             .map_err(|e| ProcessGroupError(format!("failed to spawn process: {e}")))?;
-        match Self::attach(&child) {
-            Ok(process_group) => Ok((child, process_group)),
-            Err(e) => {
-                let _ = child.kill();
-                Err(e)
-            }
-        }
+        // The child leads its own process group, so its pid is the pgid.
+        let pgid = child.id() as i32;
+        Ok((child, Self { pgid }))
+    }
+
+    /// Spawns `command` inside a new Job Object, returning the child together with a handle that
+    /// can kill the whole group. The process is created suspended and resumed once it is in the
+    /// job, so it runs nothing outside the group. If that fails, the child is killed.
+    #[cfg(target_family = "windows")]
+    pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
+        let job_object =
+            TemporaryJobObject::new(OnClose::Kill).map_err(|e| ProcessGroupError(e.to_string()))?;
+        let child = job_object
+            .spawn(&mut command)
+            .map_err(|e| ProcessGroupError(e.to_string()))?;
+        Ok((child, Self { job_object }))
     }
 
     /// Kills every process in the group.
@@ -53,42 +64,6 @@ impl ProcessGroup {
             self.job_object
                 .terminate_processes()
                 .map_err(|e| ProcessGroupError(e.to_string()))
-        }
-    }
-
-    /// Configures `command` so its spawned process becomes the leader of a new process group.
-    /// Must be called before `.spawn()`.
-    fn prepare(command: &mut Command) {
-        #[cfg(target_family = "unix")]
-        {
-            use std::os::unix::process::CommandExt;
-            const USE_PID_AS_PGID: i32 = 0;
-            command.process_group(USE_PID_AS_PGID);
-        }
-        #[cfg(target_family = "windows")]
-        {
-            let _ = command;
-        }
-    }
-
-    /// Attaches to the process group of an already-spawned `child`. Must be called right after a
-    /// successful `.spawn()` of a command previously passed to [`ProcessGroup::prepare`].
-    fn attach(child: &Child) -> Result<Self, ProcessGroupError> {
-        #[cfg(target_family = "unix")]
-        {
-            // `prepare` made `child` the leader of its own process group, so its pid is the pgid.
-            Ok(Self {
-                pgid: child.id() as i32,
-            })
-        }
-        #[cfg(target_family = "windows")]
-        {
-            let job_object = TemporaryJobObject::new(OnClose::Kill)
-                .map_err(|e| ProcessGroupError(e.to_string()))?;
-            job_object
-                .assign_process(child)
-                .map_err(|e| ProcessGroupError(e.to_string()))?;
-            Ok(Self { job_object })
         }
     }
 }

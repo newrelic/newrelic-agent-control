@@ -10,6 +10,8 @@ use common::{
     wait_until,
 };
 use job_object::{JobAccounting, OnClose, TemporaryJobObject};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 #[test]
@@ -135,4 +137,88 @@ fn terminating_one_job_leaves_another_running() {
     });
     assert_eq!(kept_tree.running(), 2);
     assert_eq!(kept.accounting().unwrap().active_processes, 2);
+}
+
+/// `cmd` running a `ping`, with its output discarded.
+fn cmd_running_ping() -> Command {
+    let mut command = Command::new("cmd");
+    command
+        .raw_arg(format!("/C {PING}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+#[test]
+fn a_spawned_process_runs_in_the_job_together_with_its_children() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+
+    let mut root = job.spawn(&mut cmd_running_ping()).unwrap();
+
+    // The child `ping` only exists if the root was resumed, and it joins the job because the root
+    // was in it before running anything.
+    wait_until("the root and its child to join the job", || {
+        job.accounting().unwrap().active_processes == 2
+    });
+    assert!(job.process_ids().unwrap().contains(&root.id()));
+    let tree = Processes::in_job(&job);
+    assert_eq!(tree.count(), 2);
+
+    drop(job);
+    wait_until("every process of the tree to exit", || tree.running() == 0);
+    root.wait().unwrap();
+}
+
+#[test]
+fn spawning_a_missing_program_fails_without_adding_processes_to_the_job() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+
+    let err = job
+        .spawn(&mut Command::new("a-program-that-does-not-exist"))
+        .unwrap_err();
+
+    assert!(err.to_string().contains("failed to spawn process"), "{err}");
+    assert_eq!(job.accounting().unwrap().total_processes, 0);
+}
+
+#[test]
+fn a_process_that_cannot_join_the_job_is_killed_instead_of_left_suspended() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    job.block_new_processes().unwrap();
+
+    let err = job.spawn(&mut cmd_running_ping()).unwrap_err();
+
+    assert!(err.to_string().contains("assigning process"), "{err}");
+    assert_eq!(job.accounting().unwrap().total_processes, 0);
+}
+
+#[test]
+fn a_spawned_process_runs_to_completion_and_reports_its_exit_code() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+
+    let mut child = job.spawn(Command::new("cmd").raw_arg("/C exit 7")).unwrap();
+
+    // It only exits if it was resumed.
+    assert_eq!(child.wait().unwrap().code(), Some(7));
+}
+
+#[test]
+fn a_spawned_process_writes_to_the_files_it_inherits_as_its_output() {
+    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let path = std::env::temp_dir().join(format!("job-object-spawn-{}.log", std::process::id()));
+    let file = std::fs::File::create(&path).unwrap();
+
+    let mut child = job
+        .spawn(
+            Command::new("cmd")
+                .raw_arg("/C echo from-the-job")
+                .stdout(file),
+        )
+        .unwrap();
+    let status = child.wait().unwrap();
+
+    let output = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(status.success());
+    assert!(output.contains("from-the-job"), "{output}");
 }
