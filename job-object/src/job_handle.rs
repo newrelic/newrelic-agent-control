@@ -14,11 +14,8 @@ use windows::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
     SetInformationJobObject, TerminateJobObject,
 };
-use windows::Win32::System::Threading::ResumeThread;
+use windows::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
 use windows::core::Owned;
-
-/// Process creation flag that leaves the main thread suspended until it is resumed.
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Error produced by a Windows Job Object operation.
 #[derive(thiserror::Error, Debug)]
@@ -54,7 +51,7 @@ impl JobHandle {
     /// This sets the creation flags of `command`, replacing any set before.
     pub fn spawn(&self, command: &mut Command) -> Result<Child, JobObjectError> {
         let mut child = command
-            .creation_flags(CREATE_SUSPENDED)
+            .creation_flags(CREATE_SUSPENDED.0)
             .spawn()
             .map_err(|e| JobObjectError(format!("failed to spawn process: {e}")))?;
         if let Err(err) = self
