@@ -1,6 +1,7 @@
 //! [ExecutableData]: the binary, arguments, environment, restart policy, and shutdown timeout for a supervised process.
 
 use super::restart_policy::RestartPolicy;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use std::{collections::HashMap, time::Duration};
 
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -9,7 +10,7 @@ const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct ExecutableData {
     /// Identifier for this executable within the agent.
-    pub id: String,
+    pub id: ExecId,
     /// Path to the binary to run.
     pub bin: String,
     /// Command-line arguments passed to the binary.
@@ -24,7 +25,7 @@ pub struct ExecutableData {
 
 impl ExecutableData {
     /// Creates executable data for the given id and binary with default args, env, and policy.
-    pub fn new(id: String, bin: String) -> Self {
+    pub fn new(id: ExecId, bin: String) -> Self {
         ExecutableData {
             id,
             bin,

@@ -853,7 +853,7 @@ deployment:
         port: 8080
         {unknown}
   executables:
-    - id: fake_bin
+    - id: fake-bin
       path: /bin/fake_bin
       {unknown}
       restart_policy:

@@ -1,6 +1,7 @@
 //! Tracking of the processes of an executable, so everything it spawns can be stopped together.
 
 use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use std::fmt::Debug;
 use std::process::{Child, Command};
 
@@ -60,7 +61,7 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
     fn group(
         &self,
         agent_id: &AgentID,
-        exec_id: &str,
+        exec_id: &ExecId,
     ) -> Result<Self::Group, ProcessGroupTrackerError>;
 
     /// Gets all groups ever created with [`Self::group`] that still exist.
@@ -136,7 +137,7 @@ pub mod tests {
         fn group(
             &self,
             _agent_id: &AgentID,
-            _exec_id: &str,
+            _exec_id: &ExecId,
         ) -> Result<Self::Group, ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
         }
@@ -222,7 +223,7 @@ pub mod tests {
         fn group(
             &self,
             agent_id: &AgentID,
-            _exec_id: &str,
+            _exec_id: &ExecId,
         ) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
             Ok(CountingProcessGroup {
                 tracker: self.clone(),
