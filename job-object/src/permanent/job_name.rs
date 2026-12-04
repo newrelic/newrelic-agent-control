@@ -7,10 +7,11 @@
 //! the cgroup names of the Linux tracker.
 //!
 //! Every job is created in the [`JOB_DIRECTORY`] of the [`NAMESPACE`], so each name maps to
-//! `Global\_nr-ac\<name>`:
+//! `\BaseNamedObjects\_nr-ac\<name>`. Directory and jobs are all reached by this NT path, with the
+//! `Nt*` functions, never by the `Global\` alias that the Win32 functions translate to it:
 //!
 //! ```text
-//! \BaseNamedObjects\     the `Global\` namespace, shared by all sessions
+//! \BaseNamedObjects\     the namespace Win32 reaches as `Global\`, shared by all sessions
 //! └── _nr-ac\            JOB_DIRECTORY, created by this crate
 //!     ├── <name-a>       one job per JobName
 //!     └── <name-b>
@@ -21,8 +22,9 @@
 
 use std::fmt::{Display, Formatter};
 
-/// Namespace of every job, shared by all sessions.
-const NAMESPACE: &str = r"Global\";
+/// Object manager directory of the namespace of every job, shared by all sessions. Win32 names
+/// reach it as `Global\`.
+pub(super) const NAMESPACE: &str = r"\BaseNamedObjects";
 
 /// Directory of every job, inside the [`NAMESPACE`].
 pub(super) const JOB_DIRECTORY: &str = "_nr-ac";
@@ -38,7 +40,7 @@ pub struct InvalidJobName {
     pub(super) reason: &'static str,
 }
 
-/// Name of a named Job Object, located at `Global\_nr-ac\<name>`.
+/// Name of a named Job Object, located at `\BaseNamedObjects\_nr-ac\<name>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName(String);
 
@@ -56,7 +58,7 @@ impl TryFrom<String> for JobName {
             _ => None,
         };
         match maybe_error {
-            None => Ok(Self(format!(r"{NAMESPACE}{JOB_DIRECTORY}\{name}"))),
+            None => Ok(Self(format!(r"{NAMESPACE}\{JOB_DIRECTORY}\{name}"))),
             Some(reason) => Err(InvalidJobName { name, reason }),
         }
     }
@@ -70,7 +72,7 @@ impl TryFrom<&str> for JobName {
     }
 }
 
-/// The full name of the object, e.g. `Global\_nr-ac\<name>`.
+/// The full NT path of the object, e.g. `\BaseNamedObjects\_nr-ac\<name>`.
 impl AsRef<str> for JobName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -94,8 +96,8 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::plain("agent", r"Global\_nr-ac\agent")]
-    #[case::composed("my-agent_1_exec", r"Global\_nr-ac\my-agent_1_exec")]
+    #[case::plain("agent", r"\BaseNamedObjects\_nr-ac\agent")]
+    #[case::composed("my-agent_1_exec", r"\BaseNamedObjects\_nr-ac\my-agent_1_exec")]
     fn valid_names(#[case] name: &str, #[case] expected: &str) {
         let name = JobName::try_from(name).unwrap();
         assert_eq!(name.as_ref(), expected);

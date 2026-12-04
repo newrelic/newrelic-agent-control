@@ -1,5 +1,5 @@
-//! The object directory holding every job, `\BaseNamedObjects\_nr-ac`, which job names reach as
-//! `Global\_nr-ac`. See [crate::JobName] for the layout.
+//! The object directory holding every job, `\BaseNamedObjects\_nr-ac`. See [crate::JobName] for
+//! the layout.
 //!
 //! The directory is permanent and secured like the permanent jobs, so only the account running
 //! this process and `SYSTEM` can create objects in it or list it. It is never removed: an empty
@@ -10,23 +10,17 @@
 //! is used only if it is a directory at its own name, not a symbolic link to another one, and is
 //! secured as this process would have created it.
 
-use super::NtMakePermanentObject;
-use super::job_name::JOB_DIRECTORY;
+use super::job_name::{JOB_DIRECTORY, NAMESPACE};
+use super::nt::{NtMakePermanentObject, read_unicode_string, with_attributes};
 use super::security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use super::trust::{Trust, check_trust};
-use windows::Wdk::Foundation::{
-    NtQueryObject, OBJECT_ATTRIBUTES, OBJECT_INFORMATION_CLASS, OBJECT_NAME_INFORMATION,
-};
+use windows::Wdk::Foundation::{NtQueryObject, OBJECT_INFORMATION_CLASS, OBJECT_NAME_INFORMATION};
 use windows::Wdk::Storage::FileSystem::{NtCreateDirectoryObject, NtOpenDirectoryObject};
 use windows::Wdk::System::SystemServices::DIRECTORY_QUERY;
 use windows::Win32::Foundation::{
-    HANDLE, OBJ_CASE_INSENSITIVE, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
-    STATUS_OBJECT_TYPE_MISMATCH, UNICODE_STRING,
+    HANDLE, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH,
 };
-use windows::core::{Owned, PWSTR};
-
-/// Object manager directory that backs the `Global\` namespace.
-const NAMESPACE_DIRECTORY: &str = r"\BaseNamedObjects";
+use windows::core::Owned;
 
 /// Rights of the directory handles: listing it, and checking its security.
 const ACCESS: u32 = DIRECTORY_QUERY | READ_CONTROL;
@@ -37,7 +31,7 @@ const OBJECT_NAME_INFORMATION_CLASS: OBJECT_INFORMATION_CLASS = OBJECT_INFORMATI
 
 /// Full path of the job directory.
 pub(super) fn directory_path() -> String {
-    format!(r"{NAMESPACE_DIRECTORY}\{JOB_DIRECTORY}")
+    format!(r"{NAMESPACE}\{JOB_DIRECTORY}")
 }
 
 /// Opens the directory at `path`, creating it if it does not exist, and makes it permanent. It
@@ -155,60 +149,19 @@ fn object_path(handle: HANDLE) -> windows::core::Result<String> {
     Ok(unsafe { read_unicode_string(&info.Name) })
 }
 
-/// Calls `f` with the attributes of the object at `path`, secured by `descriptor` if it is
-/// created. They point to buffers that only live during the call.
-///
-/// It takes a closure because the attributes hold raw pointers to the UTF-16 name, which the
-/// compiler does not track. Returning them would let that name be dropped while they still point
-/// to it; calling `f` here keeps it alive for as long as the attributes are used.
-fn with_attributes<T>(
-    path: &str,
-    descriptor: Option<&LocalMemory>,
-    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
-) -> T {
-    let path: Vec<u16> = path.encode_utf16().collect();
-    let name = unicode_string(&path);
-    let attributes = OBJECT_ATTRIBUTES {
-        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        ObjectName: &name,
-        Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: descriptor.map_or(std::ptr::null(), |d| d.as_ptr().cast()),
-        ..Default::default()
-    };
-    f(&attributes)
-}
-
-/// `UNICODE_STRING` pointing to `wide`, which must outlive it.
-fn unicode_string(wide: &[u16]) -> UNICODE_STRING {
-    let byte_len = size_of_val(wide) as u16;
-    UNICODE_STRING {
-        Length: byte_len,
-        MaximumLength: byte_len,
-        Buffer: PWSTR(wide.as_ptr().cast_mut()),
-    }
-}
-
-/// # Safety
-///
-/// `string` must point to `Length` bytes of valid UTF-16.
-pub(super) unsafe fn read_unicode_string(string: &UNICODE_STRING) -> String {
-    let units = unsafe {
-        std::slice::from_raw_parts(string.Buffer.0, string.Length as usize / size_of::<u16>())
-    };
-    String::from_utf16_lossy(units)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::permanent::nt::unicode_string;
     use crate::permanent::security::{current_user_sid, descriptor_from_sddl};
     use crate::{DELETE, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
     use assert_matches::assert_matches;
     use rstest::rstest;
     use std::ops::Deref;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows::Wdk::System::SystemServices::{NtMakeTemporaryObject, SYMBOLIC_LINK_QUERY};
-    use windows::Win32::Foundation::NTSTATUS;
+    use windows::Win32::Foundation::{NTSTATUS, UNICODE_STRING};
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::HSTRING;
 
@@ -224,7 +177,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn test_path_is_the_job_directory_in_the_global_namespace() {
+    fn test_path_is_the_job_directory_in_the_job_namespace() {
         assert_eq!(directory_path(), r"\BaseNamedObjects\_nr-ac");
     }
 
@@ -295,7 +248,7 @@ pub(super) mod tests {
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_refuses_a_name_taken_by_another_kind_of_object_with_privilege() {
         let path = TestDirectory::new();
-        let global_name = path.replacen(NAMESPACE_DIRECTORY, "Global", 1);
+        let global_name = path.replacen(NAMESPACE, "Global", 1);
         let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(global_name)) };
         // Safety: the handle was just created and is owned here.
         let _event = unsafe { Owned::new(event.unwrap()) };
@@ -322,7 +275,7 @@ pub(super) mod tests {
     pub fn test_path() -> String {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         format!(
-            r"{NAMESPACE_DIRECTORY}\_nr-ac-test-{}-{}",
+            r"{NAMESPACE}\_nr-ac-test-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         )
