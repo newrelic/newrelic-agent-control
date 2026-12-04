@@ -1,4 +1,4 @@
-//! Listing of the named Job Objects created by this crate.
+//! Listing of the job directory, which finds the named Job Objects created by this crate.
 //!
 //! Every job lives in the job directory (see [JobName]), so listing it finds every job, including
 //! the permanent ones left by a previous run of the process.
