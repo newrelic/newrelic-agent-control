@@ -185,7 +185,7 @@ fn opening_a_job_secured_otherwise_fails_with_privilege() {
     // As another process could create it: with the default security of its account, which sets
     // another owner or DACL depending on the account. It is temporary, so it goes away with the
     // handle.
-    let job = unsafe { CreateJobObjectW(None, &HSTRING::from(name.as_ref())) };
+    let job = unsafe { CreateJobObjectW(None, &win32_name(&name)) };
     // Safety: the handle was just created and is owned here.
     let _job = unsafe { Owned::new(job.unwrap()) };
 
@@ -297,9 +297,15 @@ fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
     Box::new(PermanentJobObject::new(name).unwrap())
 }
 
+/// The `Global\` alias of the NT path of `name`, for the Win32 functions that create the other
+/// kinds of objects squatting a name.
+fn win32_name(name: &JobName) -> HSTRING {
+    HSTRING::from(name.as_ref().replacen(r"\BaseNamedObjects", "Global", 1))
+}
+
 fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {
     ensure_job_directory();
-    let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name.as_ref())) };
+    let event = unsafe { CreateEventW(None, true, false, &win32_name(name)) };
     Box::new(unsafe { Owned::new(event.unwrap()) })
 }
 

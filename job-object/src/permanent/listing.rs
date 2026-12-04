@@ -3,8 +3,9 @@
 //! Every job lives in the job directory (see [JobName]), so listing it finds every job, including
 //! the permanent ones left by a previous run of the process.
 
-use super::directory::{self, read_unicode_string};
+use super::directory;
 use super::job_name::JobName;
+use super::nt::read_unicode_string;
 use crate::job_handle::JobObjectError;
 use tracing::debug;
 use windows::Wdk::Storage::FileSystem::NtQueryDirectoryObject;
@@ -120,9 +121,11 @@ fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permanent::create_new_named_job_object;
     use crate::permanent::directory::tests::TestDirectory;
+    use crate::permanent::job_name::NAMESPACE;
+    use crate::permanent::security::permanent_object_descriptor;
     use rstest::rstest;
-    use windows::Win32::System::JobObjects::CreateJobObjectW;
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::{HSTRING, Owned};
 
@@ -140,15 +143,9 @@ mod tests {
         directory::prepare_job_directory_at(&path).unwrap();
         assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
 
-        // A temporary named job lives as long as its handle, which is enough to be listed. `Global\`
-        // reaches `\BaseNamedObjects`.
-        let global_name = format!(
-            r"{}\{leaf}",
-            path.replacen(r"\BaseNamedObjects", "Global", 1)
-        );
-        let job = unsafe { CreateJobObjectW(None, &HSTRING::from(global_name)) }.unwrap();
-        // Safety: the handle was just created and is owned here.
-        let job = unsafe { Owned::new(job) };
+        // A temporary named job lives as long as its handle, which is enough to be listed.
+        let descriptor = permanent_object_descriptor().unwrap();
+        let job = create_new_named_job_object(&format!(r"{}\{leaf}", *path), &descriptor).unwrap();
         assert_eq!(
             list_job_names_at(&path, initial_buffer_bytes).unwrap(),
             [name]
@@ -163,22 +160,21 @@ mod tests {
     fn test_skips_entries_that_are_not_jobs_or_have_an_invalid_name_with_privilege() {
         let path = TestDirectory::new();
         directory::prepare_job_directory_at(&path).unwrap();
-        // `Global\` reaches `\BaseNamedObjects`.
-        let global = |leaf: &str| {
-            HSTRING::from(format!(
-                r"{}\{leaf}",
-                path.replacen(r"\BaseNamedObjects", "Global", 1)
-            ))
+        let descriptor = permanent_object_descriptor().unwrap();
+        let job_at = |leaf: &str| {
+            create_new_named_job_object(&format!(r"{}\{leaf}", *path), &descriptor).unwrap()
         };
 
-        // Safety: the handles are just created and owned here.
-        let _job = unsafe { Owned::new(CreateJobObjectW(None, &global("valid-job")).unwrap()) };
-        // Valid name, but not a job.
-        let _event =
-            unsafe { Owned::new(CreateEventW(None, true, false, &global("valid-event")).unwrap()) };
+        let _job = job_at("valid-job");
+        // Valid name, but not a job. There is no Win32 way to create an event by NT path, so it
+        // uses the `Global\` alias of the namespace.
+        let event_name = format!(r"{}\valid-event", path.replacen(NAMESPACE, "Global", 1));
+        // Safety: the handle is just created and owned here.
+        let _event = unsafe {
+            Owned::new(CreateEventW(None, true, false, &HSTRING::from(event_name)).unwrap())
+        };
         // A job, but its name is not a valid `JobName`.
-        let _invalid =
-            unsafe { Owned::new(CreateJobObjectW(None, &global("invalid name.")).unwrap()) };
+        let _invalid = job_at("invalid name.");
 
         let names = list_job_names_at(&path, INITIAL_BUFFER_BYTES).unwrap();
         assert_eq!(names, vec![JobName::try_from("valid-job").unwrap()]);
