@@ -1,4 +1,5 @@
 use crate::detect::detect_base;
+use crate::naming::CGROUP_ROOT;
 use crate::{CgroupName, CgroupOperation, CgroupTrackerError, CgroupVersion};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
@@ -72,6 +73,22 @@ impl CgroupTracker {
             tracker: self,
             name,
         }
+    }
+
+    /// Names of the cgroups the tracker has created, in no particular order. Descendant cgroups
+    /// are not listed, and entries that are not valid [CgroupName]s are skipped.
+    /// Empty if no cgroup was ever created.
+    pub fn list(&self) -> Result<Vec<CgroupName>, CgroupTrackerError> {
+        let names = read_subdirs(&self.base.join(CGROUP_ROOT))?
+            .iter()
+            .filter_map(|path| {
+                let entry = path.file_name()?.to_str()?;
+                CgroupName::try_from(entry)
+                    .inspect_err(|err| debug!(entry, %err, "Skipping an invalid cgroup name"))
+                    .ok()
+            })
+            .collect();
+        Ok(names)
     }
 }
 
@@ -347,6 +364,46 @@ mod tests {
         tracker.cgroup(&name).create().unwrap();
         tracker.cgroup(&name).create().unwrap();
         assert!(tracker.cgroup(&name).path().is_dir());
+    }
+
+    #[test]
+    fn list_returns_the_existing_cgroups() {
+        let (_dir, tracker) = tracker();
+        tracker.cgroup(&name("agent-a_exec")).create().unwrap();
+        tracker.cgroup(&name("agent-b_exec")).create().unwrap();
+
+        let mut names = tracker.list().unwrap();
+        names.sort_by_key(|name| name.to_string());
+
+        assert_eq!(names, vec![name("agent-a_exec"), name("agent-b_exec")]);
+    }
+
+    #[test]
+    fn list_is_empty_when_the_root_does_not_exist() {
+        let (_dir, tracker) = tracker();
+
+        assert_eq!(tracker.list().unwrap(), vec![]);
+    }
+
+    #[test]
+    fn list_excludes_descendant_cgroups() {
+        let (_dir, tracker) = tracker();
+        let name = name("agent-a_exec");
+        tracker.cgroup(&name).create().unwrap();
+        fs::create_dir_all(tracker.cgroup(&name).path().join("child")).unwrap();
+
+        assert_eq!(tracker.list().unwrap(), vec![name]);
+    }
+
+    #[test]
+    fn list_skips_files_and_invalid_names() {
+        let (_dir, tracker) = tracker();
+        tracker.cgroup(&name("agent-a_exec")).create().unwrap();
+        let root = tracker.base().join(CGROUP_ROOT);
+        fs::write(root.join("not-a-cgroup"), "").unwrap();
+        fs::create_dir(root.join("invalid.name")).unwrap();
+
+        assert_eq!(tracker.list().unwrap(), vec![name("agent-a_exec")]);
     }
 
     #[test]

@@ -376,7 +376,6 @@ fn test_process_is_not_adopted_on_windows() {
 #[cfg(target_family = "unix")]
 mod adoption {
     use super::*;
-    use crate::common::util::wait_for_adoption;
     use nix::sys::wait::waitpid;
     use nix::unistd::Pid;
 
@@ -428,7 +427,6 @@ mod adoption {
         scenario.restart_agent_control();
         assert_processes_unchanged(&[(&pattern, &pid)]);
 
-        wait_for_adoption();
         scenario.remove_sub_agent();
 
         wait_for_no_process(&pattern);
@@ -467,7 +465,6 @@ mod adoption {
         scenario.restart_agent_control();
 
         assert_processes_unchanged(&[(&main_pattern, &main_pid), (&child_pattern, &child_pid)]);
-        wait_for_adoption();
         scenario.remove_sub_agent();
         wait_for_no_process(&main_pattern);
         wait_for_no_process(&child_pattern);

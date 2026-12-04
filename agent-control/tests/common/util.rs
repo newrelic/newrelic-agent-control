@@ -21,12 +21,3 @@ pub(crate) fn unique_agent_id() -> String {
         .as_nanos();
     format!("t{nanoseconds:x}")
 }
-
-/// Gives a new Agent Control time to adopt the processes a previous one left running.
-///
-/// Without this wait, removing a sub-agent leaves its process running: Agent Control is not
-/// supervising it yet and never will, so its cgroup is never removed. Remove this wait when
-/// removing a sub-agent also cleans the resources of its executables.
-pub(crate) fn wait_for_adoption() {
-    std::thread::sleep(std::time::Duration::from_secs(15));
-}
