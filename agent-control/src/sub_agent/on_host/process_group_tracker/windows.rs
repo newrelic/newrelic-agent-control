@@ -4,6 +4,10 @@ use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use crate::agent_control::agent_id::AgentID;
 use job_object::{OnClose, TemporaryJobObject};
 use std::process::{Child, Command};
+use std::time::Duration;
+
+/// How long a kill waits for the Job Object to have no active processes.
+const JOB_EMPTY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Keeps the processes of every executable in a Job Object of its own.
 #[derive(Debug, Clone)]
@@ -46,7 +50,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         self.0
-            .terminate_processes()
+            .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
@@ -58,5 +62,101 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
         Err(ProcessGroupTrackerError(
             "leader is not supported by Job Objects".to_string(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::retry::retry;
+    use rstest::rstest;
+
+    /// Processes the tree has to reach before it is killed: `powershell` and two more.
+    const MIN_ACTIVE_PROCESSES: u32 = 3;
+
+    /// The `-n` count of the `ping` of a tree. `ping` sends one echo per second, so 3600 keeps it
+    /// running for an hour: it only ends by being killed.
+    const PING_COUNT: u32 = 3600;
+
+    fn group(on_close: OnClose) -> JobObjectProcessGroup {
+        JobObjectProcessGroupTracker::new(on_close)
+            .group(&AgentID::try_from("tracker-test").unwrap(), "exec")
+            .unwrap()
+    }
+
+    fn powershell(script: String) -> Command {
+        let mut command = Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script);
+        command
+    }
+
+    fn static_tree() -> String {
+        format!(
+            "Start-Process -FilePath 'cmd.exe' -ArgumentList '/C','ping -n {PING_COUNT} 127.0.0.1' \
+             -WindowStyle Hidden -Wait"
+        )
+    }
+
+    fn spawning_tree() -> String {
+        format!(
+            "1..600 | ForEach-Object {{ \
+             Start-Process -FilePath 'ping.exe' -ArgumentList '-n','{PING_COUNT}','127.0.0.1' \
+             -WindowStyle Hidden; Start-Sleep -Milliseconds 20 }}"
+        )
+    }
+
+    /// Counts the processes with these ids that still exist. The job accounting is not used, as
+    /// it stops counting a process before it has exited.
+    fn existing(pids: &[u32]) -> usize {
+        let ids = pids
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let output = powershell(format!(
+            "(Get-Process -Id {ids} -ErrorAction SilentlyContinue | Measure-Object).Count"
+        ))
+        .output()
+        .expect("failed to query the running processes");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("the process count is not a number")
+    }
+
+    fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        retry(100, Duration::from_millis(100), || {
+            condition().then_some(()).ok_or(())
+        })
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    #[rstest]
+    #[case::tree(OnClose::Kill, static_tree, 1)]
+    // Detach only affects dropping the group, so `kill` still terminates the whole tree.
+    #[case::tree_detaching_on_close(OnClose::Detach, static_tree, 1)]
+    #[case::tree_that_keeps_spawning(OnClose::Kill, spawning_tree, 10)]
+    fn kill_leaves_no_process_of_the_tree(
+        #[case] on_close: OnClose,
+        #[case] tree: fn() -> String,
+        #[case] rounds: usize,
+    ) {
+        for round in 0..rounds {
+            let group = group(on_close);
+            let mut root = group.spawn(powershell(tree())).unwrap();
+            wait_until("the tree to start", || {
+                group.0.accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
+            });
+
+            let pids = group.0.process_ids().unwrap();
+            group.kill().unwrap();
+            let _ = root.wait();
+
+            wait_until(&format!("the tree to exit in round {round}"), || {
+                existing(&pids) == 0
+            });
+        }
     }
 }
