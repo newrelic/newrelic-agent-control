@@ -9,14 +9,13 @@ use common::{
     PING, Processes, child_and_grandchild, gated_cmd, grow_tree_in, release, three_generations,
     wait_until,
 };
-use job_object::{JobAccounting, OnClose, TemporaryJobObject};
+use job_object::{JobAccounting, TemporaryJobObject};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 #[test]
 fn terminating_the_processes_reaches_every_generation_of_the_tree() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     let (_root, tree) = grow_tree_in(&job, three_generations());
 
     job.terminate_processes().unwrap();
@@ -36,7 +35,7 @@ fn terminating_the_processes_reaches_every_generation_of_the_tree() {
 
 #[test]
 fn terminating_the_processes_again_reaches_the_ones_that_joined_since() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     let (_first_root, first_tree) = grow_tree_in(&job, child_and_grandchild());
     job.terminate_processes().unwrap();
     wait_until("every process of the first tree to exit", || {
@@ -55,7 +54,7 @@ fn terminating_the_processes_again_reaches_the_ones_that_joined_since() {
 
 #[test]
 fn dropping_a_temporary_job_terminates_its_tree() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
 
     drop(job);
@@ -64,20 +63,8 @@ fn dropping_a_temporary_job_terminates_its_tree() {
 }
 
 #[test]
-fn dropping_a_detaching_temporary_job_leaves_its_tree_running() {
-    let job = TemporaryJobObject::new(OnClose::Detach).unwrap();
-    let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
-
-    drop(job);
-
-    // Nothing terminates the tree, not even late: only the handles of the test reach it now.
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(tree.running(), 2);
-}
-
-#[test]
 fn an_orphaned_grandchild_stays_in_the_job() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     // `start /B` runs `ping` without waiting for it, so `cmd` exits and leaves it orphaned.
     let mut child = gated_cmd(&format!("start /B {PING}"));
     job.assign_process(&child).unwrap();
@@ -109,7 +96,7 @@ fn an_orphaned_grandchild_stays_in_the_job() {
 
 #[test]
 fn processes_in_the_job_cannot_start_children_once_new_processes_are_blocked() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     let mut child = gated_cmd(PING);
     job.assign_process(&child).unwrap();
 
@@ -125,8 +112,8 @@ fn processes_in_the_job_cannot_start_children_once_new_processes_are_blocked() {
 
 #[test]
 fn terminating_one_job_leaves_another_running() {
-    let terminated = TemporaryJobObject::new(OnClose::Kill).unwrap();
-    let kept = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let terminated = TemporaryJobObject::new().unwrap();
+    let kept = TemporaryJobObject::new().unwrap();
     let (_terminated_root, terminated_tree) = grow_tree_in(&terminated, child_and_grandchild());
     let (_kept_root, kept_tree) = grow_tree_in(&kept, child_and_grandchild());
 
@@ -151,7 +138,7 @@ fn cmd_running_ping() -> Command {
 
 #[test]
 fn a_spawned_process_runs_in_the_job_together_with_its_children() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
 
     let mut root = job.spawn(&mut cmd_running_ping()).unwrap();
 
@@ -171,7 +158,7 @@ fn a_spawned_process_runs_in_the_job_together_with_its_children() {
 
 #[test]
 fn spawning_a_missing_program_fails_without_adding_processes_to_the_job() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
 
     let err = job
         .spawn(&mut Command::new("a-program-that-does-not-exist"))
@@ -183,7 +170,7 @@ fn spawning_a_missing_program_fails_without_adding_processes_to_the_job() {
 
 #[test]
 fn a_process_that_cannot_join_the_job_is_killed_instead_of_left_suspended() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     job.block_new_processes().unwrap();
 
     let err = job.spawn(&mut cmd_running_ping()).unwrap_err();
@@ -194,7 +181,7 @@ fn a_process_that_cannot_join_the_job_is_killed_instead_of_left_suspended() {
 
 #[test]
 fn a_spawned_process_runs_to_completion_and_reports_its_exit_code() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
 
     let mut child = job.spawn(Command::new("cmd").raw_arg("/C exit 7")).unwrap();
 
@@ -204,7 +191,7 @@ fn a_spawned_process_runs_to_completion_and_reports_its_exit_code() {
 
 #[test]
 fn a_spawned_process_writes_to_the_files_it_inherits_as_its_output() {
-    let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+    let job = TemporaryJobObject::new().unwrap();
     let path = std::env::temp_dir().join(format!("job-object-spawn-{}.log", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
 

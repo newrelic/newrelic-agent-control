@@ -15,6 +15,7 @@ use nt::{
 };
 use security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use std::ops::Deref;
+use std::time::Duration;
 use tracing::debug;
 use trust::{Trust, check_trust};
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
@@ -90,6 +91,21 @@ impl PermanentJobObject {
         })
     }
 
+    /// Opens the JobObject `name` with every access right if it exists, so it is used as if it
+    /// had just been created, or creates it otherwise. A job that outlives its handles, e.g. after
+    /// its processes exit or this process restarts, is so reused instead of failing because its
+    /// name is taken.
+    ///
+    /// An existing job is reused only if it is trusted, see [PermanentJobObject::open]. If another
+    /// process creates the job between the two steps, it fails as [PermanentJobObject::new] does
+    /// when the name is taken.
+    pub fn open_or_create(name: &JobName) -> Result<Self, JobObjectError> {
+        match Self::open(name, JOB_OBJECT_ALL_ACCESS)? {
+            Some(existing) => Ok(existing),
+            None => Self::new(name),
+        }
+    }
+
     /// Opens the existing JobObject `name` with the `access`
     /// [rights](https://learn.microsoft.com/en-us/windows/win32/procthread/job-object-security-and-access-rights),
     /// returning `None` if it does not exist.
@@ -155,7 +171,7 @@ impl PermanentJobObject {
     /// goes away once no handle to it is left. It is made temporary last: if a step fails, the job
     /// keeps its name and can still be found and removed. See [PermanentJobObject::open] for the
     /// rights it needs.
-    pub fn terminate_processes_and_remove(self) -> Result<(), JobObjectError> {
+    pub fn terminate_processes_and_remove(self, timeout: Duration) -> Result<(), JobObjectError> {
         debug!(
             job_name = %self.name,
             "Removing permanent JobObject: blocking new processes, terminating its processes and making it temporary"
@@ -163,7 +179,7 @@ impl PermanentJobObject {
         self.block_new_processes().map_err(|e| {
             JobObjectError(format!("removing JobObject: blocking new processes: {e}"))
         })?;
-        self.terminate_processes().map_err(|e| {
+        self.terminate_processes_and_wait(timeout).map_err(|e| {
             JobObjectError(format!(
                 "removing JobObject: terminating its processes: {e}"
             ))

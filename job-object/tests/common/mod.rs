@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::Owned;
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub const TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How long a process being terminated can take to exit.
@@ -168,7 +168,7 @@ impl Deref for TestJobName {
 impl Drop for TestJobName {
     fn drop(&mut self) {
         if let Ok(Some(job)) = PermanentJobObject::open(&self.0, REMOVE_ACCESS) {
-            let _ = job.terminate_processes_and_remove();
+            let _ = job.terminate_processes_and_remove(TIMEOUT);
         }
     }
 }

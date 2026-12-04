@@ -509,12 +509,13 @@ jobs:
           tool: cargo-nextest@0.9.152
 
       # SYSTEM holds SeCreatePermanentPrivilege by default, which Agent Control requires and the `runneradmin` account lacks.
+      # A single gsudo call runs both targets: one call per run races on starting gsudo's service.
       - if: ${{ matrix.os == 'windows-latest' }}
-        name: Run onHost root-required integration-tests only
+        name: Run onHost root-required lib and integration-tests only
         shell: pwsh
         run: |
           choco install gsudo --version $env:GSUDO_VERSION --yes --no-progress
-          gsudo --system make -C agent-control test/onhost/root/integration
+          gsudo --system make -C agent-control test/onhost/root/integration test/onhost/root/lib
 
       - if: ${{ matrix.os == 'ubuntu-latest' }}
         name: Run onHost root-required integration-tests only
