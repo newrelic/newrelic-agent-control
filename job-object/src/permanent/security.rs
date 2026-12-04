@@ -14,8 +14,11 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{HSTRING, Owned, PWSTR};
 
 /// Standard right to read the owner and DACL of an object, which [super::trust::check_trust]
-/// needs. The `windows` crate exposes it only as a file access
-/// right.
+/// needs.
+///
+/// The `windows` crate defines it only as `Win32::Storage::FileSystem::READ_CONTROL`, a
+/// `FILE_ACCESS_RIGHTS`. It is redefined here as a plain `u32` to avoid enabling that large
+/// feature just for this value, and to match the `u32` access masks of the `Nt*` functions.
 pub(super) const READ_CONTROL: u32 = 0x0002_0000;
 
 /// Security descriptor of permanent objects, allocated by Windows: the owner is the account running

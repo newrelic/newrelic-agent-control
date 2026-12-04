@@ -28,8 +28,11 @@ pub use job_name::{InvalidJobName, JobName};
 pub use listing::list_job_names;
 
 /// The standard `DELETE` right, needed by `NtMakeTemporaryObject` and so in the `access` of
-/// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove]. The
-/// `windows` crate only exposes it as a file access right.
+/// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove].
+///
+/// The `windows` crate defines it only as `Win32::Storage::FileSystem::DELETE`, a
+/// `FILE_ACCESS_RIGHTS`. It is redefined here as a plain `u32` to avoid enabling that large
+/// feature just for this value, and to match the `u32` access masks of the `Nt*` functions.
 pub const DELETE: u32 = 0x0001_0000;
 
 /// Opens the job directory (see [JobName]), creating it if it does not exist, and makes it
