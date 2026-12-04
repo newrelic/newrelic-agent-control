@@ -1,8 +1,8 @@
 //! Verification that an existing Job Object was created by the account running this process, so
 //! that a job pre-created by another account under the expected name is never adopted.
 
+use super::security::{LocalMemory, current_user_sid_bytes};
 use crate::job_handle::JobObjectError;
-use crate::permanent::{LocalMemory, current_user_sid_bytes};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
 use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows::Win32::Security::{
@@ -17,7 +17,7 @@ const ACE_ALLOWED: u8 = ACCESS_ALLOWED_ACE_TYPE as u8;
 const ACE_DENIED: u8 = ACCESS_DENIED_ACE_TYPE as u8;
 
 /// Outcome of [check_trust].
-pub(crate) enum Trust {
+pub(super) enum Trust {
     Trusted,
     /// The job must not be adopted, for the reason given.
     Untrusted(String),
@@ -29,7 +29,7 @@ pub(crate) enum Trust {
 /// and any ACE type other than plain allow/deny are rejected.
 ///
 /// `handle` needs the `READ_CONTROL` right.
-pub(crate) fn check_trust(handle: HANDLE) -> Result<Trust, JobObjectError> {
+pub(super) fn check_trust(handle: HANDLE) -> Result<Trust, JobObjectError> {
     let accounts = TrustedAccounts::current()?;
     let security = OwnerAndDacl::read(handle)?;
     security.check(&accounts)
