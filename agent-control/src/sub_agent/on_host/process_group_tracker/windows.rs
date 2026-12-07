@@ -91,10 +91,10 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         match self.job {
-            Job::Temporary(job) => job
+            Job::Temporary(temporary_job) => temporary_job
                 .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string())),
-            Job::Permanent(job) => job
+            Job::Permanent(permanent_job) => permanent_job
                 .terminate_processes_and_remove(JOB_EMPTY_TIMEOUT)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string())),
         }

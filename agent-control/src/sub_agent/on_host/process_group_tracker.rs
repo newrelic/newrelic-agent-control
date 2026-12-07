@@ -33,7 +33,7 @@ pub fn platform_process_group_tracker(
         }
         target_family = "unix" => {
             if detach_on_stop {
-                unix::CgroupTracker::detect().map(unix::UnixProcessGroupTracker::Cgroup)
+                unix::UnixProcessGroupTracker::detect_cgroup()
             } else {
                 Ok(unix::UnixProcessGroupTracker::default())
             }
