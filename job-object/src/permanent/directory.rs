@@ -120,14 +120,21 @@ fn create_with(path: &str, descriptor: &LocalMemory) -> Result<Option<Owned<HAND
 /// Checks that `directory`, opened at `path`, is a directory at that name secured like permanent
 /// objects.
 fn check(directory: HANDLE, path: &str) -> Result<(), String> {
-    // Opening a symbolic link at `path` opens the directory it points to, which has another name.
-    let actual = object_path(directory).map_err(|e| format!("reading its path: {e}"))?;
-    if !actual.eq_ignore_ascii_case(path) {
-        return Err(format!("it is a link to {actual}"));
-    }
+    check_not_link(directory, path)?;
     match check_trust(directory).map_err(|e| e.to_string())? {
         Trust::Trusted => Ok(()),
         Trust::Untrusted(reason) => Err(reason),
+    }
+}
+
+/// Checks that `directory`, opened at `path`, is not a symbolic link to another object.
+fn check_not_link(directory: HANDLE, path: &str) -> Result<(), String> {
+    // Opening a symbolic link at `path` opens the directory it points to, which has another name.
+    let actual = object_path(directory).map_err(|e| format!("reading its path: {e}"))?;
+    if actual.eq_ignore_ascii_case(path) {
+        Ok(())
+    } else {
+        Err(format!("it is a link to {actual}"))
     }
 }
 
