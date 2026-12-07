@@ -18,6 +18,7 @@ use windows::Win32::Foundation::{
 const JOB_TYPE: &str = "Job";
 
 /// Size of the first buffer given to the directory query, doubled until the whole list fits.
+/// Fits a few dozen jobs with the longest names, so a single query is usually enough.
 const INITIAL_BUFFER_BYTES: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
 
 /// Layout of an entry returned by `NtQueryDirectoryObject` (`OBJECT_DIRECTORY_INFORMATION`), which
