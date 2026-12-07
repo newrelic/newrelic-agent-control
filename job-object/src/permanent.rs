@@ -211,7 +211,7 @@ fn check_job_status(status: NTSTATUS) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
-    use nt::NtMakePermanentObject;
+    use nt::tests::NtMakePermanentObject;
     use rstest::rstest;
     use security::{current_user_sid, descriptor_from_sddl};
     use windows::Win32::Foundation::ERROR_SUCCESS;

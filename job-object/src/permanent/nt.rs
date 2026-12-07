@@ -20,12 +20,6 @@ use windows::core::PWSTR;
 
 #[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
-    /// Makes a named object permanent, so it keeps its name after its last handle is closed. It
-    /// needs `SeCreatePermanentPrivilege`. The `windows` crate exposes only its counterpart,
-    /// `NtMakeTemporaryObject`.
-    #[cfg(test)]
-    pub(super) fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
-
     /// Creates the job named by `attributes` and stores a handle to it in `handle`, opened with
     /// the `access` rights (see [JOB_OBJECT_ALL_ACCESS]).
     ///
@@ -133,4 +127,17 @@ pub(super) unsafe fn read_unicode_string(string: &UNICODE_STRING) -> String {
         std::slice::from_raw_parts(string.Buffer.0, string.Length as usize / size_of::<u16>())
     };
     String::from_utf16_lossy(units)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        /// Makes a named object permanent, so it keeps its name after its last handle is closed. It
+        /// needs `SeCreatePermanentPrivilege`. The `windows` crate exposes only its counterpart,
+        /// `NtMakeTemporaryObject`.
+        pub fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
+    }
 }
