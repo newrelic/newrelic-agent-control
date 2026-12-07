@@ -8,6 +8,7 @@ use job_object::{
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::SystemServices::{
@@ -172,8 +173,9 @@ impl Drop for TestJobName {
     }
 }
 
-/// Job name unique to the running test, or the case of a parametrized test, and to this test
-/// process. It is built from the name of the test thread, which libtest sets to the test path.
+/// Job name unique to each call, to the running test, or the case of a parametrized test, and to
+/// this test process. It is built from the name of the test thread, which libtest sets to the test
+/// path, and a counter, so a test can ask for several.
 pub fn unique_job_name() -> JobName {
     let thread = std::thread::current();
     let test = thread
@@ -184,7 +186,21 @@ pub fn unique_job_name() -> JobName {
             |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             "_",
         );
-    JobName::try_from(format!("integration-test-{test}-{}", std::process::id())).unwrap()
+    // Counter needed because more than one job can created from the same test
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    JobName::try_from(format!(
+        "integration-test-{test}-{call}-{}",
+        std::process::id()
+    ))
+    .unwrap()
+}
+
+/// Creates the job directory if it does not exist, for the tests that create objects in it without
+/// [PermanentJobObject::new], which is what creates it. It needs `SeCreatePermanentPrivilege`.
+pub fn ensure_job_directory() {
+    let name = TestJobName::new();
+    PermanentJobObject::new(&name).unwrap();
 }
 
 /// A process tree started by [gated_cmd]: the script of its root, and how many processes it has

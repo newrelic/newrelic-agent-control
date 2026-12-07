@@ -12,8 +12,11 @@ license-file.workspace = true
 thiserror = { workspace = true }
 tracing = { workspace = true }
 windows = { workspace = true, features = [
+  "Wdk_Foundation",
+  "Wdk_Storage_FileSystem",
   "Wdk_System_SystemServices",
   "Win32_Foundation",
+  "Win32_Storage_FileSystem",
   "Win32_System_JobObjects",
   "Win32_System_SystemServices",
   "Win32_System_Threading",

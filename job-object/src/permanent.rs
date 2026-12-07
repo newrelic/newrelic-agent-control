@@ -1,37 +1,53 @@
 //! Permanent named Job Objects: they keep their name after their last handle is closed, so the
 //! processes they track can be found again by name.
 
+mod directory;
+mod directory_listing;
 mod job_name;
+mod nt;
 mod security;
 mod trust;
 
 use crate::job_handle::{JobHandle, JobObjectError};
-use security::{LocalMemory, READ_CONTROL, permanent_job_descriptor};
+use nt::{
+    JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtOpenJobObject, with_create_permanent_attributes,
+    with_open_attributes,
+};
+use security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use std::ops::Deref;
 use tracing::debug;
 use trust::{Trust, check_trust};
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_INVALID_HANDLE, ERROR_SUCCESS, GetLastError,
-    HANDLE, NTSTATUS, SetLastError,
+    HANDLE, NTSTATUS, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH,
 };
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
-use windows::Win32::System::JobObjects::{CreateJobObjectW, OpenJobObjectW};
-use windows::core::{HSTRING, Owned};
+use windows::core::Owned;
 
+pub use directory_listing::list_job_names;
 pub use job_name::{InvalidJobName, JobName};
 
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    /// Makes a named object permanent. The `windows` crate exposes only its counterpart,
-    /// `NtMakeTemporaryObject`.
-    fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
-}
-
 /// The standard `DELETE` right, needed by `NtMakeTemporaryObject` and so in the `access` of
-/// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove]. The
-/// `windows` crate only exposes it as a file access right.
+/// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove].
+///
+/// The `windows` crate defines it only as `Win32::Storage::FileSystem::DELETE`, a
+/// `FILE_ACCESS_RIGHTS`. It is redefined here as a plain `u32` to avoid enabling that large
+/// feature just for this value, and to match the `u32` access masks of the `Nt*` functions.
 pub const DELETE: u32 = 0x0001_0000;
+
+/// Opens the job directory (see [JobName]), creating it if it does not exist, and makes it
+/// permanent, so it is kept until the host reboots.
+///
+/// [PermanentJobObject::new] does the same before creating a job, so calling this first only makes
+/// a failure show up early, for example at startup.
+///
+/// It fails if an existing directory was not created by the account running this process, or if
+/// `SeCreatePermanentPrivilege` is not enabled (see [enable_privilege](crate::enable_privilege)).
+pub fn open_or_create_job_directory() -> Result<(), JobObjectError> {
+    let path = directory::directory_path();
+    directory::open_or_create(&path)
+        .map_err(|e| JobObjectError(format!("preparing directory {path}: {e}")))
+}
 
 /// Permanent named Job Object, without the "kill on job close" configuration: dropping it only
 /// closes the handle, so its processes keep running.
@@ -45,23 +61,27 @@ impl PermanentJobObject {
     /// [PermanentJobObject::terminate_processes_and_remove] is called or the host reboots. Only the
     /// account running this process and `SYSTEM` can access it.
     ///
-    /// It fails if the name is taken, so a pre-created object is never reused, or if
+    /// The job directory (see [JobName]) is created first if it does not exist, and kept until
+    /// the host reboots.
+    ///
+    /// It fails if the name is taken, so a pre-created object is never reused,
+    /// if an existing directory was not created by the account running this process, or if
     /// `SeCreatePermanentPrivilege` is not enabled.
     pub fn new(name: &JobName) -> Result<Self, JobObjectError> {
-        let descriptor = permanent_job_descriptor().map_err(|e| {
+        open_or_create_job_directory().map_err(|e| {
+            JobObjectError(format!(
+                "creating permanent JobObject {name}: directory failure: {e}"
+            ))
+        })?;
+
+        let descriptor = permanent_object_descriptor().map_err(|e| {
             JobObjectError(format!(
                 "creating permanent JobObject {name}: building security descriptor: {e}"
             ))
         })?;
-        let handle = create_new_named_job_object(name, &descriptor)
-            .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
 
-        let status = unsafe { NtMakePermanentObject(*handle) };
-        status.ok().map_err(|e| {
-            JobObjectError(format!(
-                "creating permanent JobObject {name}: making it permanent: {e}"
-            ))
-        })?;
+        let handle = create_new_permanent_job_object(name.as_ref(), &descriptor)
+            .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
 
         debug!(job_name = %name, "Permanent JobObject created");
         Ok(Self {
@@ -92,18 +112,25 @@ impl PermanentJobObject {
     ///
     /// `READ_CONTROL`, needed to verify the job, is always requested on top of `access`. If the
     /// DACL does not grant all the rights the open fails, which is an error and not a rejection.
+    ///
+    /// The handle also gets the standard `READ_CONTROL` right, to check that the job is secured as
+    /// [PermanentJobObject::new] secures it. It fails otherwise, so a job created by another
+    /// account is never adopted.
     pub fn open(name: &JobName, access: u32) -> Result<Option<Self>, JobObjectError> {
-        let wide_name = HSTRING::from(name.as_ref());
-        let handle = match unsafe { OpenJobObjectW(access | READ_CONTROL, false, &wide_name) } {
-            // Safety: the handle was just returned and is owned here.
-            Ok(handle) => unsafe { Owned::new(handle) },
-            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => {
+        let mut handle = Owned::<HANDLE>::default();
+        let status = with_open_attributes(name.as_ref(), |attributes| unsafe {
+            NtOpenJobObject(&mut *handle, access | READ_CONTROL, attributes)
+        });
+        match status {
+            // The job, or the whole job directory, does not exist.
+            STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => {
                 debug!(job_name = %name, "No JobObject to open");
                 return Ok(None);
             }
-            Err(e) => return Err(JobObjectError(format!("opening JobObject {name}: {e}"))),
-        };
-
+            status => status
+                .ok()
+                .map_err(|e| JobObjectError(format!("opening JobObject {name}: {e}")))?,
+        }
         match check_trust(*handle)
             .map_err(|e| JobObjectError(format!("verifying JobObject {name}: {e}")))?
         {
@@ -155,53 +182,39 @@ impl Deref for PermanentJobObject {
     }
 }
 
-/// Creates the job `name` with the security descriptor of permanent jobs, failing if an object
-/// with that name already exists.
-///
-/// The descriptor is set atomically at creation: setting it afterwards would leave a window in
-/// which another process could open the job with the default, permissive, DACL.
-fn create_new_named_job_object(
-    name: &JobName,
+/// Creates the permanent job at the NT `path` with the security `descriptor`, failing if the name
+/// is taken. It needs `SeCreatePermanentPrivilege`. The descriptor is set at creation, so the job
+/// is never reachable with the default DACL.
+fn create_new_permanent_job_object(
+    path: &str,
     descriptor: &LocalMemory,
 ) -> Result<Owned<HANDLE>, String> {
-    const NAME_TAKEN: &str = "name already exists";
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.as_ptr(),
-        bInheritHandle: false.into(),
-    };
-    let wide_name = HSTRING::from(name.as_ref());
-    // `CreateJobObjectW` opens the job instead if the name exists, and only reports it through the
-    // last error. It is cleared first, so a value left by an earlier call is not mistaken for it,
-    // and right before the call, so nothing in between, e.g. allocating the name, can set it.
-    unsafe { SetLastError(ERROR_SUCCESS) };
-    let created = unsafe { CreateJobObjectW(Some(&attributes), &wide_name) };
-    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let mut job = Owned::<HANDLE>::default();
+    let status = with_create_permanent_attributes(path, descriptor, |attributes| unsafe {
+        NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
+    });
+    check_job_status(status).map(|()| job)
+}
 
-    // Safety: the handle was just returned and is owned here.
-    let handle = created
-        .map(|handle| unsafe { Owned::new(handle) })
-        .map_err(|e| {
-            // An object of another type holds the name.
-            if e.code() == ERROR_INVALID_HANDLE.to_hresult() {
-                NAME_TAKEN.to_string()
-            } else {
-                e.to_string()
-            }
-        })?;
-    if existed {
-        // Dropping `handle` only closes it, so the processes of the existing job are unaffected.
-        return Err(NAME_TAKEN.to_string());
+/// Ok if the `status` of a job creation is a success, or the reason it failed.
+fn check_job_status(status: NTSTATUS) -> Result<(), String> {
+    match status {
+        // Another job, or another kind of object, holds the name.
+        STATUS_OBJECT_NAME_COLLISION | STATUS_OBJECT_TYPE_MISMATCH => {
+            Err("name already exists".to_string())
+        }
+        status => status.ok().map_err(|e| e.to_string()),
     }
-    Ok(handle)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
+    use nt::tests::{NtMakePermanentObject, with_create_temporary_attributes};
     use rstest::rstest;
-    use security::{current_user_sid, descriptor_from_sddl, permanent_job_sddl};
+    use security::{current_user_sid, descriptor_from_sddl};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
         SE_KERNEL_OBJECT,
@@ -209,29 +222,8 @@ mod tests {
     use windows::Win32::Security::{
         DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
-    use windows::Win32::System::SystemServices::{
-        JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
-    };
+    use windows::Win32::System::SystemServices::JOB_OBJECT_QUERY;
     use windows::core::PWSTR;
-
-    /// The rights [PermanentJobObject::terminate_processes_and_remove] needs. `0x0001_0000` is the
-    /// standard `DELETE` right.
-    const REMOVE_ACCESS: u32 =
-        JOB_OBJECT_QUERY | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_TERMINATE | 0x0001_0000;
-
-    #[test]
-    #[ignore = "requires SeCreateGlobalPrivilege"]
-    fn test_creating_a_job_ignores_an_already_exists_error_left_by_an_earlier_call_with_privilege()
-    {
-        let name = test_job_name();
-        // As an unrelated earlier call on this thread could leave it.
-        unsafe { SetLastError(ERROR_ALREADY_EXISTS) };
-
-        let descriptor = permanent_job_descriptor().unwrap();
-        let created = create_new_named_job_object(&name, &descriptor);
-
-        assert!(created.is_ok(), "{:?}", created.err());
-    }
 
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]
@@ -242,7 +234,7 @@ mod tests {
         let job = PermanentJobObject::new(&name).unwrap();
 
         let actual = owner_and_dacl_sddl(&job);
-        let descriptor = permanent_job_descriptor().unwrap();
+        let descriptor = permanent_object_descriptor().unwrap();
         let expected = descriptor_sddl(PSECURITY_DESCRIPTOR(descriptor.as_ptr()));
         // Windows maps the generic `GA` right to the rights of a job, so only the owner, the
         // protection and who gets access are compared.
@@ -256,7 +248,7 @@ mod tests {
     #[case::expected_descriptor(expected_sddl())]
     // Only me, no SYSTEM ACE: SYSTEM is allowed but not required.
     #[case::only_own_sid(format!("O:{0}D:P(A;;GA;;;{0})", current_user_sid().unwrap()))]
-    #[ignore = "requires SeCreateGlobalPrivilege"]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_open_adopts_trusted_descriptors_with_privilege(#[case] sddl: String) {
         let name = test_job_name();
         let _job = create_with_sddl(&name, &sddl);
@@ -289,7 +281,7 @@ mod tests {
         "O:BAD:P(A;;GA;;;SY)(A;;GA;;;{})",
         current_user_sid().unwrap()
     ))]
-    #[ignore = "requires SeCreateGlobalPrivilege"]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_open_rejects_untrusted_descriptors_with_privilege(#[case] sddl: String) {
         let name = test_job_name();
         let _job = create_with_sddl(&name, &sddl);
@@ -308,6 +300,7 @@ mod tests {
     fn test_rejected_job_is_left_untouched_with_privilege() {
         let name = test_job_name();
         let _cleanup = PermanentJobCleanup::new(&name);
+        open_or_create_job_directory().unwrap();
         let squatter = create_with_sddl(&name, &format!("{}(A;;GR;;;WD)", expected_sddl()));
         unsafe { NtMakePermanentObject(*squatter) }.ok().unwrap();
         drop(squatter);
@@ -329,7 +322,7 @@ mod tests {
     ))]
     // Empty (not null) DACL: nobody is granted any access.
     #[case::empty_dacl(format!("O:{}D:P", current_user_sid().unwrap()))]
-    #[ignore = "requires SeCreateGlobalPrivilege"]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_open_errors_when_the_dacl_denies_access_with_privilege(#[case] sddl: String) {
         let name = test_job_name();
         let _job = create_with_sddl(&name, &sddl);
@@ -337,16 +330,33 @@ mod tests {
         assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
     }
 
-    /// Creates a non-permanent JobObject `name` with the security descriptor `sddl`. It is removed
-    /// together with its last handle.
+    /// Like [create_new_permanent_job_object], but the job is temporary: it goes away with its last
+    /// handle, and no privilege is needed.
+    pub fn create_new_named_temporary_job_object(
+        path: &str,
+        descriptor: &LocalMemory,
+    ) -> Result<Owned<HANDLE>, String> {
+        let mut job = Owned::<HANDLE>::default();
+        let status =
+            with_create_temporary_attributes(path, Some(descriptor), |attributes| unsafe {
+                NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
+            });
+        check_job_status(status).map(|()| job)
+    }
+
+    /// Creates a non-permanent JobObject `name`, in the job directory, with the security
+    /// descriptor `sddl`. It is removed together with its last handle.
     fn create_with_sddl(name: &JobName, sddl: &str) -> Owned<HANDLE> {
+        open_or_create_job_directory().unwrap();
         let descriptor = descriptor_from_sddl(sddl).expect("parse SDDL");
-        create_new_named_job_object(name, &descriptor).expect("create job with SDDL")
+        create_new_named_temporary_job_object(name.as_ref(), &descriptor)
+            .expect("create job with SDDL")
     }
 
     /// The descriptor of permanent jobs: owned by this account, accessible only to it and `SYSTEM`.
     fn expected_sddl() -> String {
-        permanent_job_sddl(&current_user_sid().unwrap())
+        let user = current_user_sid().unwrap();
+        format!("O:{user}D:P(A;;GA;;;SY)(A;;GA;;;{user})")
     }
 
     /// Enables `SeCreatePermanentPrivilege` and removes the permanent job `name` when dropped,
@@ -362,10 +372,34 @@ mod tests {
         }
     }
 
+    impl PermanentJobCleanup<'_> {
+        /// Makes the job holding the name temporary, if any.
+        ///
+        /// `PermanentJobObject::open` is not used: it rejects the untrusted jobs some tests
+        /// leave behind, so they would never be removed and keep their name until reboot,
+        /// failing a later run that reuses the process id.
+        fn make_temporary(&self) -> windows::core::Result<()> {
+            let mut job = Owned::<HANDLE>::default();
+            let status = with_open_attributes(self.0.as_ref(), |attributes| unsafe {
+                NtOpenJobObject(&mut *job, DELETE, attributes)
+            });
+            match status {
+                // The test already let the name go.
+                STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => Ok(()),
+                status => status
+                    .ok()
+                    .and_then(|()| unsafe { NtMakeTemporaryObject(*job) }.ok()),
+            }
+        }
+    }
+
     impl Drop for PermanentJobCleanup<'_> {
         fn drop(&mut self) {
-            if let Ok(Some(job)) = PermanentJobObject::open(self.0, REMOVE_ACCESS) {
-                let _ = job.terminate_processes_and_remove();
+            // Panicking while another panic unwinds would abort and hide the test failure.
+            if let Err(e) = self.make_temporary()
+                && !std::thread::panicking()
+            {
+                panic!("making the test job {} temporary: {e}", self.0);
             }
         }
     }
