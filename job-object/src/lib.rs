@@ -18,4 +18,4 @@ pub use permanent::{
     open_or_create_job_directory,
 };
 pub use privileges::{PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
-pub use temporary::{OnClose, TemporaryJobObject};
+pub use temporary::TemporaryJobObject;

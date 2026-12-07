@@ -4,7 +4,7 @@
 //! so they can be found again by a later Agent Control run. Process groups let a signal reach an
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
-use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup, group_name};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use cgroup_tracker::CgroupName;
@@ -185,9 +185,7 @@ impl ProcessGroupTracker for CgroupTracker {
         agent_id: &AgentID,
         exec_id: &ExecId,
     ) -> Result<CgroupProcessGroup, ProcessGroupTrackerError> {
-        // `<agent_id>_<exec_id>`: agent ids contain no `_`, so the agent can be told apart from the
-        // executable, and the `_` keeps the name away from the names the kernel reserves.
-        let name = CgroupName::try_from(format!("{agent_id}_{exec_id}"))
+        let name = CgroupName::try_from(group_name(agent_id, exec_id))
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
         Ok(CgroupProcessGroup {
             tracker: self.0.clone(),
@@ -449,7 +447,7 @@ mod tests {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        let name = CgroupName::try_from(format!("{longest_agent_id}_{exec_id}")).unwrap();
+        let name = CgroupName::try_from(group_name(&longest_agent_id, &exec_id)).unwrap();
 
         assert_eq!(agent_id_of(&name), Some(longest_agent_id));
     }

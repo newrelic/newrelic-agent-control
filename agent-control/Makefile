@@ -32,6 +32,11 @@ test/onhost/detached-processes/integration:
 	@echo "testing-machine-id" > /tmp/machine-id
 	$(TEST_FIXTURES) cargo nextest run $(PACKAGE_SA) --test integration_tests --run-ignored only process_adoption cgroups
 
+.PHONY: test/onhost/root/lib
+test/onhost/root/lib:
+	@echo "testing-machine-id" > /tmp/machine-id
+	$(TEST_FIXTURES) cargo nextest run $(PACKAGE_SA) --lib --run-ignored only _as_root
+
 .PHONY: test/onhost/oci-registry/integration
 test/onhost/oci-registry/integration:
 	@echo "testing-machine-id" > /tmp/machine-id

@@ -350,12 +350,12 @@ fn test_removed_sub_agent_is_terminated_when_detaching() {
 }
 
 /// Given Agent Control with the experimental flag left a sub-agent process running, when a new
-/// Agent Control starts on Windows, then it does not adopt the process: it starts a new one next
-/// to it.
+/// Agent Control starts on Windows, then it does not adopt the process: it terminates it and starts
+/// a new one.
 #[test]
 #[ignore = "run by the detached-processes integration target"]
 #[cfg(target_family = "windows")]
-fn test_process_is_not_adopted_on_windows() {
+fn test_process_is_terminated_and_replaced_instead_of_adopted_on_windows() {
     let mut scenario = Scenario::new(&[Executable::sleeping()]);
     let pattern = scenario.pattern();
     scenario.start_agent_control();
@@ -365,10 +365,13 @@ fn test_process_is_not_adopted_on_windows() {
 
     retry(30, Duration::from_secs(1), || {
         let pids = find_processes_by_pattern(&pattern);
-        if pids.len() == 2 && pids.contains(&pid) {
+        if pids.len() == 1 && !pids.contains(&pid) {
             Ok(())
         } else {
-            Err(format!("expected the first process {pid} and a new one, found: {pids:?}").into())
+            Err(
+                format!("expected only a new process, not the first one {pid}, found: {pids:?}")
+                    .into(),
+            )
         }
     });
 }

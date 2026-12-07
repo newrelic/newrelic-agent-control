@@ -250,7 +250,7 @@ const INITIAL_PROCESS_ID_CAPACITY: usize = 16;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{OnClose, TemporaryJobObject};
+    use crate::TemporaryJobObject;
     use rstest::rstest;
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -262,7 +262,7 @@ mod tests {
     #[case::one_process(1)]
     #[case::beyond_initial_capacity(INITIAL_PROCESS_ID_CAPACITY + 1)]
     fn test_accounting_and_process_ids(#[case] processes: usize) {
-        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let job = TemporaryJobObject::new().unwrap();
         let children: Vec<Child> = (0..processes)
             .map(|_| {
                 let child = long_running_process();
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn test_block_new_processes_keeps_the_processes_and_the_other_limits() {
-        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let job = TemporaryJobObject::new().unwrap();
         let first = long_running_process();
         job.assign_process(&first).unwrap();
 
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn test_terminate_processes_and_wait_empties_the_job_and_blocks_new_processes() {
-        let job = TemporaryJobObject::new(OnClose::Kill).unwrap();
+        let job = TemporaryJobObject::new().unwrap();
         let mut child = long_running_process();
         job.assign_process(&child).unwrap();
 

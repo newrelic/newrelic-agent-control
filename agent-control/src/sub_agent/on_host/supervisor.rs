@@ -1126,8 +1126,25 @@ pub mod tests {
         finished
     }
 
+    #[cfg(target_family = "unix")]
     #[test]
     fn test_supervisor_exit_leaves_executable_running_when_detaching() {
+        assert_exit_leaves_executable_running_when_detaching();
+    }
+
+    // Detaching puts the executable in a permanent Job Object, which needs
+    // `SeCreatePermanentPrivilege`. Agent Control enables it at startup, which this test bypasses,
+    // so the test enables it itself.
+    #[cfg(target_family = "windows")]
+    #[test]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
+    fn test_supervisor_exit_leaves_executable_running_when_detaching_as_root() {
+        job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
+            .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
+        assert_exit_leaves_executable_running_when_detaching();
+    }
+
+    fn assert_exit_leaves_executable_running_when_detaching() {
         let dir = tempfile::tempdir().unwrap();
 
         let finished = exit_while_running(true, &dir);

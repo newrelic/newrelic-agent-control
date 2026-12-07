@@ -14,23 +14,22 @@ mod windows;
 #[cfg(target_family = "unix")]
 pub type PlatformProcessGroupTracker = unix::UnixProcessGroupTracker;
 #[cfg(target_family = "windows")]
-pub type PlatformProcessGroupTracker = windows::JobObjectProcessGroupTracker;
+pub type PlatformProcessGroupTracker = windows::WindowsProcessGroupTracker;
 
 /// The tracker of the current platform. With `detach_on_stop` the processes of an executable must
 /// survive Agent Control exiting: on Unix they are kept in cgroups, which are left in place on
-/// exit, and on Windows their Job Objects do not kill them on close. Without it the Unix
-/// processes are not tracked. A host that cannot support the tracker fails here.
+/// exit, and on Windows in permanent named Job Objects, which do not kill them on close. Without
+/// it the Unix processes are not tracked. A host that cannot support the tracker fails here.
 pub fn platform_process_group_tracker(
     detach_on_stop: bool,
 ) -> Result<PlatformProcessGroupTracker, ProcessGroupTrackerError> {
     cfg_select! {
         target_family = "windows" => {
-            let on_close = if detach_on_stop {
-                job_object::OnClose::Detach
+            if detach_on_stop {
+                Ok(windows::WindowsProcessGroupTracker::Permanent)
             } else {
-                job_object::OnClose::Kill
-            };
-            Ok(windows::JobObjectProcessGroupTracker::new(on_close))
+                Ok(windows::WindowsProcessGroupTracker::default())
+            }
         }
         target_family = "unix" => {
             if detach_on_stop {
@@ -46,6 +45,12 @@ pub fn platform_process_group_tracker(
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
+
+/// Name of the group of an executable, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
+/// Agent ids contain no `_`, so the agent can be told apart from the executable.
+fn group_name(agent_id: &AgentID, exec_id: &ExecId) -> String {
+    format!("{agent_id}_{exec_id}")
+}
 
 /// Keeps the processes of every executable in a group the operating system can kill together.
 ///

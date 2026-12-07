@@ -1,56 +1,81 @@
 //! Process tracking with Job Objects.
 
-use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup, group_name};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
-use job_object::{OnClose, TemporaryJobObject};
+use job_object::{JobHandle, JobName, PermanentJobObject, TemporaryJobObject};
 use std::process::{Child, Command};
 use std::time::Duration;
 
 /// How long a kill waits for the Job Object to have no active processes.
 const JOB_EMPTY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Keeps the processes of every executable in a Job Object of its own.
-#[derive(Debug, Clone)]
-pub struct JobObjectProcessGroupTracker {
-    on_close: OnClose,
+/// Tracker chosen at startup: permanent named Job Objects when the sub-agents are detached on stop,
+/// temporary ones that kill their processes otherwise.
+#[derive(Debug, Clone, Default)]
+pub enum WindowsProcessGroupTracker {
+    /// Nothing outlives Agent Control: the Job Objects terminate their processes when dropped.
+    #[default]
+    Temporary,
+    /// The processes of every executable are kept in a named Job Object, so they can outlive Agent
+    /// Control and be found again by name.
+    Permanent,
 }
 
-impl JobObjectProcessGroupTracker {
-    /// Creates a tracker whose Job Objects terminate or leave running their processes, according
-    /// to `on_close`, when they are dropped, or when Agent Control exits without dropping them.
-    pub fn new(on_close: OnClose) -> Self {
-        Self { on_close }
-    }
-}
-
-impl ProcessGroupTracker for JobObjectProcessGroupTracker {
+impl ProcessGroupTracker for WindowsProcessGroupTracker {
     type Group = JobObjectProcessGroup;
 
     fn group(
         &self,
         agent_id: &AgentID,
-        _exec_id: &ExecId,
+        exec_id: &ExecId,
     ) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
-        TemporaryJobObject::new(self.on_close)
-            .map(|job_object| JobObjectProcessGroup {
-                job_object,
-                agent_id: agent_id.clone(),
-            })
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        let job = match self {
+            Self::Temporary => TemporaryJobObject::new()
+                .map(Job::Temporary)
+                .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
+            Self::Permanent => {
+                let name = JobName::try_from(group_name(agent_id, exec_id))
+                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                // The job of a previous start of the executable keeps its name, e.g. after a restart.
+                PermanentJobObject::open_or_create(&name)
+                    .map(Job::Permanent)
+                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?
+            }
+        };
+        Ok(JobObjectProcessGroup {
+            job,
+            agent_id: agent_id.clone(),
+        })
     }
 
-    /// The anonymous Job Objects cannot be found again, so there are none to return.
+    /// The temporary Job Objects cannot be found again, and the permanent ones are not looked up
+    /// yet, so there are none to return.
     fn tracked_groups(&self) -> Result<Vec<JobObjectProcessGroup>, ProcessGroupTrackerError> {
         Ok(Vec::new())
     }
 }
 
-/// The Job Object of an executable. Its processes are killed when the group is dropped, unless it
-/// was created with [`OnClose::Detach`].
+/// The Job Object of an executable.
 pub struct JobObjectProcessGroup {
-    job_object: TemporaryJobObject,
+    job: Job,
     agent_id: AgentID,
+}
+
+/// A temporary Job Object terminates its processes when the group is dropped. A permanent one
+/// leaves them running, and keeps its name so they can be found again.
+enum Job {
+    Temporary(TemporaryJobObject),
+    Permanent(PermanentJobObject),
+}
+
+impl JobObjectProcessGroup {
+    fn job(&self) -> &JobHandle {
+        match &self.job {
+            Job::Temporary(job) => job,
+            Job::Permanent(job) => job,
+        }
+    }
 }
 
 impl TrackedProcessGroup for JobObjectProcessGroup {
@@ -59,15 +84,20 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
     }
 
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        self.job_object
+        self.job()
             .spawn(&mut command)
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
-        self.job_object
-            .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        match self.job {
+            Job::Temporary(job) => job
+                .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
+                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+            Job::Permanent(job) => job
+                .terminate_processes_and_remove(JOB_EMPTY_TIMEOUT)
+                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+        }
     }
 
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
@@ -96,8 +126,8 @@ mod tests {
     /// running for an hour: it only ends by being killed.
     const PING_COUNT: u32 = 3600;
 
-    fn group(on_close: OnClose) -> JobObjectProcessGroup {
-        JobObjectProcessGroupTracker::new(on_close)
+    fn group() -> JobObjectProcessGroup {
+        WindowsProcessGroupTracker::Temporary
             .group(
                 &AgentID::try_from("tracker-test").unwrap(),
                 &ExecId::try_from("exec").unwrap(),
@@ -155,23 +185,17 @@ mod tests {
     }
 
     #[rstest]
-    #[case::tree(OnClose::Kill, static_tree, 1)]
-    // Detach only affects dropping the group, so `kill` still terminates the whole tree.
-    #[case::tree_detaching_on_close(OnClose::Detach, static_tree, 1)]
-    #[case::tree_that_keeps_spawning(OnClose::Kill, spawning_tree, 10)]
-    fn kill_leaves_no_process_of_the_tree(
-        #[case] on_close: OnClose,
-        #[case] tree: fn() -> String,
-        #[case] rounds: usize,
-    ) {
+    #[case::tree(static_tree, 1)]
+    #[case::tree_that_keeps_spawning(spawning_tree, 10)]
+    fn kill_leaves_no_process_of_the_tree(#[case] tree: fn() -> String, #[case] rounds: usize) {
         for round in 0..rounds {
-            let group = group(on_close);
+            let group = group();
             let mut root = group.spawn(powershell(tree())).unwrap();
             wait_until("the tree to start", || {
-                group.job_object.accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
+                group.job().accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
 
-            let pids = group.job_object.process_ids().unwrap();
+            let pids = group.job().process_ids().unwrap();
             group.kill().unwrap();
             let _ = root.wait();
 
@@ -190,6 +214,6 @@ mod tests {
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        JobName::try_from(format!("{longest_agent_id}_{exec_id}")).unwrap();
+        JobName::try_from(group_name(&longest_agent_id, &exec_id)).unwrap();
     }
 }

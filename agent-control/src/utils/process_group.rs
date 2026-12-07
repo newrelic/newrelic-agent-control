@@ -3,7 +3,7 @@
 use std::process::{Child, Command};
 
 #[cfg(target_family = "windows")]
-use job_object::{OnClose, TemporaryJobObject};
+use job_object::TemporaryJobObject;
 
 /// Error produced while spawning, attaching to, or killing a process group.
 #[derive(thiserror::Error, Debug)]
@@ -40,8 +40,7 @@ impl ProcessGroup {
     /// job, so it runs nothing outside the group. If that fails, the child is killed.
     #[cfg(target_family = "windows")]
     pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
-        let job_object =
-            TemporaryJobObject::new(OnClose::Kill).map_err(|e| ProcessGroupError(e.to_string()))?;
+        let job_object = TemporaryJobObject::new().map_err(|e| ProcessGroupError(e.to_string()))?;
         let child = job_object
             .spawn(&mut command)
             .map_err(|e| ProcessGroupError(e.to_string()))?;
