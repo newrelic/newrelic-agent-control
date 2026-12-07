@@ -72,22 +72,22 @@ pub(super) const JOB_OBJECT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED.0
 /// It takes a closure because the attributes hold raw pointers to the UTF-16 name, which the
 /// compiler does not track. Returning them would let that name be dropped while they still point
 /// to it; calling `f` here keeps it alive for as long as the attributes are used.
-pub(super) fn with_attributes<T>(
+pub(super) fn with_attributes(
     path: &str,
     descriptor: Option<&LocalMemory>,
-    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
-) -> T {
+    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> NTSTATUS,
+) -> NTSTATUS {
     with_flags(path, descriptor, OBJ_CASE_INSENSITIVE, f)
 }
 
 /// Like [with_attributes], but the object is created permanent: it keeps its name after its last
 /// handle is closed. The kernel requires `SeCreatePermanentPrivilege` for it, and creation fails
 /// without it, so there is no moment where the object exists as temporary.
-pub(super) fn with_permanent_attributes<T>(
+pub(super) fn with_permanent_attributes(
     path: &str,
     descriptor: Option<&LocalMemory>,
-    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
-) -> T {
+    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> NTSTATUS,
+) -> NTSTATUS {
     with_flags(
         path,
         descriptor,
@@ -96,12 +96,12 @@ pub(super) fn with_permanent_attributes<T>(
     )
 }
 
-fn with_flags<T>(
+fn with_flags(
     path: &str,
     descriptor: Option<&LocalMemory>,
     flags: OBJECT_ATTRIBUTE_FLAGS,
-    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
-) -> T {
+    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> NTSTATUS,
+) -> NTSTATUS {
     let path: Vec<u16> = path.encode_utf16().collect();
     let name = unicode_string(&path);
     let attributes = OBJECT_ATTRIBUTES {
