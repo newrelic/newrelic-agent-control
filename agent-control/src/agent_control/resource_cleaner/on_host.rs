@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use thiserror::Error;
-use tracing::{debug, instrument, warn};
+use tracing::{debug, info, instrument, warn};
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_control::config::SubAgentsMap;
@@ -21,6 +21,9 @@ use crate::opamp::instance_id::storer::{InstanceIDStorer, StorerError};
 use crate::package::manager::AgentPackagesRemover;
 use crate::package::oci::package_manager::OCIPackageManagerError;
 use crate::sub_agent::on_host::managed_process::spawned_process::log_files::agent_log_dir;
+use crate::sub_agent::on_host::process_group_tracker::{
+    ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup,
+};
 use crate::values::config_repository::{ConfigRepository, ConfigRepositoryError};
 
 use super::{ResourceCleaner, ResourceCleanerError};
@@ -32,13 +35,14 @@ use super::{ResourceCleaner, ResourceCleanerError};
 /// contains, because the agent has been removed from the fleet.
 /// The same removal logic is reused at startup by [`Self::cleanup_stale_agents`] to reclaim the
 /// resources of agents removed from the fleet config while Agent Control was stopped.
-pub struct OnHostCleaner<S, C, D, P, R>
+pub struct OnHostCleaner<S, C, D, P, R, T>
 where
     S: InstanceIDStorer,
     C: ConfigRepository,
     D: DirectoryManager,
     P: AgentPackagesRemover,
     R: AgentTypeRegistry,
+    T: ProcessGroupTracker,
 {
     instance_id_storer: Arc<S>,
     config_repo: Arc<C>,
@@ -49,15 +53,17 @@ where
     package_remover: Arc<P>,
     registry: Arc<R>,
     shared_filesystem_base: PathBuf,
+    process_group_tracker: T,
 }
 
-impl<S, C, D, P, R> OnHostCleaner<S, C, D, P, R>
+impl<S, C, D, P, R, T> OnHostCleaner<S, C, D, P, R, T>
 where
     S: InstanceIDStorer,
     C: ConfigRepository,
     D: DirectoryManager,
     P: AgentPackagesRemover,
     R: AgentTypeRegistry,
+    T: ProcessGroupTracker,
 {
     /// Builds a cleaner delegating to the given instance-id storer, config repository and package
     /// remover, and resolving shared-filesystem paths through the agent type registry.
@@ -72,6 +78,7 @@ where
         package_remover: Arc<P>,
         registry: Arc<R>,
         shared_filesystem_base: PathBuf,
+        process_group_tracker: T,
     ) -> Self {
         Self {
             instance_id_storer,
@@ -83,6 +90,44 @@ where
             package_remover,
             registry,
             shared_filesystem_base,
+            process_group_tracker,
+        }
+    }
+
+    /// Kills the process groups of one agent.
+    fn kill_agent_groups(&self, agent_id: &AgentID) -> Result<(), OnHostCleanerError> {
+        let agent_groups = self
+            .process_group_tracker
+            .tracked_groups()
+            .map_err(OnHostCleanerError::ProcessGroups)?
+            .into_iter()
+            .filter(|group| group.agent_id() == agent_id);
+
+        Self::kill_all(agent_groups);
+        Ok(())
+    }
+
+    /// Kills the process groups of every agent that is not in `configured`, which also catches the
+    /// processes a previous Agent Control run left behind for an agent that was removed.
+    fn kill_groups_not_in(&self, configured: &SubAgentsMap) -> Result<(), OnHostCleanerError> {
+        let removed_agent_groups = self
+            .process_group_tracker
+            .tracked_groups()
+            .map_err(OnHostCleanerError::ProcessGroups)?
+            .into_iter()
+            .filter(|group| !configured.contains_key(group.agent_id()));
+
+        Self::kill_all(removed_agent_groups);
+        Ok(())
+    }
+
+    fn kill_all(groups: impl Iterator<Item = T::Group>) {
+        for group in groups {
+            let agent_id = group.agent_id().clone();
+            info!(%agent_id, "Killing the process group of an agent no longer in the fleet config");
+            if let Err(err) = group.kill() {
+                warn!(%agent_id, %err, "Failed to kill a process group");
+            }
         }
     }
 
@@ -128,6 +173,9 @@ where
 
     /// Cleans up everything left behind by agents that are not present in the provided [SubAgentsMap].
     pub fn cleanup_stale_agents(&self, configured: &SubAgentsMap) {
+        if let Err(err) = self.kill_groups_not_in(configured) {
+            warn!(%err, "Failed to kill the process groups of agents no longer in fleet config");
+        }
         self.purge_stale_agents(configured.keys().map(|id| id.as_str()));
         self.reconcile_shared_filesystem(configured);
     }
@@ -360,13 +408,14 @@ fn reconcile_shared_dir(
     Ok(())
 }
 
-impl<S, C, D, P, R> ResourceCleaner for OnHostCleaner<S, C, D, P, R>
+impl<S, C, D, P, R, T> ResourceCleaner for OnHostCleaner<S, C, D, P, R, T>
 where
     S: InstanceIDStorer,
     C: ConfigRepository,
     D: DirectoryManager,
     P: AgentPackagesRemover,
     R: AgentTypeRegistry,
+    T: ProcessGroupTracker,
 {
     #[instrument(skip_all, name = "agent_resource_clean", fields(%agent_id))]
     fn on_agent_removed(
@@ -378,6 +427,7 @@ where
         if agent_id == &AgentID::AgentControl {
             return Err(OnHostCleanerError::AgentControlId.into());
         }
+        self.kill_agent_groups(agent_id)?;
         self.remove_agent_resources(agent_id)?;
         self.remove_orphaned_shared_paths(agent_type, active_agents)?;
         Ok(())
@@ -436,6 +486,9 @@ pub enum OnHostCleanerError {
         #[source]
         source: std::io::Error,
     },
+    /// Failed to kill the process group of an agent.
+    #[error("failed to kill agent process groups: {0}")]
+    ProcessGroups(#[source] ProcessGroupTrackerError),
     /// Failed to remove the agent's installed packages.
     #[error("failed to remove agent packages: {0}")]
     Packages(#[source] OCIPackageManagerError),
@@ -485,6 +538,9 @@ mod tests {
     use crate::agent_type::registry::tests::MockAgentTypeRegistry;
     use crate::opamp::instance_id::storer::tests::MockInstanceIDStorer;
     use crate::package::manager::tests::MockAgentPackagesRemover;
+    use crate::sub_agent::on_host::process_group_tracker::tests::{
+        CountingProcessGroupTracker, TestProcessGroupTracker, test_process_group_tracker,
+    };
     use crate::values::config_repository::tests::MockConfigRepository;
     use ::fs::directory_manager::mock::MockDirectoryManager;
     use mockall::predicate;
@@ -549,6 +605,7 @@ mod tests {
         MockDirectoryManager,
         MockAgentPackagesRemover,
         MockAgentTypeRegistry,
+        TestProcessGroupTracker,
     > {
         OnHostCleaner::new(
             Arc::new(MockInstanceIDStorer::new()),
@@ -560,6 +617,7 @@ mod tests {
             Arc::new(MockAgentPackagesRemover::new()),
             Arc::new(registry),
             shared_base,
+            test_process_group_tracker(),
         )
     }
 
@@ -590,6 +648,7 @@ mod tests {
         MockDirectoryManager,
         MockAgentPackagesRemover,
         MockAgentTypeRegistry,
+        TestProcessGroupTracker,
     > {
         OnHostCleaner::new(
             Arc::new(MockInstanceIDStorer::new()),
@@ -601,6 +660,7 @@ mod tests {
             Arc::new(MockAgentPackagesRemover::new()),
             Arc::new(registry),
             shared_base(),
+            test_process_group_tracker(),
         )
     }
 
@@ -643,6 +703,7 @@ mod tests {
         MockDirectoryManager,
         MockAgentPackagesRemover,
         MockAgentTypeRegistry,
+        TestProcessGroupTracker,
     > {
         OnHostCleaner::new(
             Arc::new(instance_id_storer),
@@ -654,6 +715,7 @@ mod tests {
             Arc::new(package_remover),
             Arc::new(no_shared_registry()),
             shared_base(),
+            test_process_group_tracker(),
         )
     }
 
@@ -1558,8 +1620,159 @@ mod tests {
             Arc::new(package_remover),
             Arc::new(registry),
             shared_base(),
+            test_process_group_tracker(),
         )
         .on_agent_type_replaced(&id, &old_type, &new_type, &SubAgentsMap::default())
         .expect("type replacement must succeed");
+    }
+
+    fn counting_tracker(agents: &[&str]) -> CountingProcessGroupTracker {
+        CountingProcessGroupTracker::tracking(agents.iter().map(|id| agent_id(id)).collect())
+    }
+
+    /// A cleaner whose collaborators accept every cleanup, so a test looks only at the groups
+    /// killed through the tracker.
+    fn cleaner_accepting_cleanup(
+        tracker: CountingProcessGroupTracker,
+    ) -> OnHostCleaner<
+        MockInstanceIDStorer,
+        MockConfigRepository,
+        MockDirectoryManager,
+        MockAgentPackagesRemover,
+        MockAgentTypeRegistry,
+        CountingProcessGroupTracker,
+    > {
+        let mut instance_id_storer = MockInstanceIDStorer::new();
+        instance_id_storer.expect_delete().returning(|_| Ok(()));
+        let mut config_repo = MockConfigRepository::new();
+        config_repo.expect_delete_remote().returning(|_| Ok(()));
+        let mut dir_manager = MockDirectoryManager::new();
+        dir_manager.expect_list().returning(|_| Ok(Vec::new()));
+        dir_manager.expect_delete().returning(|_| Ok(()));
+        let mut package_remover = MockAgentPackagesRemover::new();
+        package_remover.expect_remove().returning(|_| Ok(()));
+        OnHostCleaner::new(
+            Arc::new(instance_id_storer),
+            Arc::new(config_repo),
+            fs_base(),
+            fleet_base(),
+            log_base(),
+            Arc::new(dir_manager),
+            Arc::new(package_remover),
+            Arc::new(no_shared_registry()),
+            shared_base(),
+            tracker,
+        )
+    }
+
+    fn sorted(mut agent_ids: Vec<AgentID>) -> Vec<AgentID> {
+        agent_ids.sort_by_key(|id| id.to_string());
+        agent_ids
+    }
+
+    #[test]
+    fn on_agent_removed_kills_every_group_of_the_removed_agent_only() {
+        let tracker = counting_tracker(&["agent-a", "agent-b", "agent-a"]);
+        let cleaner = cleaner_accepting_cleanup(tracker.clone());
+
+        cleaner
+            .on_agent_removed(
+                &agent_id("agent-a"),
+                &any_type_id(),
+                &SubAgentsMap::default(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            tracker.killed_agent_ids(),
+            vec![agent_id("agent-a"), agent_id("agent-a")]
+        );
+    }
+
+    #[test]
+    fn on_agent_removed_kills_nothing_for_an_agent_without_groups() {
+        let tracker = counting_tracker(&["agent-b"]);
+        let cleaner = cleaner_accepting_cleanup(tracker.clone());
+
+        cleaner
+            .on_agent_removed(
+                &agent_id("agent-a"),
+                &any_type_id(),
+                &SubAgentsMap::default(),
+            )
+            .unwrap();
+
+        assert_eq!(tracker.kills(), 0);
+    }
+
+    /// A group that cannot be killed does not stop the other groups from being killed, nor the
+    /// agent's resources from being removed: the failure is logged.
+    #[test]
+    fn on_agent_removed_goes_on_when_a_group_cannot_be_killed() {
+        let tracker = counting_tracker(&["agent-a", "agent-a"]);
+        tracker.fail_kills();
+        let cleaner = cleaner_accepting_cleanup(tracker.clone());
+
+        cleaner
+            .on_agent_removed(
+                &agent_id("agent-a"),
+                &any_type_id(),
+                &SubAgentsMap::default(),
+            )
+            .unwrap();
+
+        assert_eq!(tracker.kills(), 2);
+    }
+
+    #[test]
+    fn cleanup_stale_agents_kills_the_groups_of_unconfigured_agents() {
+        let tracker = counting_tracker(&["agent-a", "agent-b", "agent-c"]);
+        let cleaner = cleaner_accepting_cleanup(tracker.clone());
+        let configured = configured(&[("agent-b", "newrelic/com.example.foo:0.0.1")]);
+
+        cleaner.cleanup_stale_agents(&configured);
+
+        assert_eq!(
+            sorted(tracker.killed_agent_ids()),
+            vec![agent_id("agent-a"), agent_id("agent-c")]
+        );
+    }
+
+    #[test]
+    fn cleanup_stale_agents_keeps_the_groups_of_configured_agents() {
+        let tracker = counting_tracker(&["agent-a"]);
+        let cleaner = cleaner_accepting_cleanup(tracker.clone());
+        let configured = configured(&[("agent-a", "newrelic/com.example.foo:0.0.1")]);
+
+        cleaner.cleanup_stale_agents(&configured);
+
+        assert_eq!(tracker.kills(), 0);
+    }
+
+    /// A group that cannot be killed does not stop the rest of the startup cleanup: the agent
+    /// directories are still listed.
+    #[test]
+    fn cleanup_stale_agents_goes_on_when_a_group_cannot_be_killed() {
+        let tracker = counting_tracker(&["agent-a"]);
+        tracker.fail_kills();
+        let mut dir_manager = MockDirectoryManager::new();
+        dir_manager
+            .expect_list()
+            .times(2)
+            .returning(|_| Ok(Vec::new()));
+        let cleaner = OnHostCleaner::new(
+            Arc::new(MockInstanceIDStorer::new()),
+            Arc::new(MockConfigRepository::new()),
+            fs_base(),
+            fleet_base(),
+            log_base(),
+            Arc::new(dir_manager),
+            Arc::new(MockAgentPackagesRemover::new()),
+            Arc::new(no_shared_registry()),
+            shared_base(),
+            tracker,
+        );
+
+        cleaner.cleanup_stale_agents(&SubAgentsMap::default());
     }
 }

@@ -208,6 +208,31 @@ fn kill_and_remove_removes_descendant_cgroups(#[case] version: CgroupVersion) {
 #[case::v2(CgroupVersion::V2)]
 #[case::v1(CgroupVersion::V1)]
 #[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
+fn list_returns_populated_and_empty_cgroups(#[case] version: CgroupVersion) {
+    let base = TestBase::new(version);
+    let populated = base.cgroup("populated");
+    let empty = base.cgroup("empty");
+    let mut child = base.spawn(&populated, PAIR_SCRIPT);
+    base.wait_for_members(&populated, 2);
+    base.tracker()
+        .cgroup(&empty)
+        .prepare(&mut Command::new("true"))
+        .unwrap();
+
+    let names = base.tracker().list().unwrap();
+
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&populated));
+    assert!(names.contains(&empty));
+    base.tracker().cgroup(&populated).kill_and_remove().unwrap();
+    base.tracker().cgroup(&empty).kill_and_remove().unwrap();
+    child.wait().unwrap();
+}
+
+#[rstest]
+#[case::v2(CgroupVersion::V2)]
+#[case::v1(CgroupVersion::V1)]
+#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
 fn populated_cgroup_cannot_be_removed(#[case] version: CgroupVersion) {
     let base = TestBase::new(version);
     let name = base.cgroup("pair");

@@ -62,10 +62,16 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
         agent_id: &AgentID,
         exec_id: &str,
     ) -> Result<Self::Group, ProcessGroupTrackerError>;
+
+    /// Gets all groups ever created with [`Self::group`] that still exist.
+    fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
 }
 
 /// The processes of one executable, kept together by the operating system.
 pub trait TrackedProcessGroup {
+    /// The agent the group was created for.
+    fn agent_id(&self) -> &AgentID;
+
     /// Starts the command as a member of the group.
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
 
@@ -89,6 +95,11 @@ pub mod tests {
     use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[cfg(target_family = "unix")]
+    use std::os::unix::process::CommandExt;
 
     /// Tracker the tests that do not exercise tracking run with.
     pub type TestProcessGroupTracker = PlatformProcessGroupTracker;
@@ -129,125 +140,158 @@ pub mod tests {
         ) -> Result<Self::Group, ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
         }
+
+        fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError> {
+            Ok(Vec::new())
+        }
     }
 
     pub fn tracker_error(message: &str) -> ProcessGroupTrackerError {
         ProcessGroupTrackerError(message.to_string())
     }
 
-    #[cfg(target_family = "unix")]
-    pub use counting::{CountingProcessGroup, CountingProcessGroupTracker, Leadership};
+    /// What the groups of a [`CountingProcessGroupTracker`] answer to `is_leader`.
+    #[derive(Clone, Copy, Default)]
+    pub enum Leadership {
+        #[default]
+        NotSupported,
+        Fails,
+        Is(bool),
+        /// The pid is the leader while a process with that pid exists.
+        #[cfg(target_family = "unix")]
+        WhileProcessExists,
+    }
 
-    #[cfg(target_family = "unix")]
-    mod counting {
-        use super::*;
-        use nix::errno::Errno;
-        use nix::sys::signal::kill;
-        use nix::unistd::Pid;
-        use std::os::unix::process::CommandExt;
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    /// Tracker whose groups spawn the command as it is and count how many times they are killed.
+    /// They adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
+    #[derive(Clone, Default)]
+    pub struct CountingProcessGroupTracker {
+        kills: Arc<AtomicUsize>,
+        killed_agent_ids: Arc<Mutex<Vec<AgentID>>>,
+        kill_fails: Arc<AtomicBool>,
+        adopted_pid: Option<u32>,
+        leadership: Leadership,
+        tracked_agent_ids: Vec<AgentID>,
+    }
 
-        /// What the groups of a [`CountingProcessGroupTracker`] answer to `is_leader`.
-        #[derive(Clone, Copy, Default)]
-        pub enum Leadership {
-            #[default]
-            NotSupported,
-            Fails,
-            Is(bool),
-            /// The pid is the leader while a process with that pid exists.
-            WhileProcessExists,
+    impl CountingProcessGroupTracker {
+        pub fn with_failing_kill() -> Self {
+            let tracker = Self::default();
+            tracker.fail_kills();
+            tracker
         }
 
-        /// Tracker whose groups spawn the command as it is and count how many times they are killed.
-        /// They adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
-        #[derive(Clone, Default)]
-        pub struct CountingProcessGroupTracker {
-            kills: Arc<AtomicUsize>,
-            kill_fails: Arc<AtomicBool>,
-            adopted_pid: Option<u32>,
-            leadership: Leadership,
+        pub fn fail_kills(&self) {
+            self.kill_fails.store(true, Ordering::SeqCst);
         }
 
-        impl CountingProcessGroupTracker {
-            pub fn with_failing_kill() -> Self {
-                let tracker = Self::default();
-                tracker.fail_kills();
-                tracker
-            }
-
-            pub fn fail_kills(&self) {
-                self.kill_fails.store(true, Ordering::SeqCst);
-            }
-
-            pub fn adopting(pid: u32, leadership: Leadership) -> Self {
-                Self {
-                    adopted_pid: Some(pid),
-                    leadership,
-                    ..Self::default()
-                }
-            }
-
-            pub fn kills(&self) -> usize {
-                self.kills.load(Ordering::SeqCst)
-            }
-
-            /// Forgets the kills so far, to count only what happens after a process started.
-            pub fn reset_kills(&self) {
-                self.kills.store(0, Ordering::SeqCst);
+        pub fn adopting(pid: u32, leadership: Leadership) -> Self {
+            Self {
+                adopted_pid: Some(pid),
+                leadership,
+                ..Self::default()
             }
         }
 
-        impl ProcessGroupTracker for CountingProcessGroupTracker {
-            type Group = CountingProcessGroup;
+        /// A tracker whose `tracked_groups` are one group of each of the agents.
+        pub fn tracking(tracked_agent_ids: Vec<AgentID>) -> Self {
+            Self {
+                tracked_agent_ids,
+                ..Self::default()
+            }
+        }
 
-            fn group(
-                &self,
-                _agent_id: &AgentID,
-                _exec_id: &str,
-            ) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
-                Ok(CountingProcessGroup {
+        /// The agent of each group killed, in order.
+        pub fn killed_agent_ids(&self) -> Vec<AgentID> {
+            self.killed_agent_ids.lock().unwrap().clone()
+        }
+
+        pub fn kills(&self) -> usize {
+            self.kills.load(Ordering::SeqCst)
+        }
+
+        /// Forgets the kills so far, to count only what happens after a process started.
+        pub fn reset_kills(&self) {
+            self.kills.store(0, Ordering::SeqCst);
+        }
+    }
+
+    impl ProcessGroupTracker for CountingProcessGroupTracker {
+        type Group = CountingProcessGroup;
+
+        fn group(
+            &self,
+            agent_id: &AgentID,
+            _exec_id: &str,
+        ) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
+            Ok(CountingProcessGroup {
+                tracker: self.clone(),
+                agent_id: agent_id.clone(),
+            })
+        }
+
+        fn tracked_groups(&self) -> Result<Vec<CountingProcessGroup>, ProcessGroupTrackerError> {
+            Ok(self
+                .tracked_agent_ids
+                .iter()
+                .map(|agent_id| CountingProcessGroup {
                     tracker: self.clone(),
+                    agent_id: agent_id.clone(),
                 })
-            }
+                .collect())
+        }
+    }
+
+    pub struct CountingProcessGroup {
+        tracker: CountingProcessGroupTracker,
+        agent_id: AgentID,
+    }
+
+    impl TrackedProcessGroup for CountingProcessGroup {
+        fn agent_id(&self) -> &AgentID {
+            &self.agent_id
         }
 
-        pub struct CountingProcessGroup {
-            tracker: CountingProcessGroupTracker,
+        fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
+            #[cfg(target_family = "unix")]
+            command.process_group(0);
+            command
+                .spawn()
+                .map_err(|err| ProcessGroupTrackerError(err.to_string()))
         }
 
-        impl TrackedProcessGroup for CountingProcessGroup {
-            fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-                command
-                    .process_group(0)
-                    .spawn()
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+            self.tracker.kills.fetch_add(1, Ordering::SeqCst);
+            self.tracker
+                .killed_agent_ids
+                .lock()
+                .unwrap()
+                .push(self.agent_id.clone());
+            if self.tracker.kill_fails.load(Ordering::SeqCst) {
+                return Err(tracker_error("kill failed"));
             }
+            Ok(())
+        }
 
-            fn kill(self) -> Result<(), ProcessGroupTrackerError> {
-                self.tracker.kills.fetch_add(1, Ordering::SeqCst);
-                if self.tracker.kill_fails.load(Ordering::SeqCst) {
-                    return Err(tracker_error("kill failed"));
-                }
-                Ok(())
-            }
+        fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+            Ok(self.tracker.adopted_pid)
+        }
 
-            fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-                Ok(self.tracker.adopted_pid)
-            }
-
-            fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-                match self.tracker.leadership {
-                    Leadership::NotSupported => Err(tracker_error(
-                        "leader is not supported by the counting groups",
-                    )),
-                    Leadership::Fails => Err(tracker_error("leader lookup failed")),
-                    Leadership::Is(is_leader) => Ok(is_leader),
-                    Leadership::WhileProcessExists => match kill(Pid::from_raw(pid as i32), None) {
+        #[cfg_attr(target_family = "windows", allow(unused_variables))]
+        fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
+            match self.tracker.leadership {
+                Leadership::NotSupported => Err(tracker_error(
+                    "leader is not supported by the counting groups",
+                )),
+                Leadership::Fails => Err(tracker_error("leader lookup failed")),
+                Leadership::Is(is_leader) => Ok(is_leader),
+                #[cfg(target_family = "unix")]
+                Leadership::WhileProcessExists => {
+                    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
                         Ok(()) => Ok(true),
-                        Err(Errno::ESRCH) => Ok(false),
+                        Err(nix::errno::Errno::ESRCH) => Ok(false),
                         Err(err) => Err(tracker_error(&err.to_string())),
-                    },
+                    }
                 }
             }
         }
