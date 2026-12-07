@@ -11,7 +11,7 @@
 //! secured as this process would have created it.
 
 use super::job_name::{JOB_DIRECTORY, NAMESPACE};
-use super::nt::{NtMakePermanentObject, read_unicode_string, with_attributes};
+use super::nt::{read_unicode_string, with_attributes, with_permanent_attributes};
 use super::security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use super::trust::{Trust, check_trust};
 use windows::Wdk::Foundation::{NtQueryObject, OBJECT_INFORMATION_CLASS, OBJECT_NAME_INFORMATION};
@@ -34,8 +34,8 @@ pub(super) fn directory_path() -> String {
     format!(r"{NAMESPACE}\{JOB_DIRECTORY}")
 }
 
-/// Opens the directory at `path`, creating it if it does not exist, and makes it permanent. The
-/// handle is closed on return, as a permanent directory keeps its name without it.
+/// Opens the directory at `path`, creating it permanent if it does not exist. The handle is closed
+/// on return, as a permanent directory keeps its name without it.
 ///
 /// It fails if:
 /// - An existing object at `path` is not a directory, is a symbolic link, or is not secured as
@@ -43,11 +43,7 @@ pub(super) fn directory_path() -> String {
 /// - `SeCreatePermanentPrivilege` is not enabled.
 pub(super) fn open_or_create(path: &str) -> Result<(), String> {
     let directory = open_or_create_unchecked(path)?;
-    // Checked before making it permanent, so a directory created by someone else is never made so.
-    check(*directory, path)?;
-    unsafe { NtMakePermanentObject(*directory) }
-        .ok()
-        .map_err(|e| format!("making it permanent: {e}"))
+    check(*directory, path)
 }
 
 /// Opens the existing directory at `path`, returning `None` if it does not exist. It fails if the
@@ -63,9 +59,8 @@ pub(super) fn open_directory_at(path: &str) -> Result<Option<Owned<HANDLE>>, Str
 
 /// Opens the directory at `path`, or creates it if nothing has that name.
 ///
-/// Another process or thread can create the directory between the open and the create, and that
-/// directory can go away before it is made permanent, so the open and the create are both retried
-/// once.
+/// Another process or thread can create the directory between the open and the create, and a
+/// temporary one can go away in between, so the open and the create are both retried once.
 fn open_or_create_unchecked(path: &str) -> Result<Owned<HANDLE>, String> {
     let descriptor =
         permanent_object_descriptor().map_err(|e| format!("building security descriptor: {e}"))?;
@@ -102,10 +97,11 @@ fn open_unchecked(path: &str) -> Result<Option<Owned<HANDLE>>, String> {
 
 /// Creates the directory at `path` secured by `descriptor`, or returns `None` if the name is
 /// taken. The descriptor is set at creation, so the directory is never reachable with the default
-/// DACL. It is temporary until made permanent.
+/// DACL. The directory is permanent from creation, which the kernel only allows with
+/// `SeCreatePermanentPrivilege`.
 fn create_with(path: &str, descriptor: &LocalMemory) -> Result<Option<Owned<HANDLE>>, String> {
     let mut directory = Owned::<HANDLE>::default();
-    let status = with_attributes(path, Some(descriptor), |attributes| unsafe {
+    let status = with_permanent_attributes(path, Some(descriptor), |attributes| unsafe {
         NtCreateDirectoryObject(&mut *directory, ACCESS, attributes)
     });
     match status {
@@ -222,7 +218,7 @@ pub(super) mod tests {
     #[case::allowing_others("D:P(A;;GA;;;{user})(A;;GA;;;WD)", "ACE 1 targets an unexpected SID")]
     #[case::no_dacl("D:NO_ACCESS_CONTROL", "missing DACL")]
     #[ignore = "requires SeCreatePermanentPrivilege"]
-    fn test_refuses_a_directory_secured_otherwise_and_leaves_it_temporary_with_privilege(
+    fn test_refuses_a_directory_secured_otherwise_with_privilege(
         #[case] dacl: &str,
         #[case] expected: &str,
     ) {
@@ -230,16 +226,21 @@ pub(super) mod tests {
         let user = current_user_sid().unwrap();
         let sddl = format!("O:{user}{}", dacl.replace("{user}", &user));
         // As another account could create it first. The handle keeps the temporary directory.
-        let squatter = create_with(&path, &descriptor_from_sddl(&sddl).unwrap())
-            .unwrap()
-            .unwrap();
+        let _squatter = create_temporary(&path, &descriptor_from_sddl(&sddl).unwrap());
 
         assert_eq!(open_or_create(&path).unwrap_err(), expected);
         assert_eq!(open_directory_at(&path).unwrap_err(), expected);
+    }
 
-        // It was refused before being made permanent, so it goes away with its last handle.
-        drop(squatter);
-        assert_matches!(open_directory_at(&path), Ok(None));
+    /// A temporary directory at `path` secured by `descriptor`, kept while the handle is open.
+    fn create_temporary(path: &str, descriptor: &LocalMemory) -> Owned<HANDLE> {
+        let mut directory = Owned::<HANDLE>::default();
+        with_attributes(path, Some(descriptor), |attributes| unsafe {
+            NtCreateDirectoryObject(&mut *directory, ACCESS, attributes)
+        })
+        .ok()
+        .unwrap();
+        directory
     }
 
     #[test]

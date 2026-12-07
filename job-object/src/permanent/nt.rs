@@ -23,6 +23,7 @@ unsafe extern "system" {
     /// Makes a named object permanent, so it keeps its name after its last handle is closed. It
     /// needs `SeCreatePermanentPrivilege`. The `windows` crate exposes only its counterpart,
     /// `NtMakeTemporaryObject`.
+    #[cfg(test)]
     pub(super) fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
 
     /// Creates the job named by `attributes` and stores a handle to it in `handle`, opened with
