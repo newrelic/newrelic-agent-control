@@ -181,6 +181,7 @@ impl Templateable for OnHost {
 mod tests {
     use super::*;
     use crate::agent_type::agent_attributes::AgentAttributes;
+    use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::agent_type::runtime_config::on_host::executable::{Args, Env};
     use crate::agent_type::runtime_config::on_host::package::{Download, Oci};
     use crate::agent_type::runtime_config::restart_policy::{
@@ -497,7 +498,7 @@ restart_policy:
     #[test]
     fn test_replacer() {
         let exec = Executable {
-            id: "otelcol".to_string(),
+            id: exec_id("otelcol"),
             path: TemplateableValue::from_template("${nr-var:bin}/otelcol".to_string()),
             args: Args(vec![
                 TemplateableValue::from_template("--verbose".to_string()),
@@ -562,7 +563,7 @@ restart_policy:
         let exec_actual = exec.template_with(&normalized_values).unwrap();
 
         let exec_expected = executable::rendered::Executable {
-            id: "otelcol".to_string(),
+            id: exec_id("otelcol"),
             path: "/etc/otelcol".to_string(),
             args: executable::rendered::Args(vec![
                 "--verbose".to_string(),
@@ -587,7 +588,7 @@ restart_policy:
     #[test]
     fn test_replacer_two_same() {
         let exec = Executable {
-            id: "otelcol".to_string(),
+            id: exec_id("otelcol"),
             path: TemplateableValue::from_template("${nr-var:bin}/otelcol".to_string()),
             args: Args(vec![
                 TemplateableValue::from_template("--verbose".to_string()),
@@ -648,7 +649,7 @@ restart_policy:
         let exec_actual = exec.template_with(&normalized_values).unwrap();
 
         let exec_expected = executable::rendered::Executable {
-            id: "otelcol".to_string(),
+            id: exec_id("otelcol"),
             path: "/etc/otelcol".to_string(),
             args: executable::rendered::Args(vec![
                 "--verbose".to_string(),
@@ -704,7 +705,7 @@ restart_policy:
         ]);
 
         let input = Executable {
-            id: "myapp".to_string(),
+            id: exec_id("myapp"),
             path: TemplateableValue::from_template("${nr-var:path}".to_string()),
             args: Args(vec![TemplateableValue::from_template(
                 "${nr-var:args}".to_string(),
@@ -731,7 +732,7 @@ restart_policy:
             },
         };
         let expected_output = executable::rendered::Executable {
-            id: "myapp".to_string(),
+            id: exec_id("myapp"),
             path: "/usr/bin/myapp".to_string(),
             args: executable::rendered::Args(vec!["--my_arg".to_string()]),
             env: executable::rendered::Env(HashMap::from([(
@@ -774,7 +775,7 @@ executables:
         // will be spawned by the supervisor).
         let default_on_host = OnHost {
             executables: vec![Executable {
-                id: "otelcol".to_string(),
+                id: exec_id("otelcol"),
                 path: TemplateableValue::from_template("${nr-var:bin}/otelcol".to_string()),
                 args: Args(vec![
                     TemplateableValue::from_template("-c".to_string()),
@@ -839,6 +840,26 @@ executables:
                 .to_string()
                 .contains("Duplicate executable ID found: otelcol")
         );
+    }
+
+    #[rstest::rstest]
+    #[case::uppercase("Bad-Id")]
+    #[case::underscore("bad_id")]
+    #[case::templated("${nr-var:id}")]
+    fn executable_with_invalid_id_fails_to_parse(#[case] id: &str) {
+        let yaml = format!(
+            r#"
+executables:
+  - id: "{id}"
+    path: /bin/true
+"#
+        );
+
+        let err = serde_saphyr::from_str::<OnHost>(&yaml)
+            .unwrap_err()
+            .to_string();
+
+        assert!(err.contains("executable id"), "unexpected error: {err}");
     }
 
     pub const AGENT_GIVEN_YAML: &str = r#"

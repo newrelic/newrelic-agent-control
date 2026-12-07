@@ -143,6 +143,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
+    use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroup, CountingProcessGroupTracker, Leadership,
@@ -159,7 +160,7 @@ mod tests {
         bin: &str,
         args: &[&str],
     ) -> SupervisedProcess<<PlatformProcessGroupTracker as ProcessGroupTracker>::Group> {
-        let executable = ExecutableData::new("test".to_string(), bin.to_string())
+        let executable = ExecutableData::new(exec_id("test"), bin.to_string())
             .with_args(args.iter().map(|arg| arg.to_string()).collect());
         SupervisedProcess::start(
             &PlatformProcessGroupTracker::default(),
@@ -232,7 +233,7 @@ mod tests {
             &AgentID::AgentControl,
             &ExecutableData {
                 shutdown_timeout: Duration::from_millis(200),
-                ..ExecutableData::new("test".to_string(), "sleep".to_string())
+                ..ExecutableData::new(exec_id("test"), "sleep".to_string())
             },
             None,
         )

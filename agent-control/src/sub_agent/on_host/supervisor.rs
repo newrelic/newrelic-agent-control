@@ -6,6 +6,7 @@ use crate::agent_control::defaults::{
     OPAMP_AGENT_VERSION_ATTRIBUTE_KEY, OPAMP_PACKAGE_VERSION_ATTRIBUTE_KEY_PREFIX,
 };
 use crate::agent_type::runtime_config::health_config::rendered::OnHostHealthConfig;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::filesystem::rendered::{
     FileSystem, FileSystemEntriesError, SharedFileSystem,
 };
@@ -583,7 +584,7 @@ fn wait_exit<G: TrackedProcessGroup>(
     healthy_publish_delay: Duration,
     health_handler: Option<&HealthHandler>,
     agent_id: &AgentID,
-    exec_id: &str,
+    exec_id: &ExecId,
 ) -> Result<WaitOutcome, CommandError> {
     info!(%agent_id, %exec_id, "Waiting for executable to complete or be cancelled");
     let deadline = Instant::now() + healthy_publish_delay;
@@ -644,7 +645,7 @@ fn wait_restart(
     step: u32,
     stop_consumer: &EventConsumer<CancellationMessage>,
     agent_id: &AgentID,
-    exec_id: &str,
+    exec_id: &ExecId,
 ) -> bool {
     let max_retries = restart_policy.backoff.max_retries();
     info!(%agent_id, %exec_id, "Waiting for restart policy backoff");
@@ -711,9 +712,9 @@ struct HealthHandler {
 }
 
 impl HealthHandler {
-    fn new(id: String, health_publisher: EventPublisher<(String, HealthWithStartTime)>) -> Self {
+    fn new(id: ExecId, health_publisher: EventPublisher<(String, HealthWithStartTime)>) -> Self {
         Self {
-            id,
+            id: id.into(),
             health_publisher,
             time: SystemTime::now(),
         }
@@ -751,6 +752,7 @@ pub mod tests {
     use crate::agent_type::runtime_config::health_config::HealthCheckTimeout;
     use crate::agent_type::runtime_config::health_config::rendered::OnHostHealthCheckDefinition;
     use crate::agent_type::runtime_config::on_host::executable::rendered::{Args, Env, Executable};
+    use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::agent_type::runtime_config::on_host::filesystem::FileSystem as ParsedFileSystem;
     use crate::agent_type::runtime_config::on_host::package::rendered::{
         Download, Oci, Package, Repository, Version,
@@ -864,7 +866,7 @@ pub mod tests {
 
     #[derive(Clone, Deserialize)]
     struct TextExecutableData {
-        id: String,
+        id: ExecId,
         path: String,
         #[serde(default)]
         args: Vec<String>,
@@ -983,7 +985,7 @@ pub mod tests {
             ready.display(),
         );
         let executable_data = vec![
-            ExecutableData::new("graceful".to_string(), "sh".to_string())
+            ExecutableData::new(exec_id("graceful"), "sh".to_string())
                 .with_args(vec!["-c".to_string(), script]),
         ];
 
@@ -1090,7 +1092,7 @@ pub mod tests {
             ),
         };
         let executable_data =
-            vec![ExecutableData::new("exiting".to_string(), bin.to_string()).with_args(args)];
+            vec![ExecutableData::new(exec_id("exiting"), bin.to_string()).with_args(args)];
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("exit-agent").unwrap(),
@@ -1182,9 +1184,8 @@ pub mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let executable_data = vec![
-            ExecutableData::new("long-running".to_string(), "cmd".to_string()).with_args(args),
-        ];
+        let executable_data =
+            vec![ExecutableData::new(exec_id("long-running"), "cmd".to_string()).with_args(args)];
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("kill-stop-agent").unwrap(),
@@ -1583,7 +1584,7 @@ declared-dir:
                 .to_vec(),
         );
         let executables = vec![
-            ExecutableData::new("counter".to_string(), bin.to_string())
+            ExecutableData::new(exec_id("counter"), bin.to_string())
                 .with_args(args)
                 .with_restart_policy(RestartPolicy::new(BackoffStrategy::Fixed(backoff))),
         ];
@@ -1781,9 +1782,9 @@ declared-dir:
     #[test]
     fn test_wait_exit_stops_the_executable_when_the_cancellation_channel_disconnects() {
         let exec_data = cfg_select! {
-            target_family = "unix" => ExecutableData::new("sleep".to_owned(), "sleep".to_owned())
+            target_family = "unix" => ExecutableData::new(exec_id("sleep"), "sleep".to_owned())
                 .with_args(vec!["30".to_owned()]),
-            target_family = "windows" => ExecutableData::new("ping".to_owned(), "ping".to_owned())
+            target_family = "windows" => ExecutableData::new(exec_id("ping"), "ping".to_owned())
                 .with_args(vec!["-n".to_owned(), "30".to_owned(), "127.0.0.1".to_owned()]),
         };
         let agent_id = AgentID::AgentControl;
@@ -1813,10 +1814,10 @@ declared-dir:
     #[test]
     fn test_wait_on_exit_publish_healthy_once() {
         #[cfg(target_family = "unix")]
-        let exec_data = ExecutableData::new("sleep".to_owned(), "sleep".to_owned())
+        let exec_data = ExecutableData::new(exec_id("sleep"), "sleep".to_owned())
             .with_args(vec!["3".to_owned()]);
         #[cfg(target_family = "windows")]
-        let exec_data = ExecutableData::new("sleep".to_owned(), "timeout".to_owned())
+        let exec_data = ExecutableData::new(exec_id("sleep"), "timeout".to_owned())
             .with_args(vec!["/T".to_owned(), "3".to_owned(), "/NOBREAK".to_owned()]);
 
         let agent_id = AgentID::AgentControl;
@@ -1864,7 +1865,7 @@ declared-dir:
         use std::os::unix::process::ExitStatusExt;
         use std::process::ExitStatus;
 
-        let exec_data = ExecutableData::new("sleep".to_owned(), "sleep".to_owned());
+        let exec_data = ExecutableData::new(exec_id("sleep"), "sleep".to_owned());
         let (health_publisher, health_consumer) = pub_sub();
         let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);
         // Raw wait status 9: terminated by SIGKILL, e.g. by the OOM killer, so there is no exit code
@@ -1885,7 +1886,7 @@ declared-dir:
 
     #[test]
     fn test_handle_exit_treats_an_unknown_exit_as_a_failure() {
-        let exec_data = ExecutableData::new("sleep".to_owned(), "sleep".to_owned());
+        let exec_data = ExecutableData::new(exec_id("sleep"), "sleep".to_owned());
         let (health_publisher, health_consumer) = pub_sub();
         let health_handler = HealthHandler::new(exec_data.id.clone(), health_publisher);
 
@@ -1927,7 +1928,7 @@ declared-dir:
     #[test]
     fn test_no_health_config_creates_no_health_checker_nor_publisher() {
         let agent = build_supervisor_without_health(ExecutableData::new(
-            "echo-process".to_owned(),
+            exec_id("echo-process"),
             "echo".to_owned(),
         ));
         let (sub_agent_internal_publisher, _consumer) = pub_sub();
@@ -1961,10 +1962,10 @@ declared-dir:
     #[test]
     fn test_wait_on_exit_no_publish() {
         #[cfg(target_family = "unix")]
-        let exec_data = ExecutableData::new("ls".to_owned(), "ls".to_owned())
+        let exec_data = ExecutableData::new(exec_id("ls"), "ls".to_owned())
             .with_args(vec!["non-existent-path".to_owned()]);
         #[cfg(target_family = "windows")]
-        let exec_data = ExecutableData::new("cmd".to_owned(), "cmd".to_owned()).with_args(vec![
+        let exec_data = ExecutableData::new(exec_id("cmd"), "cmd".to_owned()).with_args(vec![
             "/C".to_owned(),
             "dir".to_owned(),
             "non-existent-path".to_owned(),
@@ -2008,7 +2009,7 @@ declared-dir:
         };
 
         let exec_data_1 = ExecutableData {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             bin: echo_cmd.to_string(),
             args: args_1,
             env: HashMap::new(),
@@ -2058,7 +2059,7 @@ declared-dir:
         };
 
         let executable_rendered = Executable {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             path: echo_cmd.to_string(),
             args: Args(args_2),
             env: Env(HashMap::new()),
@@ -2215,7 +2216,7 @@ declared-dir:
         };
 
         let exec_data_1 = ExecutableData {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             bin: echo_cmd.to_string(),
             args: args_1,
             env: HashMap::new(),
@@ -2265,7 +2266,7 @@ declared-dir:
         };
 
         let executable_rendered = Executable {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             path: echo_cmd.to_string(),
             args: Args(args_2),
             env: Env(HashMap::new()),
@@ -2348,7 +2349,7 @@ declared-dir:
         };
 
         let exec_data_1 = ExecutableData {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             bin: echo_cmd.to_string(),
             args: args_1,
             env: HashMap::new(),
@@ -2398,7 +2399,7 @@ declared-dir:
         };
 
         let executable_rendered = Executable {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             path: echo_cmd.to_string(),
             args: Args(args_2),
             env: Env(HashMap::new()),
@@ -2543,7 +2544,7 @@ declared-dir:
         };
 
         let exec_data_1 = ExecutableData {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             bin: echo_cmd.to_string(),
             args: args_1,
             env: HashMap::new(),
@@ -2590,7 +2591,7 @@ declared-dir:
         };
 
         let executable_rendered = Executable {
-            id: "echo-agent".to_string(),
+            id: exec_id("echo-agent"),
             path: echo_cmd.to_string(),
             args: Args(args_2),
             env: Env(HashMap::new()),

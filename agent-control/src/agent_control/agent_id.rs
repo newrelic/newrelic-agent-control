@@ -6,7 +6,7 @@ use std::fmt::Display;
 use std::path::Path;
 use thiserror::Error;
 
-const AGENT_ID_MAX_LENGTH: usize = 32;
+pub(crate) const AGENT_ID_MAX_LENGTH: usize = 32;
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Clone, Hash, Eq)]
 #[serde(try_from = "String")]
