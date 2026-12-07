@@ -34,10 +34,13 @@ pub(super) fn directory_path() -> String {
     format!(r"{NAMESPACE}\{JOB_DIRECTORY}")
 }
 
-/// Opens the directory at `path`, creating it if it does not exist, and makes it permanent. It
-/// fails if an existing directory does not pass the checks of the module docs, or if
-/// `SeCreatePermanentPrivilege` is not enabled. The handle is closed on return, as a permanent
-/// directory keeps its name without it.
+/// Opens the directory at `path`, creating it if it does not exist, and makes it permanent. The
+/// handle is closed on return, as a permanent directory keeps its name without it.
+///
+/// It fails if:
+/// - An existing object at `path` is not a directory, is a symbolic link, or is not secured as
+///   this process would have created it.
+/// - `SeCreatePermanentPrivilege` is not enabled.
 pub(super) fn open_or_create(path: &str) -> Result<(), String> {
     let directory = open_or_create_unchecked(path)?;
     // Checked before making it permanent, so a directory created by someone else is never made so.
@@ -48,7 +51,8 @@ pub(super) fn open_or_create(path: &str) -> Result<(), String> {
 }
 
 /// Opens the existing directory at `path`, returning `None` if it does not exist. It fails if the
-/// directory does not pass the checks of the module docs.
+/// object at `path` is not a directory, is a symbolic link, or is not secured as this process
+/// would have created it.
 pub(super) fn open_directory_at(path: &str) -> Result<Option<Owned<HANDLE>>, String> {
     let Some(directory) = open_unchecked(path)? else {
         return Ok(None);
