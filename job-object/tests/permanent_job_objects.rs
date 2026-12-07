@@ -323,7 +323,7 @@ fn a_listed_job_can_be_opened_and_removed_with_privilege() {
     PermanentJobObject::open(&listed, REMOVE_ACCESS)
         .unwrap()
         .unwrap()
-        .terminate_processes_and_remove()
+        .terminate_processes_and_remove(TIMEOUT)
         .unwrap();
 
     wait_until("every process of the tree to exit", || tree.running() == 0);
