@@ -43,9 +43,9 @@ pub const DELETE: u32 = 0x0001_0000;
 ///
 /// It fails if an existing directory was not created by the account running this process, or if
 /// `SeCreatePermanentPrivilege` is not enabled (see [enable_privilege](crate::enable_privilege)).
-pub fn prepare_job_directory() -> Result<(), JobObjectError> {
+pub fn open_or_create_job_directory() -> Result<(), JobObjectError> {
     let path = directory::directory_path();
-    directory::prepare_job_directory_at(&path)
+    directory::open_or_create(&path)
         .map_err(|e| JobObjectError(format!("preparing directory {path}: {e}")))
 }
 
@@ -68,7 +68,7 @@ impl PermanentJobObject {
     /// if an existing directory was not created by the account running this process, or if
     /// `SeCreatePermanentPrivilege` is not enabled.
     pub fn new(name: &JobName) -> Result<Self, JobObjectError> {
-        let handle = prepare_job_directory()
+        let handle = open_or_create_job_directory()
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 let descriptor = permanent_object_descriptor()
@@ -294,7 +294,7 @@ mod tests {
     fn test_rejected_job_is_left_untouched_with_privilege() {
         let name = test_job_name();
         let _cleanup = PermanentJobCleanup::new(&name);
-        prepare_job_directory().unwrap();
+        open_or_create_job_directory().unwrap();
         let squatter = create_with_sddl(&name, &format!("{}(A;;GR;;;WD)", expected_sddl()));
         unsafe { NtMakePermanentObject(*squatter) }.ok().unwrap();
         drop(squatter);
@@ -327,7 +327,7 @@ mod tests {
     /// Creates a non-permanent JobObject `name`, in the job directory, with the security
     /// descriptor `sddl`. It is removed together with its last handle.
     fn create_with_sddl(name: &JobName, sddl: &str) -> Owned<HANDLE> {
-        prepare_job_directory().unwrap();
+        open_or_create_job_directory().unwrap();
         let descriptor = descriptor_from_sddl(sddl).expect("parse SDDL");
         create_new_named_job_object(name.as_ref(), &descriptor).expect("create job with SDDL")
     }

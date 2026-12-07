@@ -14,7 +14,8 @@ mod temporary;
 
 pub use job_handle::{JobAccounting, JobHandle, JobObjectError};
 pub use permanent::{
-    DELETE, InvalidJobName, JobName, PermanentJobObject, list_job_names, prepare_job_directory,
+    DELETE, InvalidJobName, JobName, PermanentJobObject, list_job_names,
+    open_or_create_job_directory,
 };
 pub use privileges::{PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
 pub use temporary::{OnClose, TemporaryJobObject};

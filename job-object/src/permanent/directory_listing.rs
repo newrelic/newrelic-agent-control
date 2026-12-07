@@ -140,7 +140,7 @@ mod tests {
         let path = TestDirectory::new();
         let leaf = "test-list";
         let name = JobName::try_from(leaf).unwrap();
-        directory::prepare_job_directory_at(&path).unwrap();
+        directory::open_or_create(&path).unwrap();
         assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
 
         // A temporary named job lives as long as its handle, which is enough to be listed.
@@ -159,7 +159,7 @@ mod tests {
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_skips_entries_that_are_not_jobs_or_have_an_invalid_name_with_privilege() {
         let path = TestDirectory::new();
-        directory::prepare_job_directory_at(&path).unwrap();
+        directory::open_or_create(&path).unwrap();
         let descriptor = permanent_object_descriptor().unwrap();
         let job_at = |leaf: &str| {
             create_new_named_job_object(&format!(r"{}\{leaf}", *path), &descriptor).unwrap()

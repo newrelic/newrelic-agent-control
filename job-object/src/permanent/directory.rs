@@ -38,7 +38,7 @@ pub(super) fn directory_path() -> String {
 /// fails if an existing directory does not pass the checks of the module docs, or if
 /// `SeCreatePermanentPrivilege` is not enabled. The handle is closed on return, as a permanent
 /// directory keeps its name without it.
-pub(super) fn prepare_job_directory_at(path: &str) -> Result<(), String> {
+pub(super) fn open_or_create(path: &str) -> Result<(), String> {
     let directory = open_or_create(path)?;
     // Checked before making it permanent, so a directory created by someone else is never made so.
     check(*directory, path)?;
@@ -191,7 +191,7 @@ pub(super) mod tests {
     fn test_creates_a_permanent_directory_with_privilege() {
         let path = TestDirectory::new();
 
-        prepare_job_directory_at(&path).unwrap();
+        open_or_create(&path).unwrap();
 
         // It keeps its name once its last handle is closed.
         assert_matches!(open_directory_at(&path), Ok(Some(_)));
@@ -201,9 +201,9 @@ pub(super) mod tests {
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_reuses_the_directory_it_created_with_privilege() {
         let path = TestDirectory::new();
-        prepare_job_directory_at(&path).unwrap();
+        open_or_create(&path).unwrap();
 
-        prepare_job_directory_at(&path).unwrap();
+        open_or_create(&path).unwrap();
     }
 
     // `{user}` stands for the SID of the current account.
@@ -223,7 +223,7 @@ pub(super) mod tests {
             .unwrap()
             .unwrap();
 
-        assert_eq!(prepare_job_directory_at(&path).unwrap_err(), expected);
+        assert_eq!(open_or_create(&path).unwrap_err(), expected);
         assert_eq!(open_directory_at(&path).unwrap_err(), expected);
 
         // It was refused before being made permanent, so it goes away with its last handle.
@@ -235,12 +235,12 @@ pub(super) mod tests {
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_refuses_a_link_to_another_directory_with_privilege() {
         let target = TestDirectory::new();
-        prepare_job_directory_at(&target).unwrap();
+        open_or_create(&target).unwrap();
         let path = TestDirectory::new();
         let _link = create_symbolic_link(&path, &target);
 
         let expected = format!("it is a link to {}", *target);
-        assert_eq!(prepare_job_directory_at(&path).unwrap_err(), expected);
+        assert_eq!(open_or_create(&path).unwrap_err(), expected);
         assert_eq!(open_directory_at(&path).unwrap_err(), expected);
     }
 
@@ -254,7 +254,7 @@ pub(super) mod tests {
         let _event = unsafe { Owned::new(event.unwrap()) };
 
         let expected = "the name is taken by another kind of object";
-        assert_eq!(prepare_job_directory_at(&path).unwrap_err(), expected);
+        assert_eq!(open_or_create(&path).unwrap_err(), expected);
         assert_eq!(open_directory_at(&path).unwrap_err(), expected);
     }
 
