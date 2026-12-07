@@ -39,7 +39,7 @@ pub(super) fn directory_path() -> String {
 /// `SeCreatePermanentPrivilege` is not enabled. The handle is closed on return, as a permanent
 /// directory keeps its name without it.
 pub(super) fn open_or_create(path: &str) -> Result<(), String> {
-    let directory = open_or_create(path)?;
+    let directory = open_or_create_unchecked(path)?;
     // Checked before making it permanent, so a directory created by someone else is never made so.
     check(*directory, path)?;
     unsafe { NtMakePermanentObject(*directory) }
@@ -62,7 +62,7 @@ pub(super) fn open_directory_at(path: &str) -> Result<Option<Owned<HANDLE>>, Str
 /// Another process or thread can create the directory between the open and the create, and that
 /// directory can go away before it is made permanent, so the open and the create are both retried
 /// once.
-fn open_or_create(path: &str) -> Result<Owned<HANDLE>, String> {
+fn open_or_create_unchecked(path: &str) -> Result<Owned<HANDLE>, String> {
     let descriptor =
         permanent_object_descriptor().map_err(|e| format!("building security descriptor: {e}"))?;
     for _ in 0..2 {

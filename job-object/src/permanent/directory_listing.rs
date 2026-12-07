@@ -121,10 +121,10 @@ fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permanent::create_new_named_job_object;
     use crate::permanent::directory::tests::TestDirectory;
     use crate::permanent::job_name::NAMESPACE;
     use crate::permanent::security::permanent_object_descriptor;
+    use crate::permanent::tests::create_new_named_temporary_job_object;
     use rstest::rstest;
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::{HSTRING, Owned};
@@ -145,7 +145,8 @@ mod tests {
 
         // A temporary named job lives as long as its handle, which is enough to be listed.
         let descriptor = permanent_object_descriptor().unwrap();
-        let job = create_new_named_job_object(&format!(r"{}\{leaf}", *path), &descriptor).unwrap();
+        let job = create_new_named_temporary_job_object(&format!(r"{}\{leaf}", *path), &descriptor)
+            .unwrap();
         assert_eq!(
             list_job_names_at(&path, initial_buffer_bytes).unwrap(),
             [name]
@@ -162,7 +163,8 @@ mod tests {
         directory::open_or_create(&path).unwrap();
         let descriptor = permanent_object_descriptor().unwrap();
         let job_at = |leaf: &str| {
-            create_new_named_job_object(&format!(r"{}\{leaf}", *path), &descriptor).unwrap()
+            create_new_named_temporary_job_object(&format!(r"{}\{leaf}", *path), &descriptor)
+                .unwrap()
         };
 
         let _job = job_at("valid-job");

@@ -8,7 +8,9 @@
 
 use super::security::LocalMemory;
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
-use windows::Win32::Foundation::{HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, UNICODE_STRING};
+use windows::Win32::Foundation::{
+    HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_PERMANENT, OBJECT_ATTRIBUTE_FLAGS, UNICODE_STRING,
+};
 use windows::core::PWSTR;
 
 #[link(name = "ntdll", kind = "raw-dylib")]
@@ -47,12 +49,37 @@ pub(super) fn with_attributes<T>(
     descriptor: Option<&LocalMemory>,
     f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
 ) -> T {
+    with_flags(path, descriptor, OBJ_CASE_INSENSITIVE, f)
+}
+
+/// Like [with_attributes], but the object is created permanent: it keeps its name after its last
+/// handle is closed. The kernel requires `SeCreatePermanentPrivilege` for it, and creation fails
+/// without it, so there is no moment where the object exists as temporary.
+pub(super) fn with_permanent_attributes<T>(
+    path: &str,
+    descriptor: Option<&LocalMemory>,
+    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
+) -> T {
+    with_flags(
+        path,
+        descriptor,
+        OBJECT_ATTRIBUTE_FLAGS(OBJ_CASE_INSENSITIVE.0 | OBJ_PERMANENT.0),
+        f,
+    )
+}
+
+fn with_flags<T>(
+    path: &str,
+    descriptor: Option<&LocalMemory>,
+    flags: OBJECT_ATTRIBUTE_FLAGS,
+    f: impl FnOnce(&OBJECT_ATTRIBUTES) -> T,
+) -> T {
     let path: Vec<u16> = path.encode_utf16().collect();
     let name = unicode_string(&path);
     let attributes = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         ObjectName: &name,
-        Attributes: OBJ_CASE_INSENSITIVE,
+        Attributes: flags,
         SecurityDescriptor: descriptor.map_or(std::ptr::null(), |d| d.as_ptr().cast()),
         ..Default::default()
     };

@@ -10,8 +10,8 @@ mod trust;
 
 use crate::job_handle::{JobHandle, JobObjectError};
 use nt::{
-    JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtMakePermanentObject, NtOpenJobObject,
-    with_attributes,
+    JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtOpenJobObject, with_attributes,
+    with_permanent_attributes,
 };
 use security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use std::ops::Deref;
@@ -19,7 +19,7 @@ use tracing::debug;
 use trust::{Trust, check_trust};
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
 use windows::Win32::Foundation::{
-    HANDLE, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
+    HANDLE, NTSTATUS, STATUS_OBJECT_NAME_COLLISION, STATUS_OBJECT_NAME_NOT_FOUND,
     STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_TYPE_MISMATCH,
 };
 use windows::core::Owned;
@@ -80,15 +80,8 @@ impl PermanentJobObject {
             ))
         })?;
 
-        let handle = create_new_named_job_object(name.as_ref(), &descriptor)
+        let handle = create_new_permanent_job_object(name.as_ref(), &descriptor)
             .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
-
-        let status = unsafe { NtMakePermanentObject(*handle) };
-        status.ok().map_err(|e| {
-            JobObjectError(format!(
-                "creating permanent JobObject {name}: making it permanent: {e}"
-            ))
-        })?;
 
         debug!(job_name = %name, "Permanent JobObject created");
         Ok(Self {
@@ -189,22 +182,28 @@ impl Deref for PermanentJobObject {
     }
 }
 
-/// Creates the job at the NT `path` with the security `descriptor`, failing if the name is taken.
-/// The descriptor is set at creation, so the job is never reachable with the default DACL.
-fn create_new_named_job_object(
+/// Creates the permanent job at the NT `path` with the security `descriptor`, failing if the name
+/// is taken. It needs `SeCreatePermanentPrivilege`. The descriptor is set at creation, so the job
+/// is never reachable with the default DACL.
+fn create_new_permanent_job_object(
     path: &str,
     descriptor: &LocalMemory,
 ) -> Result<Owned<HANDLE>, String> {
     let mut job = Owned::<HANDLE>::default();
-    let status = with_attributes(path, Some(descriptor), |attributes| unsafe {
+    let status = with_permanent_attributes(path, Some(descriptor), |attributes| unsafe {
         NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
     });
+    check_job_status(status).map(|()| job)
+}
+
+/// Ok if the `status` of a job creation is a success, or the reason it failed.
+fn check_job_status(status: NTSTATUS) -> Result<(), String> {
     match status {
         // Another job, or another kind of object, holds the name.
         STATUS_OBJECT_NAME_COLLISION | STATUS_OBJECT_TYPE_MISMATCH => {
             Err("name already exists".to_string())
         }
-        status => status.ok().map(|()| job).map_err(|e| e.to_string()),
+        status => status.ok().map_err(|e| e.to_string()),
     }
 }
 
@@ -212,6 +211,7 @@ fn create_new_named_job_object(
 mod tests {
     use super::*;
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
+    use nt::NtMakePermanentObject;
     use rstest::rstest;
     use security::{current_user_sid, descriptor_from_sddl};
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -330,12 +330,26 @@ mod tests {
         assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
     }
 
+    /// Like [create_new_permanent_job_object], but the job is temporary: it goes away with its last
+    /// handle, and no privilege is needed.
+    pub fn create_new_named_temporary_job_object(
+        path: &str,
+        descriptor: &LocalMemory,
+    ) -> Result<Owned<HANDLE>, String> {
+        let mut job = Owned::<HANDLE>::default();
+        let status = with_attributes(path, Some(descriptor), |attributes| unsafe {
+            NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
+        });
+        check_job_status(status).map(|()| job)
+    }
+
     /// Creates a non-permanent JobObject `name`, in the job directory, with the security
     /// descriptor `sddl`. It is removed together with its last handle.
     fn create_with_sddl(name: &JobName, sddl: &str) -> Owned<HANDLE> {
         open_or_create_job_directory().unwrap();
         let descriptor = descriptor_from_sddl(sddl).expect("parse SDDL");
-        create_new_named_job_object(name.as_ref(), &descriptor).expect("create job with SDDL")
+        create_new_named_temporary_job_object(name.as_ref(), &descriptor)
+            .expect("create job with SDDL")
     }
 
     /// The descriptor of permanent jobs: owned by this account, accessible only to it and `SYSTEM`.
