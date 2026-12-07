@@ -26,7 +26,8 @@ use std::fmt::{Display, Formatter};
 /// reach it as `Global\`.
 pub(super) const NAMESPACE: &str = r"\BaseNamedObjects";
 
-/// Directory of every job, inside the [`NAMESPACE`].
+/// Directory of every job, inside the [`NAMESPACE`]. Windows looks it up ignoring case, unlike the
+/// jobs in it (see the `directory` module).
 pub(super) const JOB_DIRECTORY: &str = "_nr-ac";
 
 /// Maximum length of a name, without the [`NAMESPACE`] and [`JOB_DIRECTORY`].

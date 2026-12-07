@@ -9,7 +9,7 @@
 use super::security::LocalMemory;
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Win32::Foundation::{
-    HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_PERMANENT, OBJECT_ATTRIBUTE_FLAGS, UNICODE_STRING,
+    HANDLE, NTSTATUS, OBJ_PERMANENT, OBJECT_ATTRIBUTE_FLAGS, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{STANDARD_RIGHTS_REQUIRED, SYNCHRONIZE};
 use windows::Win32::System::SystemServices::{
@@ -23,9 +23,9 @@ unsafe extern "system" {
     /// Creates the job named by `attributes` and stores a handle to it in `handle`, opened with
     /// the `access` rights (see [JOB_OBJECT_ALL_ACCESS]).
     ///
-    /// The name, the case sensitivity, the permanent flag and the security descriptor of the job
-    /// all come from `attributes` (see [with_attributes] and [with_permanent_attributes]). If a
-    /// object with that name already exists, it fails with `STATUS_OBJECT_NAME_COLLISION` (or
+    /// The name, the permanent flag and the security descriptor of the job all come from
+    /// `attributes` (see [with_attributes] and [with_permanent_attributes]). If an object with
+    /// that name already exists, it fails with `STATUS_OBJECT_NAME_COLLISION` (or
     /// `STATUS_OBJECT_TYPE_MISMATCH` if it is not a job) and leaves it untouched. The caller owns
     /// the returned handle and must close it. The `windows` crate does not expose it.
     pub(super) fn NtCreateJobObject(
@@ -72,7 +72,7 @@ pub(super) fn with_attributes(
     descriptor: Option<&LocalMemory>,
     f: impl FnOnce(&OBJECT_ATTRIBUTES) -> NTSTATUS,
 ) -> NTSTATUS {
-    with_flags(path, descriptor, OBJ_CASE_INSENSITIVE, f)
+    with_flags(path, descriptor, OBJECT_ATTRIBUTE_FLAGS(0), f)
 }
 
 /// Like [with_attributes], but the object is created permanent: it keeps its name after its last
@@ -83,12 +83,7 @@ pub(super) fn with_permanent_attributes(
     descriptor: Option<&LocalMemory>,
     f: impl FnOnce(&OBJECT_ATTRIBUTES) -> NTSTATUS,
 ) -> NTSTATUS {
-    with_flags(
-        path,
-        descriptor,
-        OBJECT_ATTRIBUTE_FLAGS(OBJ_CASE_INSENSITIVE.0 | OBJ_PERMANENT.0),
-        f,
-    )
+    with_flags(path, descriptor, OBJ_PERMANENT, f)
 }
 
 fn with_flags(

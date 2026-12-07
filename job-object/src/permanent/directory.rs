@@ -9,6 +9,10 @@
 //! Any account with `SeCreateGlobalPrivilege` could create the directory first, so an existing one
 //! is used only if it is a directory at its own name, not a symbolic link to another one, and is
 //! secured as this process would have created it.
+//!
+//! Windows looks up object directories ignoring case, whatever the flags of the call, so
+//! `\BaseNamedObjects\_NR-AC` names this same directory. Jobs are looked up by exact case, so job
+//! names differing only in case are different jobs.
 
 use super::job_name::{JOB_DIRECTORY, NAMESPACE};
 use super::nt::{read_unicode_string, with_attributes, with_permanent_attributes};
