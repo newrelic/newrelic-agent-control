@@ -371,24 +371,31 @@ mod tests {
         }
     }
 
-    impl Drop for PermanentJobCleanup<'_> {
-        fn drop(&mut self) {
-            // `PermanentJobObject::open` is not used: it rejects the untrusted jobs some tests
-            // leave behind, so they would never be removed and keep their name until reboot,
-            // failing a later run that reuses the process id.
+    impl PermanentJobCleanup<'_> {
+        /// Makes the job holding the name temporary, if any.
+        ///
+        /// `PermanentJobObject::open` is not used: it rejects the untrusted jobs some tests
+        /// leave behind, so they would never be removed and keep their name until reboot,
+        /// failing a later run that reuses the process id.
+        fn make_temporary(&self) -> windows::core::Result<()> {
             let mut job = Owned::<HANDLE>::default();
             let status = with_attributes(self.0.as_ref(), None, |attributes| unsafe {
                 NtOpenJobObject(&mut *job, DELETE, attributes)
             });
-            let result = match status {
+            match status {
                 // The test already let the name go.
                 STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => Ok(()),
                 status => status
                     .ok()
                     .and_then(|()| unsafe { NtMakeTemporaryObject(*job) }.ok()),
-            };
+            }
+        }
+    }
+
+    impl Drop for PermanentJobCleanup<'_> {
+        fn drop(&mut self) {
             // Panicking while another panic unwinds would abort and hide the test failure.
-            if let Err(e) = result
+            if let Err(e) = self.make_temporary()
                 && !std::thread::panicking()
             {
                 panic!("making the test job {} temporary: {e}", self.0);

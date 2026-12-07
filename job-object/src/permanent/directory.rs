@@ -304,21 +304,27 @@ pub(super) mod tests {
         }
     }
 
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {
+    impl TestDirectory {
+        /// Makes the directory holding the path temporary, if any.
+        fn make_temporary(&self) -> windows::core::Result<()> {
             let mut directory = Owned::<HANDLE>::default();
             let status = with_attributes(&self.0, None, |attributes| unsafe {
                 NtOpenDirectoryObject(&mut *directory, DELETE, attributes)
             });
             // The test may have let the name go already, as it does with a temporary directory.
             if status == STATUS_OBJECT_NAME_NOT_FOUND {
-                return;
+                return Ok(());
             }
-            let result = status
+            status
                 .ok()
-                .and_then(|()| unsafe { NtMakeTemporaryObject(*directory) }.ok());
+                .and_then(|()| unsafe { NtMakeTemporaryObject(*directory) }.ok())
+        }
+    }
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
             // Panicking while another panic unwinds would abort and hide the test failure.
-            if let Err(e) = result
+            if let Err(e) = self.make_temporary()
                 && !std::thread::panicking()
             {
                 panic!("making the test directory {} temporary: {e}", self.0);
