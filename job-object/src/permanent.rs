@@ -68,13 +68,19 @@ impl PermanentJobObject {
     /// if an existing directory was not created by the account running this process, or if
     /// `SeCreatePermanentPrivilege` is not enabled.
     pub fn new(name: &JobName) -> Result<Self, JobObjectError> {
-        let handle = open_or_create_job_directory()
-            .map_err(|e| e.to_string())
-            .and_then(|()| {
-                let descriptor = permanent_object_descriptor()
-                    .map_err(|e| format!("building security descriptor: {e}"))?;
-                create_new_named_job_object(name.as_ref(), &descriptor)
-            })
+        open_or_create_job_directory().map_err(|e| {
+            JobObjectError(format!(
+                "creating permanent JobObject {name}: directory failure: {e}"
+            ))
+        })?;
+
+        let descriptor = permanent_object_descriptor().map_err(|e| {
+            JobObjectError(format!(
+                "creating permanent JobObject {name}: building security descriptor: {e}"
+            ))
+        })?;
+
+        let handle = create_new_named_job_object(name.as_ref(), &descriptor)
             .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
 
         let status = unsafe { NtMakePermanentObject(*handle) };
