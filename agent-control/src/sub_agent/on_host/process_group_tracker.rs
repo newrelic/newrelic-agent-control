@@ -46,6 +46,12 @@ pub fn platform_process_group_tracker(
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
 
+/// Name of the group of an executable, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
+/// Agent ids contain no `_`, so the agent can be told apart from the executable.
+fn group_name(agent_id: &AgentID, exec_id: &ExecId) -> String {
+    format!("{agent_id}_{exec_id}")
+}
+
 /// Keeps the processes of every executable in a group the operating system can kill together.
 ///
 /// A group is the operating system object that holds the processes of one

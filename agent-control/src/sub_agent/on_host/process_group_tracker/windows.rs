@@ -1,6 +1,6 @@
 //! Process tracking with Job Objects.
 
-use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup, group_name};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use job_object::{JobHandle, JobName, PermanentJobObject, TemporaryJobObject};
@@ -35,8 +35,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 .map(Job::Temporary)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
             Self::Permanent => {
-                // Agent ids contain no `_`, so the agent can be told apart from the executable.
-                let name = JobName::try_from(format!("{agent_id}_{exec_id}"))
+                let name = JobName::try_from(group_name(agent_id, exec_id))
                     .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
                 // The job of a previous start of the executable keeps its name, e.g. after a restart.
                 PermanentJobObject::open_or_create(&name)
@@ -215,6 +214,6 @@ mod tests {
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        JobName::try_from(format!("{longest_agent_id}_{exec_id}")).unwrap();
+        JobName::try_from(group_name(&longest_agent_id, &exec_id)).unwrap();
     }
 }
