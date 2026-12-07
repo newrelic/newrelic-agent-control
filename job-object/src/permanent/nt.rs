@@ -11,6 +11,11 @@ use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Win32::Foundation::{
     HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_PERMANENT, OBJECT_ATTRIBUTE_FLAGS, UNICODE_STRING,
 };
+use windows::Win32::Storage::FileSystem::{STANDARD_RIGHTS_REQUIRED, SYNCHRONIZE};
+use windows::Win32::System::SystemServices::{
+    JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_IMPERSONATE, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES,
+    JOB_OBJECT_SET_SECURITY_ATTRIBUTES, JOB_OBJECT_TERMINATE,
+};
 use windows::core::PWSTR;
 
 #[link(name = "ntdll", kind = "raw-dylib")]
@@ -20,14 +25,28 @@ unsafe extern "system" {
     /// `NtMakeTemporaryObject`.
     pub(super) fn NtMakePermanentObject(handle: HANDLE) -> NTSTATUS;
 
-    /// Creates the job named by `attributes`. The `windows` crate does not expose it.
+    /// Creates the job named by `attributes` and stores a handle to it in `handle`, opened with
+    /// the `access` rights (see [JOB_OBJECT_ALL_ACCESS]).
+    ///
+    /// The name, the case sensitivity, the permanent flag and the security descriptor of the job
+    /// all come from `attributes` (see [with_attributes] and [with_permanent_attributes]). If a
+    /// object with that name already exists, it fails with `STATUS_OBJECT_NAME_COLLISION` (or
+    /// `STATUS_OBJECT_TYPE_MISMATCH` if it is not a job) and leaves it untouched. The caller owns
+    /// the returned handle and must close it. The `windows` crate does not expose it.
     pub(super) fn NtCreateJobObject(
         handle: *mut HANDLE,
         access: u32,
         attributes: *const OBJECT_ATTRIBUTES,
     ) -> NTSTATUS;
 
-    /// Opens the job named by `attributes`. The `windows` crate does not expose it.
+    /// Opens the existing job named by `attributes` and stores a handle to it in `handle`, with
+    /// the `access` rights requested.
+    ///
+    /// Only the name and the flags of `attributes` matter here. The security descriptor is ignored,
+    /// because the job already has one and the access check runs against it. It fails with
+    /// `STATUS_OBJECT_NAME_NOT_FOUND` if the job does not exist, and with
+    /// `STATUS_ACCESS_DENIED` if the caller lacks the requested rights. The caller owns the
+    /// returned handle and must close it. The `windows` crate does not expose it.
     pub(super) fn NtOpenJobObject(
         handle: *mut HANDLE,
         access: u32,
@@ -35,8 +54,17 @@ unsafe extern "system" {
     ) -> NTSTATUS;
 }
 
-/// `JOB_OBJECT_ALL_ACCESS`, the rights of the handle returned on creation.
-pub(super) const JOB_OBJECT_ALL_ACCESS: u32 = 0x1F_001F;
+/// `JOB_OBJECT_ALL_ACCESS`, the rights of the handle returned on creation. The `windows` crate
+/// does not define it, so it is built as the Windows SDK does: the standard rights plus the six
+/// job-specific ones (`0x1F_003F`).
+pub(super) const JOB_OBJECT_ALL_ACCESS: u32 = STANDARD_RIGHTS_REQUIRED.0
+    | SYNCHRONIZE.0
+    | JOB_OBJECT_ASSIGN_PROCESS
+    | JOB_OBJECT_SET_ATTRIBUTES
+    | JOB_OBJECT_QUERY
+    | JOB_OBJECT_TERMINATE
+    | JOB_OBJECT_SET_SECURITY_ATTRIBUTES
+    | JOB_OBJECT_IMPERSONATE;
 
 /// Calls `f` with the attributes of the object at the NT `path`, secured by `descriptor` if it is
 /// created. They point to buffers that only live during the call.
