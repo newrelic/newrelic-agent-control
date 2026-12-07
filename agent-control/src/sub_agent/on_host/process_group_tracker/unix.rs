@@ -45,11 +45,11 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
     ) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
         match self {
             Self::Passthrough => Ok(UnixProcessGroup::Passthrough(agent_id.clone())),
-            Self::Cgroup(CgroupTracker) => {
+            Self::Cgroup(cgroup_tracker) => {
                 let name = CgroupName::try_from(group_name(agent_id, exec_id))
                     .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
                 Ok(UnixProcessGroup::Cgroup(CgroupProcessGroup {
-                    tracker: CgroupTracker.clone(),
+                    tracker: cgroup_tracker.clone(),
                     name,
                     agent_id: agent_id.clone(),
                 }))
