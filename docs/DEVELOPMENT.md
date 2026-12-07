@@ -157,17 +157,17 @@ Limitations while this is experimental:
 - On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own (it fails to
   start if the host cannot create cgroups). The cgroup is removed, with everything left in it, when the executable
   ends, is restarted or its sub-agent is stopped, but not when Agent Control exits.
-- When a new Agent Control instance starts an executable whose cgroup still has its main process (the first member
-  that leads its own process group), it adopts that process instead of starting another: it is supervised and stopped
-  like any other. It is not a child of the new instance, so its exit status is unknown and its exit is handled as a
-  failure (unhealthy report and restart policy). If the cgroup has members but no main process, they are killed and
-  the executable is started from scratch.
+- When a new Agent Control instance starts an executable whose cgroup still has its main process (the member that
+  leads its own process group, the oldest one if several do), it adopts that process instead of starting another: it
+  is supervised and stopped like any other. It is not a child of the new instance, so its exit status is unknown and
+  its exit is handled as a failure (unhealthy report and restart policy). If the cgroup has members but no main
+  process, they are killed and the executable is started from scratch.
 - An adopted process keeps the definition it was started with: if the executable (binary, arguments or environment)
   changes while Agent Control is stopped, the new definition takes effect when the process restarts.
-- Known limitation, to be fixed in a follow-up: a descendant that leads a process group of its own (for example one
-  that calls `setsid`) is mistaken for the main process. If the main process dies while such a descendant survives,
-  the executable is adopted as running although its main process is gone. Which of several matching members is chosen
-  is not guaranteed.
+- Known limitation: a descendant that leads a process group of its own (for example one
+  that calls `setsid`) is mistaken for the main process if it is the only member left. If the main process dies while
+  such a descendant survives, the executable is adopted as running although its main process is gone. While the main
+  process is alive it is told apart from such descendants because it is the one that started first.
 
 ### Kubernetes
 

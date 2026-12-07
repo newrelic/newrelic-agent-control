@@ -10,6 +10,8 @@ use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use cgroup_tracker::CgroupName;
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
+use std::fs::read;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
@@ -276,15 +278,98 @@ impl CgroupProcessGroup {
 /// The cgroup also holds every process the executable started. To tell the main one apart, this
 /// relies on `spawn`: it makes the executable the leader of a new process group (its process
 /// group id equals its pid), and the processes it starts join that group without leading it. So
-/// the main process is the member whose process group id equals its own pid. A descendant that
-/// creates a group of its own would match too.
+/// the main process is the member whose process group id equals its own pid.
+///
+/// A descendant that creates a group of its own (`setsid`, `setpgid`) matches too. The main
+/// process starts before anything it starts, so among several matches the oldest one is the main
+/// process. A lone descendant that outlived the main process is still taken for it, but this is not
+/// a use-case we need to cover right now.
 fn leader_among(members: Vec<i32>) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    let mut leaders = Vec::new();
     for member in members {
         if leads_its_process_group(member)? {
-            return Ok(Some(member as u32));
+            leaders.push(member);
         }
     }
-    Ok(None)
+    match leaders.as_slice() {
+        [] => Ok(None),
+        [leader] => Ok(Some(*leader as u32)),
+        _ => oldest_of(leaders),
+    }
+}
+
+fn oldest_of(pids: Vec<i32>) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    let mut started = Vec::new();
+    for pid in pids {
+        if let Some(start_time) = start_time_of(pid)? {
+            started.push((start_time, pid));
+        }
+    }
+    Ok(started.into_iter().min().map(|(_, pid)| pid as u32))
+}
+
+/// Start time of the process in clock ticks since boot, `None` if it exited after the members
+/// were read.
+///
+/// `/proc/<pid>/stat` is a single line of space separated fields, numbered from 1, see
+/// <https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html>. Fields 1 and 2 are the pid and the
+/// command name in parentheses, then come the state (3), the parent pid (4), the process group (5)
+/// and so on up to the start time (22), followed by more fields that are not used here:
+///
+/// ```text
+/// <pid> (<command>) <state> <parent pid> <process group> <session> ... <start time> ...
+/// ```
+///
+/// For example, a process with the state `S`, the parent pid 1, the process group 1234 and the
+/// start time 98765:
+///
+/// ```text
+/// 1234 (sleep) S 1 1234 1000 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 98765 ...
+/// ```
+///
+/// The command name can hold spaces and parentheses, so the fields are counted after the last `)`
+/// and not from the start of the line:
+///
+/// ```text
+/// 1234 (a) b (c) S 1 1234 1000 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 98765 ...
+/// ```
+fn start_time_of(pid: i32) -> Result<Option<u64>, ProcessGroupTrackerError> {
+    const START_TIME_FIELD: usize = 22;
+    const FIELDS_BEFORE_STATE: usize = 2;
+
+    let bytes = match read(format!("/proc/{pid}/stat")) {
+        Ok(bytes) => bytes,
+        // Exited after the members were read, either before the file was opened (`NotFound`) or
+        // while it was read (`ESRCH`). If it was the main process, the descendant that outlived it
+        // is taken for it, see `leader_among`.
+        Err(err)
+            if err.kind() == ErrorKind::NotFound
+                || err.raw_os_error() == Some(Errno::ESRCH as i32) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(ProcessGroupTrackerError(format!(
+                "reading the stat of process {pid}: {err}"
+            )));
+        }
+    };
+    // The command name is not necessarily UTF-8, and nothing else in the line is read from it.
+    let stat = String::from_utf8_lossy(&bytes);
+    stat.rsplit_once(')')
+        .and_then(|(_, fields)| {
+            fields
+                .split_whitespace()
+                .nth(START_TIME_FIELD - FIELDS_BEFORE_STATE - 1)
+        })
+        .and_then(|field| field.parse().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            ProcessGroupTrackerError(format!(
+                "parsing the start time of process {pid} from its stat: {}",
+                stat.trim_end()
+            ))
+        })
 }
 
 fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
@@ -611,5 +696,95 @@ mod tests {
         child.wait().unwrap();
 
         assert!(group.kill().is_ok());
+    }
+
+    /// Adoption when several members lead their process group, which compares their start times.
+    /// They are read from `/proc`, so these tests run on Linux only.
+    #[cfg(target_os = "linux")]
+    mod several_leaders {
+        use super::*;
+        use std::ffi::OsStr;
+        use std::fs::copy;
+        use std::os::unix::ffi::OsStrExt;
+        use std::thread;
+        use std::time::Duration;
+
+        /// Starts a process that leads a process group of its own, as the main process of an
+        /// executable and any descendant that detaches do.
+        fn spawn_leader(program: impl AsRef<OsStr>) -> Child {
+            Command::new(program)
+                .arg("5")
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        }
+
+        /// Longer than a clock tick (10 ms at 100 Hz), the resolution of the start time.
+        fn wait_for_a_later_start_time() {
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        fn kill_and_wait(children: Vec<Child>) {
+            for mut child in children {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
+
+        #[rstest]
+        #[case::oldest_listed_first(false)]
+        #[case::oldest_listed_last(true)]
+        fn adopt_returns_the_oldest_of_the_members_leading_their_process_group(
+            #[case] oldest_last: bool,
+        ) {
+            let fixture = CgroupFixture::new();
+            let group = fixture.group();
+            let oldest = spawn_leader("sleep");
+            wait_for_a_later_start_time();
+            let youngest = spawn_leader("sleep");
+            let mut members = [oldest.id(), youngest.id()];
+            if oldest_last {
+                members.reverse();
+            }
+            fixture.set_members(&group, &members);
+
+            assert_eq!(group.try_adopt().unwrap(), Some(oldest.id()));
+            kill_and_wait(vec![oldest, youngest]);
+        }
+
+        #[rstest]
+        #[case::parentheses_and_spaces(b"a) b (c")]
+        #[case::spaces(b"a b")]
+        #[case::closing_parenthesis(b")")]
+        #[case::opening_parenthesis(b"(")]
+        #[case::newline(b"a)\nb")]
+        #[case::not_utf8(b"a\xff) b")]
+        fn adopt_returns_the_oldest_member_whatever_its_name(#[case] name: &[u8]) {
+            let dir = TempDir::new().unwrap();
+            let program = dir.path().join(OsStr::from_bytes(name));
+            copy("/bin/sleep", &program).unwrap();
+            let fixture = CgroupFixture::new();
+            let group = fixture.group();
+            let oldest = spawn_leader(&program);
+            wait_for_a_later_start_time();
+            let youngest = spawn_leader("sleep");
+            fixture.set_members(&group, &[youngest.id(), oldest.id()]);
+
+            assert_eq!(group.try_adopt().unwrap(), Some(oldest.id()));
+            kill_and_wait(vec![oldest, youngest]);
+        }
+
+        #[test]
+        fn adopt_ignores_older_members_that_do_not_lead_their_process_group() {
+            let fixture = CgroupFixture::new();
+            let group = fixture.group();
+            let oldest_not_leading = Command::new("sleep").arg("5").spawn().unwrap();
+            wait_for_a_later_start_time();
+            let leader = spawn_leader("sleep");
+            fixture.set_members(&group, &[oldest_not_leading.id(), leader.id()]);
+
+            assert_eq!(group.try_adopt().unwrap(), Some(leader.id()));
+            kill_and_wait(vec![oldest_not_leading, leader]);
+        }
     }
 }

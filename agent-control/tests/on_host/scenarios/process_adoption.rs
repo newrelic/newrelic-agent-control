@@ -87,6 +87,16 @@ impl Executable {
         }
     }
 
+    /// A `sleep` process that started another `sleep` in a session of its own, so both lead a
+    /// process group.
+    #[cfg(target_family = "unix")]
+    fn with_detached_child() -> Self {
+        Self {
+            script: format!("setsid sh {{child}} \"$1\" \"child-$2\" &\nsleep {SLEEP_SECONDS}"),
+            ..Self::sleeping()
+        }
+    }
+
     /// Gives the executable an id of its own, for scenarios with several executables.
     #[cfg(target_family = "unix")]
     fn named(self, id: &'static str) -> Self {
@@ -470,6 +480,41 @@ mod adoption {
         wait_for_no_process(&child_pattern);
     }
 
+    /// Given a sub-agent process with a child in a session of its own left running, when a new
+    /// Agent Control starts, then it adopts the process and not the child, so both stay untouched
+    /// with nothing started next to them. When the sub-agent is removed, both are terminated.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_with_a_detached_child_is_adopted_together_with_its_child() {
+        let mut scenario = Scenario::new(&[Executable::with_detached_child()]);
+        let main_pattern = scenario.pattern();
+        let child_pattern = scenario.child_pattern();
+        scenario.start_agent_control();
+        let main_pid = wait_for_single_process(&main_pattern);
+        let child_pid = wait_for_single_process(&child_pattern);
+
+        scenario.restart_agent_control();
+
+        assert_processes_unchanged(&[(&main_pattern, &main_pid), (&child_pattern, &child_pid)]);
+        scenario.remove_sub_agent();
+        wait_for_no_process(&main_pattern);
+        wait_for_no_process(&child_pattern);
+    }
+
+    /// Given an executable that exits by itself leaving a descendant in a session of its own, when
+    /// it exits, then the descendant is terminated and the restart policy starts the executable
+    /// again.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_detached_descendants_of_an_exited_process_are_terminated() {
+        let mut scenario = Scenario::new(&[Executable::exiting_with_detached_child()]);
+        let pattern = scenario.child_pattern();
+        scenario.start_agent_control();
+        let child_pid = wait_for_single_process(&pattern);
+
+        wait_for_replacement(&pattern, &child_pid);
+    }
+
     /// Given Agent Control left a sub-agent process and its child running, when the process dies
     /// while Agent Control is stopped, then a new Agent Control kills the child and starts the
     /// executable from scratch.
@@ -512,20 +557,6 @@ mod adoption {
 
         wait_for_replacement(&first_pattern, &first_pid);
         assert_processes_unchanged(&[(&second_pattern, &second_pid)]);
-    }
-
-    /// Given an executable that exits by itself leaving a descendant in a session of its own, when
-    /// it exits, then the descendant is terminated and the restart policy starts the executable
-    /// again.
-    #[test]
-    #[ignore = "run by the detached-processes integration target"]
-    fn test_descendants_of_an_exited_process_are_terminated() {
-        let mut scenario = Scenario::new(&[Executable::exiting_with_detached_child()]);
-        let pattern = scenario.child_pattern();
-        scenario.start_agent_control();
-        let child_pid = wait_for_single_process(&pattern);
-
-        wait_for_replacement(&pattern, &child_pid);
     }
 
     /// Given Agent Control left a sub-agent process running, when the executable changes while
