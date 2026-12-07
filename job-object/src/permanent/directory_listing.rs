@@ -21,6 +21,9 @@ const INITIAL_BUFFER_BYTES: usize = 16 * 1024;
 
 /// Layout of an entry returned by `NtQueryDirectoryObject` (`OBJECT_DIRECTORY_INFORMATION`), which
 /// the `windows` crate does not expose. The list ends with a zeroed entry.
+///
+/// `repr(C)` is needed because the kernel writes these entries, so the fields must keep the
+/// declared order and the C layout. The default Rust layout does not guarantee either.
 #[repr(C)]
 struct DirectoryEntry {
     name: UNICODE_STRING,
@@ -126,8 +129,19 @@ mod tests {
     use crate::permanent::security::permanent_object_descriptor;
     use crate::permanent::tests::create_new_named_temporary_job_object;
     use rstest::rstest;
+    use std::mem::offset_of;
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::{HSTRING, Owned};
+
+    #[test]
+    fn test_directory_entry_layout_matches_object_directory_information() {
+        assert_eq!(offset_of!(DirectoryEntry, name), 0);
+        assert_eq!(
+            offset_of!(DirectoryEntry, type_name),
+            size_of::<UNICODE_STRING>()
+        );
+        assert_eq!(size_of::<DirectoryEntry>(), 2 * size_of::<UNICODE_STRING>());
+    }
 
     #[rstest]
     #[case::initial_buffer(INITIAL_BUFFER_BYTES)]
