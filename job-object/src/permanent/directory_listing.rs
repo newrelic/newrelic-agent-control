@@ -7,6 +7,7 @@ use super::directory;
 use super::job_name::JobName;
 use super::nt::read_unicode_string;
 use crate::job_handle::JobObjectError;
+use std::num::NonZeroUsize;
 use tracing::debug;
 use windows::Wdk::Storage::FileSystem::NtQueryDirectoryObject;
 use windows::Win32::Foundation::{
@@ -17,7 +18,7 @@ use windows::Win32::Foundation::{
 const JOB_TYPE: &str = "Job";
 
 /// Size of the first buffer given to the directory query, doubled until the whole list fits.
-const INITIAL_BUFFER_BYTES: usize = 16 * 1024;
+const INITIAL_BUFFER_BYTES: NonZeroUsize = NonZeroUsize::new(16 * 1024).unwrap();
 
 /// Layout of an entry returned by `NtQueryDirectoryObject` (`OBJECT_DIRECTORY_INFORMATION`), which
 /// the `windows` crate does not expose. The list ends with a zeroed entry.
@@ -48,7 +49,7 @@ pub fn list_job_names() -> Result<Vec<JobName>, JobObjectError> {
 /// fits.
 fn list_job_names_at(
     path: &str,
-    initial_buffer_bytes: usize,
+    initial_buffer_bytes: NonZeroUsize,
 ) -> Result<Vec<JobName>, JobObjectError> {
     let directory = directory::open_directory_at(path).map_err(|e| {
         JobObjectError(format!("listing JobObjects: opening directory {path}: {e}"))
@@ -57,8 +58,9 @@ fn list_job_names_at(
         return Ok(Vec::new());
     };
 
-    // `u64` elements keep the buffer aligned for `DirectoryEntry`.
-    let mut buffer = vec![0u64; initial_buffer_bytes.div_ceil(size_of::<u64>()).max(1)];
+    // `u64` elements keep the buffer aligned for `DirectoryEntry`. A non-zero size guarantees at
+    // least one element, so doubling always grows the buffer.
+    let mut buffer = vec![0u64; initial_buffer_bytes.get().div_ceil(size_of::<u64>())];
     // Unused, as every query restarts from the first entry.
     let mut context = 0u32;
     loop {
@@ -74,8 +76,10 @@ fn list_job_names_at(
             )
         };
         match status {
-            // Not even one entry fits, or some entries were left out.
+            // Not even one entry fits, or some entries were left out. Scan again from the start
+            // with a bigger buffer, so the whole list is read in a single query.
             STATUS_BUFFER_TOO_SMALL | STATUS_MORE_ENTRIES => buffer.resize(buffer.len() * 2, 0),
+            // The directory exists but holds no entries at all.
             STATUS_NO_MORE_ENTRIES => return Ok(Vec::new()),
             status => {
                 status.ok().map_err(|e| {
@@ -146,10 +150,10 @@ mod tests {
     #[rstest]
     #[case::initial_buffer(INITIAL_BUFFER_BYTES)]
     // Smaller than one entry, so the buffer grows through both too-small statuses.
-    #[case::growing_buffer(size_of::<u64>())]
+    #[case::growing_buffer(NonZeroUsize::new(size_of::<u64>()).unwrap())]
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_lists_the_named_jobs_in_the_job_directory_with_privilege(
-        #[case] initial_buffer_bytes: usize,
+        #[case] initial_buffer_bytes: NonZeroUsize,
     ) {
         let path = TestDirectory::new();
         let leaf = "test-list";
