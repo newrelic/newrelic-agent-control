@@ -10,8 +10,8 @@ mod trust;
 
 use crate::job_handle::{JobHandle, JobObjectError};
 use nt::{
-    JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtOpenJobObject, with_attributes,
-    with_permanent_attributes,
+    JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtOpenJobObject, with_create_permanent_attributes,
+    with_open_attributes,
 };
 use security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use std::ops::Deref;
@@ -118,7 +118,7 @@ impl PermanentJobObject {
     /// account is never adopted.
     pub fn open(name: &JobName, access: u32) -> Result<Option<Self>, JobObjectError> {
         let mut handle = Owned::<HANDLE>::default();
-        let status = with_attributes(name.as_ref(), None, |attributes| unsafe {
+        let status = with_open_attributes(name.as_ref(), |attributes| unsafe {
             NtOpenJobObject(&mut *handle, access | READ_CONTROL, attributes)
         });
         match status {
@@ -190,7 +190,7 @@ fn create_new_permanent_job_object(
     descriptor: &LocalMemory,
 ) -> Result<Owned<HANDLE>, String> {
     let mut job = Owned::<HANDLE>::default();
-    let status = with_permanent_attributes(path, Some(descriptor), |attributes| unsafe {
+    let status = with_create_permanent_attributes(path, descriptor, |attributes| unsafe {
         NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
     });
     check_job_status(status).map(|()| job)
@@ -211,7 +211,7 @@ fn check_job_status(status: NTSTATUS) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
-    use nt::tests::NtMakePermanentObject;
+    use nt::tests::{NtMakePermanentObject, with_create_temporary_attributes};
     use rstest::rstest;
     use security::{current_user_sid, descriptor_from_sddl};
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -337,9 +337,10 @@ mod tests {
         descriptor: &LocalMemory,
     ) -> Result<Owned<HANDLE>, String> {
         let mut job = Owned::<HANDLE>::default();
-        let status = with_attributes(path, Some(descriptor), |attributes| unsafe {
-            NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
-        });
+        let status =
+            with_create_temporary_attributes(path, Some(descriptor), |attributes| unsafe {
+                NtCreateJobObject(&mut *job, JOB_OBJECT_ALL_ACCESS, attributes)
+            });
         check_job_status(status).map(|()| job)
     }
 
@@ -379,7 +380,7 @@ mod tests {
         /// failing a later run that reuses the process id.
         fn make_temporary(&self) -> windows::core::Result<()> {
             let mut job = Owned::<HANDLE>::default();
-            let status = with_attributes(self.0.as_ref(), None, |attributes| unsafe {
+            let status = with_open_attributes(self.0.as_ref(), |attributes| unsafe {
                 NtOpenJobObject(&mut *job, DELETE, attributes)
             });
             match status {

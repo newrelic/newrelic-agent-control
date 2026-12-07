@@ -15,7 +15,7 @@
 //! names differing only in case are different jobs.
 
 use super::job_name::{JOB_DIRECTORY, NAMESPACE};
-use super::nt::{read_unicode_string, with_attributes, with_permanent_attributes};
+use super::nt::{read_unicode_string, with_create_permanent_attributes, with_open_attributes};
 use super::security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use super::trust::{Trust, check_trust};
 use windows::Wdk::Foundation::{NtQueryObject, OBJECT_INFORMATION_CLASS, OBJECT_NAME_INFORMATION};
@@ -84,7 +84,7 @@ fn open_or_create_unchecked(path: &str) -> Result<Owned<HANDLE>, String> {
 /// Opens the directory at `path`, or returns `None` if nothing has that name.
 fn open_unchecked(path: &str) -> Result<Option<Owned<HANDLE>>, String> {
     let mut directory = Owned::<HANDLE>::default();
-    let status = with_attributes(path, None, |attributes| unsafe {
+    let status = with_open_attributes(path, |attributes| unsafe {
         NtOpenDirectoryObject(&mut *directory, ACCESS, attributes)
     });
     match status {
@@ -105,7 +105,7 @@ fn open_unchecked(path: &str) -> Result<Option<Owned<HANDLE>>, String> {
 /// `SeCreatePermanentPrivilege`.
 fn create_with(path: &str, descriptor: &LocalMemory) -> Result<Option<Owned<HANDLE>>, String> {
     let mut directory = Owned::<HANDLE>::default();
-    let status = with_permanent_attributes(path, Some(descriptor), |attributes| unsafe {
+    let status = with_create_permanent_attributes(path, descriptor, |attributes| unsafe {
         NtCreateDirectoryObject(&mut *directory, ACCESS, attributes)
     });
     match status {
@@ -163,6 +163,7 @@ fn object_path(handle: HANDLE) -> windows::core::Result<String> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::permanent::nt::tests::with_create_temporary_attributes;
     use crate::permanent::nt::unicode_string;
     use crate::permanent::security::{current_user_sid, descriptor_from_sddl};
     use crate::{DELETE, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
@@ -239,7 +240,7 @@ pub(super) mod tests {
     /// A temporary directory at `path` secured by `descriptor`, kept while the handle is open.
     fn create_temporary(path: &str, descriptor: &LocalMemory) -> Owned<HANDLE> {
         let mut directory = Owned::<HANDLE>::default();
-        with_attributes(path, Some(descriptor), |attributes| unsafe {
+        with_create_temporary_attributes(path, Some(descriptor), |attributes| unsafe {
             NtCreateDirectoryObject(&mut *directory, ACCESS, attributes)
         })
         .ok()
@@ -279,7 +280,7 @@ pub(super) mod tests {
         let target: Vec<u16> = target.encode_utf16().collect();
         let target = unicode_string(&target);
         let mut link = Owned::<HANDLE>::default();
-        with_attributes(path, None, |attributes| unsafe {
+        with_create_temporary_attributes(path, None, |attributes| unsafe {
             NtCreateSymbolicLinkObject(&mut *link, SYMBOLIC_LINK_QUERY, attributes, &target)
         })
         .ok()
@@ -324,7 +325,7 @@ pub(super) mod tests {
         /// Makes the directory holding the path temporary, if any.
         fn make_temporary(&self) -> windows::core::Result<()> {
             let mut directory = Owned::<HANDLE>::default();
-            let status = with_attributes(&self.0, None, |attributes| unsafe {
+            let status = with_open_attributes(&self.0, |attributes| unsafe {
                 NtOpenDirectoryObject(&mut *directory, DELETE, attributes)
             });
             // The test may have let the name go already, as it does with a temporary directory.
