@@ -3098,6 +3098,7 @@ dependencies = [
  "url",
  "windows",
  "windows-service",
+ "windows-sid",
  "wrapper_with_default",
  "zip",
 ]

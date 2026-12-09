@@ -99,9 +99,11 @@ windows = { workspace = true, features = [
   "Win32_System_Console",
   "Win32_System_Threading",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
 ] }
 windows-service = "0.8.1"
 job-object = { path = "../job-object" }
+windows-sid = { path = "../windows-sid" }
 
 [dev-dependencies]
 fake-opamp-server = { path = "../test/crates/fake-opamp-server" }
