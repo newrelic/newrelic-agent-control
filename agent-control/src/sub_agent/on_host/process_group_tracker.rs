@@ -176,6 +176,7 @@ pub mod tests {
         killed_agent_ids: Arc<Mutex<Vec<AgentID>>>,
         kill_fails: Arc<AtomicBool>,
         adopted_pid: Option<u32>,
+        adoption_fails: bool,
         leadership: Leadership,
         tracked_agent_ids: Vec<AgentID>,
     }
@@ -185,6 +186,13 @@ pub mod tests {
             let tracker = Self::default();
             tracker.fail_kills();
             tracker
+        }
+
+        pub fn with_failing_adoption() -> Self {
+            Self {
+                adoption_fails: true,
+                ..Self::default()
+            }
         }
 
         pub fn fail_kills(&self) {
@@ -280,6 +288,9 @@ pub mod tests {
         }
 
         fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+            if self.tracker.adoption_fails {
+                return Err(tracker_error("adoption failed"));
+            }
             Ok(self.tracker.adopted_pid)
         }
 

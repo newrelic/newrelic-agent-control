@@ -97,7 +97,12 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         let group = process_group_tracker
             .group(agent_id, &executable.id)
             .map_err(CommandError::Tracker)?;
-        match group.try_adopt().map_err(CommandError::Tracker)? {
+        // An adoption error must not leave the agent down: start a new process instead.
+        let adopted = group.try_adopt().unwrap_or_else(|err| {
+            warn!(%agent_id, exec_id = %executable.id, "Failed to adopt a running executable, starting a new one: {err}");
+            None
+        });
+        match adopted {
             Some(pid) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
@@ -535,6 +540,38 @@ mod tests {
             assert!(result.is_err());
             // Once to clear the group and once after the failed spawn.
             assert_eq!(tracker.kills(), 2);
+        }
+
+        #[test]
+        fn start_spawns_a_new_process_when_adopting_fails() {
+            let tracker = CountingProcessGroupTracker::with_failing_adoption();
+
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
+
+            // The group is cleared once before spawning.
+            assert_eq!(tracker.kills(), 1);
+            process.shutdown().unwrap();
+        }
+
+        #[test]
+        fn start_does_not_spawn_when_adopting_and_clearing_the_group_fail() {
+            let tracker = CountingProcessGroupTracker::with_failing_adoption();
+            tracker.fail_kills();
+            let executable =
+                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
+
+            let result =
+                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+
+            assert!(matches!(result, Err(CommandError::Tracker(_))));
+            // A spawn attempt would add a second kill.
+            assert_eq!(tracker.kills(), 1);
         }
 
         #[test]
