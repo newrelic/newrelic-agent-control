@@ -229,7 +229,7 @@ mod tests {
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
     use nt::tests::{NtMakePermanentObject, with_create_temporary_attributes};
     use rstest::rstest;
-    use security::{current_user_sid, descriptor_from_sddl};
+    use security::descriptor_from_sddl;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Security::Authorization::{
         ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
@@ -240,6 +240,7 @@ mod tests {
     };
     use windows::Win32::System::SystemServices::JOB_OBJECT_QUERY;
     use windows::core::PWSTR;
+    use windows_sid::current_user_sid;
 
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]

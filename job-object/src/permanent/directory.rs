@@ -165,7 +165,7 @@ pub(super) mod tests {
     use super::*;
     use crate::permanent::nt::tests::with_create_temporary_attributes;
     use crate::permanent::nt::unicode_string;
-    use crate::permanent::security::{current_user_sid, descriptor_from_sddl};
+    use crate::permanent::security::descriptor_from_sddl;
     use crate::{DELETE, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
     use assert_matches::assert_matches;
     use rstest::rstest;
@@ -176,6 +176,7 @@ pub(super) mod tests {
     use windows::Win32::Foundation::{NTSTATUS, UNICODE_STRING};
     use windows::Win32::System::Threading::CreateEventW;
     use windows::core::HSTRING;
+    use windows_sid::current_user_sid;
 
     #[link(name = "ntdll", kind = "raw-dylib")]
     unsafe extern "system" {

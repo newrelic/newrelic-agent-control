@@ -2559,6 +2559,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows",
+ "windows-sid",
 ]
 
 [[package]]
@@ -5940,6 +5941,13 @@ dependencies = [
  "bitflags",
  "widestring",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "windows-sid"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ license-file.workspace = true
 [target.'cfg(windows)'.dependencies]
 thiserror = { workspace = true }
 tracing = { workspace = true }
+windows-sid = { path = "../windows-sid" }
 windows = { workspace = true, features = [
   "Wdk_Foundation",
   "Wdk_Storage_FileSystem",
