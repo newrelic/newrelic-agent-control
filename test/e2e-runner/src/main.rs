@@ -80,6 +80,11 @@ enum LinuxScenarios {
     /// config and asserts the service recovers and reports healthy, then stops the healthy
     /// service and asserts the stop completes as a clean exit (not a timeout/signal/kill).
     ServiceLifecycle(InstallationArgs),
+    /// Runs Agent Control with the experimental flag that leaves sub-agents running when it stops.
+    /// Stops Agent Control and checks the infra-agent keeps running, starts it again and checks it
+    /// adopts the same infra-agent process (same pid), then stops it, kills the infra-agent and
+    /// checks a new start respawns it.
+    DetachedAdoption(InstallationArgs),
 }
 
 #[derive(Debug, clap::Subcommand)]

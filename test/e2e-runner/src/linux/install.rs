@@ -6,45 +6,90 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tracing::{debug, info, warn};
 
-/// Installs Agent Control using the recipe as configured in the provided [RecipeData].
-///
-/// It adds a local folder to the trusted repo list. The folder contains the local .deb packages that will be
-/// scanned and added to the repo (building the required metadata). After that is done these packages are
-/// available to installed with apt.
-/// The recipe is still adding the apt upstream production repo so both interoperates, and because of that
-/// **the local package must have different from any of the Released ones**.
-pub fn install_agent_control_from_recipe(data: &RecipeData) {
-    info!("Installing Agent Control from recipe");
-    // Set up deb repository
-    let repo_dir = tempdir().expect("failed to create temp directory");
-    let repo_dir_path = repo_dir.path().display();
-    if let Some(deb_package_dir) = data.args.artifacts_package_dir.as_ref() {
-        let deb_package_dir = deb_package_dir.display();
-        let repo_command = format!(
-            r#"
+enum PackageManager {
+    Apt,
+    Dnf,
+}
+
+impl PackageManager {
+    fn detect() -> Self {
+        if exec_bash_command("command -v apt-get").is_ok() {
+            Self::Apt
+        } else if exec_bash_command("command -v dnf").is_ok() {
+            Self::Dnf
+        } else {
+            panic!("neither apt-get nor dnf is available on this system")
+        }
+    }
+
+    fn local_repository_command(&self, package_dir: &str, repo_dir: &str) -> String {
+        match self {
+            Self::Apt => format!(
+                r#"
 apt-get install dpkg-dev -y
 
-echo "deb [trusted=yes] file://{repo_dir_path} ./" > /etc/apt/sources.list
+echo "deb [trusted=yes] file://{repo_dir} ./" > /etc/apt/sources.list
 
-cp {deb_package_dir}/*.deb {repo_dir_path}
-if [ -z "$(ls -A "{repo_dir_path}")" ]; then
+cp {package_dir}/*.deb {repo_dir}
+if [ -z "$(ls -A "{repo_dir}")" ]; then
   echo "No packages were found"
   exit 1
 fi
 
-cd {repo_dir_path}
+cd {repo_dir}
 dpkg-scanpackages -m . > Packages
 
 apt-get update
-"#,
-        );
+"#
+            ),
+            Self::Dnf => format!(
+                r#"
+dnf install -y createrepo_c
+
+cp {package_dir}/*.rpm {repo_dir}
+if [ -z "$(ls -A "{repo_dir}")" ]; then
+  echo "No packages were found"
+  exit 1
+fi
+
+createrepo_c {repo_dir}
+
+cat > /etc/yum.repos.d/ac-local.repo <<EOF
+[ac-local]
+name=Agent Control local packages
+baseurl=file://{repo_dir}
+enabled=1
+gpgcheck=0
+EOF
+
+dnf makecache
+"#
+            ),
+        }
+    }
+}
+
+/// Installs Agent Control using the recipe as configured in the provided [RecipeData].
+///
+/// It adds a local repository (apt or dnf, depending on the system) to the trusted repo list. The folder
+/// contains the local .deb or .rpm packages that will be scanned and added to the repo (building the required
+/// metadata). After that is done these packages are available to install with the system package manager.
+/// The recipe is still adding the upstream production repo so both interoperates, and because of that
+/// **the local package must have a different version from any of the Released ones**.
+pub fn install_agent_control_from_recipe(data: &RecipeData) {
+    info!("Installing Agent Control from recipe");
+    let repo_dir = tempdir().expect("failed to create temp directory");
+    let repo_dir_path = repo_dir.path().display().to_string();
+    if let Some(package_dir) = data.args.artifacts_package_dir.as_ref() {
+        let repo_command = PackageManager::detect()
+            .local_repository_command(&package_dir.display().to_string(), &repo_dir_path);
         info!("Setting up local repository");
         debug!("Running command: \n{repo_command}");
         let output = exec_bash_command(&repo_command)
             .unwrap_or_else(|err| panic!("Installation failed: {err}"));
         debug!("Output:\n{output}");
     } else {
-        warn!("'deb-package-dir' is not set, skipping local repository setup");
+        warn!("'artifacts-package-dir' is not set, skipping local repository setup");
     }
 
     // Obtain recipes repository

@@ -22,6 +22,39 @@ pub fn stop_service(service_name: &str) {
         .unwrap_or_else(|err| panic!("could not stop the '{service_name}' service: {err}"));
 }
 
+/// Starts a service using systemctl
+pub fn start_service(service_name: &str) {
+    info!(service = service_name, "Starting service");
+    let cmd = format!("systemctl start {service_name}");
+    let _ = exec_bash_command(&cmd)
+        .unwrap_or_else(|err| panic!("could not start the '{service_name}' service: {err}"));
+}
+
+/// Sets the given `[Service]` settings of the unit, modifying the ones the packaged unit already
+/// defines and adding the rest, and reloads the systemd configuration. The packaged unit file is
+/// left untouched: the settings go to a drop-in, so the rest of the unit never drifts.
+///
+/// Each key is cleared before being set, as systemd appends to list settings such as `ExecStart`
+/// instead of replacing them.
+pub fn add_or_modify_service_settings(service_name: &str, settings: &[(&str, &str)]) {
+    info!(
+        service = service_name,
+        "Adding or modifying service settings"
+    );
+    let body: String = settings
+        .iter()
+        .map(|(key, value)| format!("{key}=\n{key}={value}\n"))
+        .collect();
+    // systemd applies the drop-ins of this folder over the packaged unit, in alphabetical order:
+    // the `99-` prefix makes this one the last, so it wins over any other
+    let dir = format!("/etc/systemd/system/{service_name}.service.d");
+    let cmd = format!(
+        "mkdir -p {dir} && cat > {dir}/99-e2e-override.conf <<'EOF'\n[Service]\n{body}EOF\nsystemctl daemon-reload"
+    );
+    let _ = exec_bash_command(&cmd)
+        .unwrap_or_else(|err| panic!("could not add or modify the service settings: {err}"));
+}
+
 /// Restarts a service using systemctl and waits for it to reach the expected status
 pub fn restart_service_and_wait(service_name: &str, expected_status: &str) {
     info!(service = service_name, "Restarting service");

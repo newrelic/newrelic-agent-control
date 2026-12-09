@@ -21,7 +21,7 @@ The scenarios executed on the CI can be found in the workflow file for each plat
 Every scenario that installs Agent Control needs:
 
 - **Agent Control package**: `--artifacts-package-dir` points to a folder with the package built from your changes
-  (`.deb` on Linux, `.zip` on Windows). Use a `--agent-control-version` that differs from any released version so the
+  (`.deb` or `.rpm` on Linux, `.zip` on Windows). Use a `--agent-control-version` that differs from any released version so the
   local package is the one installed. Packages are built with goreleaser, see [`.goreleaser.yml`](../../.goreleaser.yml)
   and the build-related sections of [`docs/DEVELOPMENT.md`](../../docs/DEVELOPMENT.md).
 - **New Relic credentials**: account id, region, API key, license key, and a System Identity (client id and private key
@@ -34,8 +34,10 @@ Every scenario that installs Agent Control needs:
 
 Requirements:
 
-- Ubuntu Linux Virtual Machine
-- The Virtual Machine needs rust and docker
+- Linux Virtual Machine with `apt` (Debian, Ubuntu) or `dnf` (CentOS, Oracle Linux, RHEL family). The runner detects the
+  package manager and builds a local repository from the `.deb` or `.rpm` files in `--artifacts-package-dir`. Hosts with
+  only `yum` (RHEL 7, Amazon Linux 2) are not supported by the runner
+- The Virtual Machine needs rust, and docker for the scenarios that use it
 - Run the runner as root
 
 Vagrantfile example:
@@ -60,7 +62,7 @@ Vagrant.configure("2") do |config|
 end
 ```
 
-1. Build the `.deb` with your changes and place it in a folder to use as `--artifacts-package-dir`. Build natively
+1. Build the `.deb` or `.rpm` with your changes and place it in a folder to use as `--artifacts-package-dir`. Build natively
    inside the VM: cross-compiling from another architecture may not work.
 2. Compile the e2e-runner
 
