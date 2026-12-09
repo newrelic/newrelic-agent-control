@@ -5,6 +5,7 @@ pub mod installation_nrdot;
 pub mod nri_flex;
 pub mod nri_redis;
 pub mod ohi_agent;
+pub mod preseeded_directories;
 pub mod proxy;
 pub mod remote_config;
 pub mod self_update;
