@@ -12,7 +12,9 @@ mod permanent;
 mod privileges;
 mod temporary;
 
-pub use job_handle::{JobAccounting, JobHandle, JobObjectError};
+pub use job_handle::{
+    JobAccounting, JobHandle, JobObjectError, resume_main_thread, spawn_suspended,
+};
 pub use permanent::{
     DELETE, InvalidJobName, JobName, PermanentJobObject, list_job_names,
     open_or_create_job_directory,

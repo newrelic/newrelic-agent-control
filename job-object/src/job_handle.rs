@@ -50,10 +50,7 @@ impl JobHandle {
     ///
     /// This sets the creation flags of `command`, replacing any set before.
     pub fn spawn(&self, command: &mut Command) -> Result<Child, JobObjectError> {
-        let mut child = command
-            .creation_flags(CREATE_SUSPENDED.0)
-            .spawn()
-            .map_err(|e| JobObjectError(format!("failed to spawn process: {e}")))?;
+        let mut child = spawn_suspended(command)?;
         if let Err(err) = self
             .assign_process(&child)
             .and_then(|()| resume_main_thread(&child))
@@ -75,7 +72,14 @@ impl JobHandle {
         Ok(child)
     }
 
-    /// Assigns the given process to this JobObject. Processes it creates join the job too.
+    /// Assigns the given process to this JobObject. Processes it creates join the job too, but
+    /// only the ones created after the assignment.
+    ///
+    /// A process that is already running may have created processes, or may create them before
+    /// this call returns, and those stay outside the job. Create the process suspended with
+    /// [spawn_suspended] and resume it with [resume_main_thread] once it is in the job, as
+    /// [Self::spawn] does. A suspended process is not resumed here: the caller must resume it, or
+    /// it never runs.
     pub fn assign_process(&self, process: &Child) -> Result<(), JobObjectError> {
         unsafe {
             let process_handle = HANDLE(process.as_raw_handle());
@@ -226,8 +230,23 @@ impl JobHandle {
     }
 }
 
-/// Resumes the main thread of `child`, created suspended.
-fn resume_main_thread(child: &Child) -> Result<(), JobObjectError> {
+/// Starts `command` with `CREATE_SUSPENDED`: the process exists, so its pid is known, but it runs
+/// nothing until [resume_main_thread] is called. Useful to assign it to a job, e.g. one named
+/// after its pid, before it runs. [JobHandle::spawn] does the whole sequence for a given job.
+///
+/// Dropping the returned [Child] does not kill the process: a suspended process nobody resumes
+/// stays suspended, so kill it if it will not be resumed.
+///
+/// This sets the creation flags of `command`, replacing any set before.
+pub fn spawn_suspended(command: &mut Command) -> Result<Child, JobObjectError> {
+    command
+        .creation_flags(CREATE_SUSPENDED.0)
+        .spawn()
+        .map_err(|e| JobObjectError(format!("failed to spawn process: {e}")))
+}
+
+/// Resumes the main thread of `child`, a process created by [spawn_suspended].
+pub fn resume_main_thread(child: &Child) -> Result<(), JobObjectError> {
     let thread = HANDLE(child.main_thread_handle().as_raw_handle());
     // It returns the previous suspend count, or `u32::MAX` on failure.
     if unsafe { ResumeThread(thread) } == u32::MAX {
@@ -256,6 +275,7 @@ mod tests {
     use std::time::Duration;
     use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT;
     use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    use windows::Win32::System::Threading::SuspendThread;
 
     #[rstest]
     #[case::empty(0)]
@@ -312,6 +332,92 @@ mod tests {
         assert!(job.assign_process(&late).is_err());
         let _ = late.kill();
         let _ = late.wait();
+    }
+
+    #[test]
+    fn test_spawn_suspended_runs_nothing_until_resumed() {
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+
+        assert_eq!(suspend_count(&child), 1);
+        assert!(child.try_wait().unwrap().is_none());
+
+        resume_main_thread(&child).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn test_spawn_suspended_replaces_the_creation_flags_of_the_command() {
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+        let mut command = exit_with_7();
+        command.creation_flags(CREATE_NO_WINDOW.0);
+
+        let mut child = spawn_suspended(&mut command).unwrap();
+
+        assert_eq!(suspend_count(&child), 1);
+        resume_main_thread(&child).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn test_spawn_suspended_fails_if_the_program_does_not_exist() {
+        let err = spawn_suspended(&mut Command::new("this-program-does-not-exist")).unwrap_err();
+
+        assert!(
+            err.to_string().starts_with("failed to spawn process"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_resume_main_thread_is_a_no_op_on_a_running_process() {
+        let mut child = long_running_process();
+
+        resume_main_thread(&child).unwrap();
+
+        assert!(child.try_wait().unwrap().is_none());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn test_resume_main_thread_twice_runs_the_process_once() {
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+
+        resume_main_thread(&child).unwrap();
+        resume_main_thread(&child).unwrap();
+
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn test_resume_main_thread_on_an_exited_process() {
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+        resume_main_thread(&child).unwrap();
+        child.wait().unwrap();
+
+        // Windows keeps the thread object while the `Child` holds its handle, and resuming it is
+        // harmless.
+        resume_main_thread(&child).unwrap();
+    }
+
+    /// Suspend count of the main thread of `child`: 0 if it can run. It suspends the thread to read
+    /// the previous count, then resumes it, so the count is left as it was.
+    fn suspend_count(child: &Child) -> u32 {
+        let thread = HANDLE(child.main_thread_handle().as_raw_handle());
+        let count = unsafe { SuspendThread(thread) };
+        assert_ne!(count, u32::MAX, "suspending the thread");
+        assert_ne!(
+            unsafe { ResumeThread(thread) },
+            u32::MAX,
+            "resuming the thread"
+        );
+        count
+    }
+
+    fn exit_with_7() -> Command {
+        let mut command = Command::new("cmd");
+        command.raw_arg("/C exit 7");
+        command
     }
 
     /// `ping` runs for ~15s without a console, unlike `timeout` which exits right away without one.

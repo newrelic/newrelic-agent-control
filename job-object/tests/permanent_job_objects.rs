@@ -26,12 +26,12 @@ use common::{
 };
 use job_object::{
     DELETE, JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE,
-    enable_privilege, list_job_names,
+    enable_privilege, list_job_names, resume_main_thread, spawn_suspended,
 };
 use rstest::rstest;
 use std::any::Any;
 use std::os::windows::process::CommandExt;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use windows::Win32::System::JobObjects::CreateJobObjectW;
 use windows::Win32::System::SystemServices::{
     JOB_OBJECT_ASSIGN_PROCESS, JOB_OBJECT_QUERY, JOB_OBJECT_SET_ATTRIBUTES, JOB_OBJECT_TERMINATE,
@@ -304,6 +304,39 @@ fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege(
         .unwrap()
         .expect("the job should keep its name");
     assert_eq!(reopened.accounting().unwrap().total_processes, 1);
+}
+
+#[test]
+#[ignore = "requires SeCreatePermanentPrivilege"]
+fn a_job_named_after_the_pid_of_its_process_is_found_by_name_with_privilege() {
+    // The process must exist before the job, since its pid is part of the job name.
+    let mut process = spawn_suspended(
+        Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null()),
+    )
+    .unwrap();
+    let _cleanup = Processes::of_child(&process);
+    let name = TestJobName::with_suffix(&format!("pid-{}", process.id()));
+    assert!(
+        name.to_string()
+            .ends_with(&format!("-pid-{}", process.id()))
+    );
+
+    let job = PermanentJobObject::new(&name).unwrap();
+    job.assign_process(&process).unwrap();
+    resume_main_thread(&process).unwrap();
+    drop(job);
+
+    let reopened = PermanentJobObject::open(&name, REMOVE_ACCESS)
+        .unwrap()
+        .expect("the job should keep its name");
+    assert_eq!(reopened.process_ids().unwrap(), vec![process.id()]);
+    assert!(is_listed(&name));
+
+    reopened.terminate_processes_and_remove(TIMEOUT).unwrap();
+    process.wait().unwrap();
+    assert!(!is_listed(&name));
 }
 
 #[test]
