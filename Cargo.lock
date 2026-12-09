@@ -1749,6 +1749,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "windows",
+ "windows-sid",
 ]
 
 [[package]]

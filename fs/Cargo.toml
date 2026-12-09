@@ -19,8 +19,10 @@ windows = { workspace = true, features = [
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
+  "Win32_System_SystemServices",
 ] }
 encoding_rs = "0.8.44"
+windows-sid = { path = "../windows-sid" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
