@@ -144,6 +144,10 @@ fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
             .unwrap()
             .is_none()
     );
+
+    // The freed name can be claimed again, by a job unrelated to the removed one.
+    let recreated = PermanentJobObject::new(&name).unwrap();
+    assert_eq!(recreated.accounting().unwrap().active_processes, 0);
 }
 
 #[test]
