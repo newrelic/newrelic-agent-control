@@ -96,6 +96,9 @@ deployment:
         nr-winpkg.exe:
           kind: file
           copy_from_file: ${nr-sub:packages.infra-agent.dir}\\integrations\\nr-winpkg.exe
+        nri-winservices.exe:
+          kind: file
+          copy_from_file: ${nr-sub:packages.infra-agent.dir}\\integrations\\nri-winservices.exe
         windows_exporter.exe:
           kind: file
           copy_from_file: ${nr-sub:packages.infra-agent.dir}\\integrations\\windows_exporter.exe

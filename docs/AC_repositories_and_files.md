@@ -130,6 +130,7 @@ C:\ProgramData\New Relic\newrelic-agent-control
 │        └── nri-flex.exe
 │        └── nri-prometheus.exe
 │        └── nr-winpkg.exe
+│        └── nri-winservices.exe
 │        └── windows_exporter.exe
 ├───fleet-data
 │   ├───agent-control

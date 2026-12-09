@@ -1,2 +1,0 @@
-type: bugfix
-message: Stop copying nri-winservices.exe to the shared filesystem in the Windows infra-agent agent type, as it is no longer part of the infra-agent package
