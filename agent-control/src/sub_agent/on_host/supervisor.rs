@@ -391,11 +391,10 @@ where
 
         // Whatever a previous run left in a group of an executable this agent no longer declares
         // would never be reclaimed, as nothing starts an executable of that name anymore.
-        let exec_ids: Vec<ExecId> = self.executables.iter().map(|e| e.id.clone()).collect();
         if let Err(err) = kill_groups_of_other_executables(
             &self.process_group_tracker,
             &self.agent_identity.id,
-            &exec_ids,
+            |exec_id| self.executables.iter().any(|e| &e.id == exec_id),
         ) {
             warn!(%err, "Failed to kill the process groups of the executables the agent no longer declares");
         }

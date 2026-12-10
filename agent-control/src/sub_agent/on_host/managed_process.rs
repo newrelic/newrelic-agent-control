@@ -8,7 +8,9 @@ mod unix;
 mod windows;
 
 use crate::agent_control::agent_id::AgentID;
-use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, TrackedProcessGroup};
+use crate::sub_agent::on_host::process_group_tracker::{
+    GroupId, ProcessGroupTracker, TrackedProcessGroup,
+};
 use spawned_process::{
     error::CommandError, executable_data::ExecutableData, log_files::std_streams,
 };
@@ -94,8 +96,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
+        let group_id = GroupId::new(agent_id, &executable.id);
         let group = process_group_tracker
-            .group(agent_id, &executable.id)
+            .group(&group_id)
             .map_err(CommandError::Tracker)?;
         match group.try_adopt().map_err(CommandError::Tracker)? {
             Some(pid) => {
@@ -108,7 +111,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 // spawn runs in a new one.
                 group.kill().map_err(CommandError::Tracker)?;
                 let group = process_group_tracker
-                    .group(agent_id, &executable.id)
+                    .group(&group_id)
                     .map_err(CommandError::Tracker)?;
                 Self::spawn_in_group(group, agent_id, executable, maybe_log_dir)
             }

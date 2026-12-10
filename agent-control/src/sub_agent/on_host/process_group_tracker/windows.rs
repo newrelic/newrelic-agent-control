@@ -1,11 +1,6 @@
 //! Process tracking with Job Objects.
 
-use super::{
-    ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup, group_name,
-    parse_group_name,
-};
-use crate::agent_control::agent_id::AgentID;
-use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use job_object::{JobHandle, JobName, PermanentJobObject, TemporaryJobObject, list_job_names};
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -29,17 +24,13 @@ pub enum WindowsProcessGroupTracker {
 impl ProcessGroupTracker for WindowsProcessGroupTracker {
     type Group = JobObjectProcessGroup;
 
-    fn group(
-        &self,
-        agent_id: &AgentID,
-        exec_id: &ExecId,
-    ) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
+    fn group(&self, id: &GroupId) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
         let job = match self {
             Self::Temporary => TemporaryJobObject::new()
                 .map(Job::Temporary)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
             Self::Permanent => {
-                let name = JobName::try_from(group_name(agent_id, exec_id))
+                let name = JobName::try_from(id.to_string())
                     .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
                 // The job of a previous start of the executable keeps its name, e.g. after a restart.
                 PermanentJobObject::open_or_create(&name)
@@ -49,8 +40,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
         };
         Ok(JobObjectProcessGroup {
             job,
-            agent_id: agent_id.clone(),
-            exec_id: exec_id.clone(),
+            id: id.clone(),
         })
     }
 
@@ -65,7 +55,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let (agent_id, exec_id) = parse_group_name(name.as_ref())?;
+                        let id = GroupId::parse(name.as_ref())?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,
@@ -78,8 +68,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                         };
                         Some(JobObjectProcessGroup {
                             job: Job::Permanent(job),
-                            agent_id,
-                            exec_id,
+                            id,
                         })
                     })
                     .collect())
@@ -91,8 +80,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
 /// The Job Object of an executable.
 pub struct JobObjectProcessGroup {
     job: Job,
-    agent_id: AgentID,
-    exec_id: ExecId,
+    id: GroupId,
 }
 
 /// A temporary Job Object terminates its processes when the group is dropped. A permanent one
@@ -112,12 +100,8 @@ impl JobObjectProcessGroup {
 }
 
 impl TrackedProcessGroup for JobObjectProcessGroup {
-    fn agent_id(&self) -> &AgentID {
-        &self.agent_id
-    }
-
-    fn exec_id(&self) -> &ExecId {
-        &self.exec_id
+    fn id(&self) -> &GroupId {
+        &self.id
     }
 
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
@@ -152,6 +136,8 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
 mod tests {
     use super::*;
     use crate::agent_control::agent_id::AGENT_ID_MAX_LENGTH;
+    use crate::agent_control::agent_id::AgentID;
+    use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::utils::retry::retry;
     use job_object::JobName;
     use rstest::rstest;
@@ -165,10 +151,10 @@ mod tests {
 
     fn group() -> JobObjectProcessGroup {
         WindowsProcessGroupTracker::Temporary
-            .group(
+            .group(&GroupId::new(
                 &AgentID::try_from("tracker-test").unwrap(),
                 &ExecId::try_from("exec").unwrap(),
-            )
+            ))
             .unwrap()
     }
 
@@ -225,10 +211,10 @@ mod tests {
     /// jobs of the other tests.
     fn permanent_group_of(agent_id: &str) -> JobObjectProcessGroup {
         WindowsProcessGroupTracker::Permanent
-            .group(
+            .group(&GroupId::new(
                 &AgentID::try_from(agent_id).unwrap(),
                 &ExecId::try_from("exec").unwrap(),
-            )
+            ))
             .unwrap()
     }
 
@@ -237,7 +223,7 @@ mod tests {
             .tracked_groups()
             .unwrap()
             .iter()
-            .map(|group| group.agent_id().to_string())
+            .map(|group| group.id().agent_id().to_string())
             .collect()
     }
 
@@ -294,6 +280,6 @@ mod tests {
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        JobName::try_from(group_name(&longest_agent_id, &exec_id)).unwrap();
+        JobName::try_from(GroupId::new(&longest_agent_id, &exec_id).to_string()).unwrap();
     }
 }

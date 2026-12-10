@@ -101,7 +101,7 @@ where
             .tracked_groups()
             .map_err(OnHostCleanerError::ProcessGroups)?
             .into_iter()
-            .filter(|group| group.agent_id() == agent_id);
+            .filter(|group| group.id().agent_id() == agent_id);
 
         Self::kill_all(agent_groups);
         Ok(())
@@ -115,7 +115,7 @@ where
             .tracked_groups()
             .map_err(OnHostCleanerError::ProcessGroups)?
             .into_iter()
-            .filter(|group| !configured.contains_key(group.agent_id()));
+            .filter(|group| !configured.contains_key(group.id().agent_id()));
 
         Self::kill_all(removed_agent_groups);
         Ok(())
@@ -123,7 +123,7 @@ where
 
     fn kill_all(groups: impl Iterator<Item = T::Group>) {
         for group in groups {
-            let agent_id = group.agent_id().clone();
+            let agent_id = group.id().agent_id().clone();
             info!(%agent_id, "Killing the process group of an agent no longer in the fleet config");
             if let Err(err) = group.kill() {
                 warn!(%agent_id, %err, "Failed to kill a process group");

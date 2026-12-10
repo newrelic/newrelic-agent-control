@@ -2,7 +2,7 @@
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::process::{Child, Command};
 use tracing::{info, warn};
 
@@ -47,10 +47,46 @@ pub fn platform_process_group_tracker(
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
 
-/// Name of the group of an executable, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
-/// Agent ids contain no `_`, so the agent can be told apart from the executable.
-fn group_name(agent_id: &AgentID, exec_id: &ExecId) -> String {
-    format!("{agent_id}_{exec_id}")
+/// What identifies the group of an executable: the agent and the executable. Trackers with named
+/// groups name them `<agent_id>_<exec_id>`, so they get the same group on every run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupId {
+    agent_id: AgentID,
+    exec_id: ExecId,
+}
+
+impl GroupId {
+    pub fn new(agent_id: &AgentID, exec_id: &ExecId) -> Self {
+        Self {
+            agent_id: agent_id.clone(),
+            exec_id: exec_id.clone(),
+        }
+    }
+
+    pub fn agent_id(&self) -> &AgentID {
+        &self.agent_id
+    }
+
+    pub fn exec_id(&self) -> &ExecId {
+        &self.exec_id
+    }
+
+    /// The id of a group named `<agent_id>_<exec_id>`. Agent ids contain no `_`, so the first one
+    /// splits the name. A name that does not follow that format is not one of ours.
+    fn parse(name: &str) -> Option<Self> {
+        let (agent_id, exec_id) = name.split_once('_')?;
+        Some(Self {
+            agent_id: AgentID::try_from(agent_id).ok()?,
+            exec_id: ExecId::try_from(exec_id).ok()?,
+        })
+    }
+}
+
+/// The name of the group, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
+impl fmt::Display for GroupId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}_{}", self.agent_id, self.exec_id)
+    }
 }
 
 /// Keeps the processes of every executable in a group the operating system can kill together.
@@ -62,13 +98,9 @@ fn group_name(agent_id: &AgentID, exec_id: &ExecId) -> String {
 pub trait ProcessGroupTracker: Clone + Send + 'static {
     type Group: TrackedProcessGroup;
 
-    /// Group of the processes of one executable of an agent. `agent_id` and `exec_id` identify
-    /// the executable, so trackers with named groups get the same group on every run.
-    fn group(
-        &self,
-        agent_id: &AgentID,
-        exec_id: &ExecId,
-    ) -> Result<Self::Group, ProcessGroupTrackerError>;
+    /// Group of the processes of one executable of an agent, so trackers with named groups get
+    /// the same group on every run.
+    fn group(&self, id: &GroupId) -> Result<Self::Group, ProcessGroupTrackerError>;
 
     /// Gets all groups ever created with [`Self::group`] that still exist.
     fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
@@ -76,11 +108,8 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
 
 /// The processes of one executable, kept together by the operating system.
 pub trait TrackedProcessGroup {
-    /// The agent the group was created for.
-    fn agent_id(&self) -> &AgentID;
-
-    /// The executable of the agent the group was created for.
-    fn exec_id(&self) -> &ExecId;
+    /// The agent and executable the group was created for.
+    fn id(&self) -> &GroupId;
 
     /// Starts the command as a member of the group.
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
@@ -98,33 +127,23 @@ pub trait TrackedProcessGroup {
     fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError>;
 }
 
-/// The agent and executable of a group named `<agent_id>_<exec_id>`, as trackers with named groups
-/// name them. Agent ids contain no `_`, so the first one splits the name. A name that does not
-/// follow that format is not one of ours.
-fn parse_group_name(name: &str) -> Option<(AgentID, ExecId)> {
-    let (agent_id, exec_id) = name.split_once('_')?;
-    Some((
-        AgentID::try_from(agent_id).ok()?,
-        ExecId::try_from(exec_id).ok()?,
-    ))
-}
-
-/// Kills the groups of `agent_id` that belong to an executable not in `exec_ids`, whether they hold
+/// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold
 /// processes or not. A previous run left them behind and, as nothing starts an executable of that
 /// name anymore, nothing else would reclaim them. A group that fails to be killed is logged and
 /// does not stop the others.
 pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
     tracker: &T,
     agent_id: &AgentID,
-    exec_ids: &[ExecId],
+    is_declared: impl Fn(&ExecId) -> bool,
 ) -> Result<(), ProcessGroupTrackerError> {
     let stale_groups = tracker
         .tracked_groups()?
         .into_iter()
-        .filter(|group| group.agent_id() == agent_id && !exec_ids.contains(group.exec_id()));
+        .filter(|group| group.id().agent_id() == agent_id && !is_declared(group.id().exec_id()));
 
     for group in stale_groups {
-        let exec_id = group.exec_id().clone();
+        // Cloned because `kill` consumes the group and the failure log still needs the id.
+        let exec_id = group.id().exec_id().clone();
         info!(%agent_id, %exec_id, "Killing the process group of an executable the agent no longer declares");
         if let Err(err) = group.kill() {
             warn!(%agent_id, %exec_id, %err, "Failed to kill a process group");
@@ -178,11 +197,7 @@ pub mod tests {
     impl ProcessGroupTracker for FailingProcessGroupTracker {
         type Group = TestProcessGroup;
 
-        fn group(
-            &self,
-            _agent_id: &AgentID,
-            _exec_id: &ExecId,
-        ) -> Result<Self::Group, ProcessGroupTrackerError> {
+        fn group(&self, _id: &GroupId) -> Result<Self::Group, ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
         }
 
@@ -283,15 +298,10 @@ pub mod tests {
     impl ProcessGroupTracker for CountingProcessGroupTracker {
         type Group = CountingProcessGroup;
 
-        fn group(
-            &self,
-            agent_id: &AgentID,
-            exec_id: &ExecId,
-        ) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
+        fn group(&self, id: &GroupId) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
             Ok(CountingProcessGroup {
                 tracker: self.clone(),
-                agent_id: agent_id.clone(),
-                exec_id: exec_id.clone(),
+                id: id.clone(),
             })
         }
 
@@ -301,8 +311,7 @@ pub mod tests {
                 .iter()
                 .map(|(agent_id, exec_id)| CountingProcessGroup {
                     tracker: self.clone(),
-                    agent_id: agent_id.clone(),
-                    exec_id: exec_id.clone(),
+                    id: GroupId::new(agent_id, exec_id),
                 })
                 .collect())
         }
@@ -310,17 +319,12 @@ pub mod tests {
 
     pub struct CountingProcessGroup {
         tracker: CountingProcessGroupTracker,
-        agent_id: AgentID,
-        exec_id: ExecId,
+        id: GroupId,
     }
 
     impl TrackedProcessGroup for CountingProcessGroup {
-        fn agent_id(&self) -> &AgentID {
-            &self.agent_id
-        }
-
-        fn exec_id(&self) -> &ExecId {
-            &self.exec_id
+        fn id(&self) -> &GroupId {
+            &self.id
         }
 
         fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
@@ -337,7 +341,7 @@ pub mod tests {
                 .killed_groups
                 .lock()
                 .unwrap()
-                .push((self.agent_id.clone(), self.exec_id.clone()));
+                .push((self.id.agent_id().clone(), self.id.exec_id().clone()));
             if self.tracker.kill_fails.load(Ordering::SeqCst) {
                 return Err(tracker_error("kill failed"));
             }
@@ -378,20 +382,23 @@ pub mod tests {
 
     #[test]
     fn a_group_name_gives_back_its_agent_and_executable() {
-        let name = group_name(&agent("agent-a"), &exec("exec-1"));
+        let id = GroupId::new(&agent("agent-a"), &exec("exec-1"));
 
-        assert_eq!(
-            parse_group_name(&name),
-            Some((agent("agent-a"), exec("exec-1")))
-        );
+        assert_eq!(id.to_string(), "agent-a_exec-1");
+        assert_eq!(GroupId::parse(&id.to_string()), Some(id));
     }
 
     #[test]
     fn names_that_are_not_ours_are_not_parsed() {
-        assert_eq!(parse_group_name("noseparator"), None);
-        assert_eq!(parse_group_name("agent-a_"), None);
-        assert_eq!(parse_group_name("_exec"), None);
-        assert_eq!(parse_group_name("agent-a_Not-Valid"), None);
+        assert_eq!(GroupId::parse("noseparator"), None);
+        assert_eq!(GroupId::parse("agent-a_"), None);
+        assert_eq!(GroupId::parse("_exec"), None);
+        assert_eq!(GroupId::parse("agent-a_Not-Valid"), None);
+    }
+
+    fn declared(ids: &[&str]) -> impl Fn(&ExecId) -> bool {
+        let ids: Vec<ExecId> = ids.iter().map(|id| exec(id)).collect();
+        move |exec_id| ids.contains(exec_id)
     }
 
     #[test]
@@ -402,7 +409,8 @@ pub mod tests {
             (agent("agent-b"), exec("old")),
         ]);
 
-        kill_groups_of_other_executables(&tracker, &agent("agent-a"), &[exec("current")]).unwrap();
+        kill_groups_of_other_executables(&tracker, &agent("agent-a"), declared(&["current"]))
+            .unwrap();
 
         assert_eq!(
             tracker.killed_groups(),
@@ -417,7 +425,7 @@ pub mod tests {
             (agent("agent-a"), exec("two")),
         ]);
 
-        kill_groups_of_other_executables(&tracker, &agent("agent-a"), &[exec("one"), exec("two")])
+        kill_groups_of_other_executables(&tracker, &agent("agent-a"), declared(&["one", "two"]))
             .unwrap();
 
         assert_eq!(tracker.kills(), 0);
@@ -430,7 +438,7 @@ pub mod tests {
             (agent("agent-a"), exec("two")),
         ]);
 
-        kill_groups_of_other_executables(&tracker, &agent("agent-a"), &[]).unwrap();
+        kill_groups_of_other_executables(&tracker, &agent("agent-a"), declared(&[])).unwrap();
 
         assert_eq!(tracker.kills(), 2);
     }
@@ -443,7 +451,7 @@ pub mod tests {
         ]);
         tracker.fail_kills();
 
-        kill_groups_of_other_executables(&tracker, &agent("agent-a"), &[]).unwrap();
+        kill_groups_of_other_executables(&tracker, &agent("agent-a"), declared(&[])).unwrap();
 
         assert_eq!(tracker.kills(), 2);
     }
