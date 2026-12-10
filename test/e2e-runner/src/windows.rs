@@ -96,12 +96,6 @@ pub fn run_windows_e2e() {
         WindowsScenarios::PreseededDirectories(args) => {
             scenarios::preseeded_directories::test_preseeded_directories(args);
         }
-        WindowsScenarios::PreseededDirectoriesRemediated(args) => {
-            scenarios::preseeded_directories::test_preseeded_directories_remediated(args);
-        }
-        WindowsScenarios::ReinstallOverOwnDirectories(args) => {
-            scenarios::preseeded_directories::test_reinstall_over_own_directories(args);
-        }
         WindowsScenarios::ServiceLifecycle(args) => {
             scenarios::service_lifecycle::test_service_lifecycle(args);
         }

@@ -1,5 +1,5 @@
 //! The installer must refuse to adopt directories pre-created by an unprivileged local user, and
-//! must keep working over the directories a previous installation created itself.
+//! must keep working once they are taken back and over the directories it created itself.
 //!
 //! Any local user can create folders under `C:\ProgramData` and owns what it creates, including
 //! the right to rewrite its permissions at any time. Agent Control later trusts content in those
@@ -138,35 +138,24 @@ fn assert_installed_and_trusted(when: &str) {
     );
 }
 
+/// The installer rejects the pre-seeded directories and leaves them untouched. The rejection is
+/// actionable: once the administrator takes the directories back, as the installer asks, the same
+/// installation goes through. Installing once more, over the directories the installer created
+/// itself, must not be rejected either: the unit tests use a fake file system, so only this step
+/// checks the check against the permissions the installer really sets.
 pub fn test_preseeded_directories(args: InstallationArgs) {
     let recipe_data = RecipeData {
         args,
         ..Default::default()
     };
-
     let _clean_up = CleanUp::new(clean_up);
 
     preseed_as_attacker();
     assert_installation_rejected(&recipe_data);
-
     assert!(
         path_exists(PLANTED_FILE).is_ok(),
         "a rejected installation must leave the pre-seeded content as it found it"
     );
-    info!("Pre-seeded directories scenario passed");
-}
-
-/// The rejection is actionable: after the administrator takes the directory back, as the installer
-/// asks, the same installation goes through.
-pub fn test_preseeded_directories_remediated(args: InstallationArgs) {
-    let recipe_data = RecipeData {
-        args,
-        ..Default::default()
-    };
-    let _clean_up = CleanUp::new(clean_up);
-
-    preseed_as_attacker();
-    assert_installation_rejected(&recipe_data);
 
     info!("Taking the directories back as an administrator");
     exec_ps(REMEDIATE_SCRIPT)
@@ -174,36 +163,16 @@ pub fn test_preseeded_directories_remediated(args: InstallationArgs) {
 
     info!("Installing Agent Control again");
     install_agent_control_from_recipe(&recipe_data);
-
     assert_installed_and_trusted("after remediating the pre-seeded directories");
     assert!(
         path_exists(PLANTED_FILE).is_err(),
         "what the unprivileged user planted must not survive the remediation"
     );
-    info!("Remediated pre-seeded directories scenario passed");
-}
 
-/// The check must not get in the way of legitimate reinstallations and manual updates: the second
-/// run of the installer finds the directories the first one created.
-pub fn test_reinstall_over_own_directories(args: InstallationArgs) {
-    let recipe_data = RecipeData {
-        args,
-        ..Default::default()
-    };
-    let _clean_up = CleanUp::new(|| {
-        tear_down_test();
-        let _ = remove_dirs(AGENT_CONTROL_DIRS)
-            .inspect_err(|err| warn!("Failed to remove Agent Control directories: {err}"));
-    });
-
-    info!("Installing Agent Control (first install)");
-    install_agent_control_from_recipe(&recipe_data);
-    assert_installed_and_trusted("after the first installation");
-
-    info!("Installing Agent Control again, without uninstalling it");
+    info!("Installing Agent Control over its own directories, without uninstalling it");
     install_agent_control_from_recipe(&recipe_data);
     assert_installed_and_trusted("after installing it over itself");
-    info!("Reinstall over its own directories scenario passed");
+    info!("Pre-seeded directories scenario passed");
 }
 
 fn create_attacker() {
