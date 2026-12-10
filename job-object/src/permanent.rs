@@ -100,10 +100,17 @@ impl PermanentJobObject {
     /// process creates the job between the two steps, it fails as [PermanentJobObject::new] does
     /// when the name is taken.
     pub fn open_or_create(name: &JobName) -> Result<Self, JobObjectError> {
-        match Self::open(name, JOB_OBJECT_ALL_ACCESS)? {
+        match Self::open_with_every_access(name)? {
             Some(existing) => Ok(existing),
             None => Self::new(name),
         }
+    }
+
+    /// Opens the existing JobObject `name` with every access right, returning `None` if it does
+    /// not exist. It is [PermanentJobObject::open] for a job that is used as if it had just been
+    /// created, with the same trust checks.
+    pub fn open_with_every_access(name: &JobName) -> Result<Option<Self>, JobObjectError> {
+        Self::open(name, JOB_OBJECT_ALL_ACCESS)
     }
 
     /// Opens the existing JobObject `name` with the `access`

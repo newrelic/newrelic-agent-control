@@ -32,7 +32,9 @@ use crate::sub_agent::on_host::managed_process::spawned_process::log_files::{
 };
 use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
 use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
-use crate::sub_agent::on_host::process_group_tracker::{ProcessGroupTracker, TrackedProcessGroup};
+use crate::sub_agent::on_host::process_group_tracker::{
+    ProcessGroupTracker, TrackedProcessGroup, kill_groups_of_other_executables,
+};
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
     NotStartedThreadContext, StartedThreadContext, ThreadCollectionStopperError,
@@ -386,6 +388,17 @@ where
             .map_err(SupervisorError::FileSystem)?;
 
         self.create_log_dir()?;
+
+        // Whatever a previous run left in a group of an executable this agent no longer declares
+        // would never be reclaimed, as nothing starts an executable of that name anymore.
+        let exec_ids: Vec<ExecId> = self.executables.iter().map(|e| e.id.clone()).collect();
+        if let Err(err) = kill_groups_of_other_executables(
+            &self.process_group_tracker,
+            &self.agent_identity.id,
+            &exec_ids,
+        ) {
+            warn!(%err, "Failed to kill the process groups of the executables the agent no longer declares");
+        }
 
         let maybe_health_checker =
             self.start_health_check(sub_agent_internal_publisher.clone(), &self.health_config)?;
@@ -776,8 +789,8 @@ pub mod tests {
     };
     use crate::sub_agent::on_host::process_group_tracker::PlatformProcessGroupTracker;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        FailingProcessGroupTracker, TestProcessGroupTracker, start_test_process,
-        test_process_group_tracker,
+        CountingProcessGroupTracker, FailingProcessGroupTracker, TestProcessGroupTracker,
+        start_test_process, test_process_group_tracker,
     };
     use crate::sub_agent::supervisor::Supervisor;
     use crate::utils::retry::retry;
@@ -2165,6 +2178,54 @@ declared-dir:
             process_group_tracker: test_process_group_tracker(),
             detach_on_stop: false,
         }
+    }
+
+    #[test]
+    fn test_spin_up_kills_only_the_groups_of_executables_the_agent_no_longer_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_id = AgentID::try_from("test-agent".to_string()).unwrap();
+        let other_agent_id = AgentID::try_from("other-agent".to_string()).unwrap();
+        let declared = ExecId::try_from("declared").unwrap();
+        let removed = ExecId::try_from("removed").unwrap();
+        let tracker = CountingProcessGroupTracker::tracking_groups(vec![
+            (agent_id.clone(), declared.clone()),
+            (agent_id.clone(), removed.clone()),
+            (other_agent_id.clone(), removed.clone()),
+        ]);
+        let supervisor = NotStartedSupervisorOnHost {
+            agent_identity: AgentIdentity::from((
+                agent_id.clone(),
+                AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            )),
+            executables: vec![ExecutableData::new(declared, "does-not-exist".to_string())],
+            health_config: None,
+            packages_config: get_empty_packages(),
+            reported_version_package: None,
+            package_manager: Arc::new(MockPackageManager::new()),
+            file_logging_config: SubAgentFileLoggingConfig {
+                enabled: false,
+                base_path: dir.path().to_path_buf(),
+            },
+            filesystem: FileSystem::test_empty(),
+            shared_filesystem: SharedFileSystem::test_empty(),
+            process_group_tracker: tracker.clone(),
+            detach_on_stop: false,
+        };
+
+        let (pub_internal, _sub_internal) = pub_sub();
+        let started = supervisor.spin_up(pub_internal).expect("failed to start");
+        started
+            .stop(CancellationMessage::SubAgentRemoved)
+            .expect("failed to stop");
+
+        // The declared executable kills its own group when it starts, which is not what is checked
+        // here. The group of the removed executable goes, the one of the other agent stays.
+        let killed = tracker.killed_groups();
+        assert!(killed.contains(&(agent_id, removed.clone())), "{killed:?}");
+        assert!(
+            !killed.contains(&(other_agent_id, removed)),
+            "the group of another agent was killed: {killed:?}"
+        );
     }
 
     #[test]
