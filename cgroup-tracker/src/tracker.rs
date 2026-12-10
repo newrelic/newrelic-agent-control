@@ -217,6 +217,7 @@ mod pre_exec {
         // The same permissions `fs::create_dir_all` uses, subject to the umask.
         mkdirat(root, cgroup, Mode::S_IRWXU | Mode::S_IRWXG | Mode::S_IRWXO)?;
         let procs = c_str_in(&mut buf, format_args!("{name_prefix}{pid}/{PROCS_FILE}\0"))?;
+        // Moves the calling process into the cgroup of the `procs` file by writing `0` to it.
         let fd = openat(
             root,
             procs,
@@ -229,6 +230,7 @@ mod pre_exec {
 
     /// Formats `args`, which must end in a NUL byte, into `buf` as a C string. A `buf` too small
     /// is a constant `WriteZero` error. `args` must only format core types.
+    /// It can be used instead of `format!(...)` for code that cannot call the allocator.
     pub(super) fn c_str_in<'a>(
         buf: &'a mut [u8],
         args: fmt::Arguments<'_>,
