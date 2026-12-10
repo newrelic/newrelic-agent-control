@@ -40,10 +40,13 @@
 #[path = "cgroupfs/helpers.rs"]
 mod helpers;
 
-use cgroup_tracker::{CgroupTracker, CgroupVersion};
-use helpers::{TestBase, is_alive, stat, wait_until};
+use assert_matches::assert_matches;
+use cgroup_tracker::{
+    CgroupName, CgroupTracker, CgroupTrackerError, CgroupVersion, PidCgroupPrefix,
+};
+use helpers::{TestBase, is_alive, sh, stat, wait_until};
 use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getpgid};
 use rstest::rstest;
 use std::fs;
 use std::io::ErrorKind;
@@ -61,17 +64,6 @@ const TREE_SCRIPT: &str = "(sleep 300 &); setsid sleep 300 & sleep 300 & wait";
 const TREE_SIZE: usize = 4;
 /// A shell with a single background child.
 const PAIR_SCRIPT: &str = "sleep 300 & wait";
-
-/// `sh -c <script>` with its stdio detached.
-fn sh(script: &str) -> Command {
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
-}
 
 fn sigkill(pid: i32) {
     kill(Pid::from_raw(pid), Signal::SIGKILL).unwrap();
@@ -379,6 +371,76 @@ fn trackers_pointing_to_the_same_cgroup_share_it(#[case] version: CgroupVersion)
     });
     // Stopping again through the other tracker is a no-op.
     first.cgroup(&name).kill_and_remove().unwrap();
+}
+
+#[rstest]
+#[case::v2(CgroupVersion::V2)]
+#[case::v1(CgroupVersion::V1)]
+#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
+fn child_execs_inside_cgroup_named_after_its_pid(#[case] version: CgroupVersion) {
+    let base = TestBase::new(version);
+    let mut command = Command::new("cat");
+    command.arg("/proc/self/cgroup").stdout(Stdio::piped());
+    let (child, name) = base.spawn_named_after_pid("cat", command);
+    let pid = child.id();
+
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(name.split_pid(), Some(("cat", pid)));
+    // The child reports its own cgroup, so it was attached before running any of its code.
+    assert!(output.status.success());
+    let proc_cgroup = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        base.is_cgroup(&base.tracker().cgroup(&name).path(), &proc_cgroup),
+        "child ran in {proc_cgroup}"
+    );
+}
+
+#[rstest]
+#[case::v2(CgroupVersion::V2)]
+#[case::v1(CgroupVersion::V1)]
+#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
+fn main_process_is_found_by_the_name_of_its_cgroup_after_a_restart(#[case] version: CgroupVersion) {
+    let base = TestBase::new(version);
+    let (mut child, name) = base.spawn_named_after_pid("pair", sh(PAIR_SCRIPT));
+    let members = base.wait_for_members(&name, 2);
+
+    // A new tracker, as after a restart, finds the cgroup and its main process from the name.
+    let restarted = CgroupTracker::from_parts(base.tracker().base(), version);
+    let found: Vec<CgroupName> = restarted.list().unwrap();
+    assert_eq!(found, vec![name.clone()]);
+    let (prefix, pid) = found[0].split_pid().unwrap();
+    assert_eq!((prefix, pid), ("pair", child.id()));
+    let pid = pid as i32;
+    assert!(members.contains(&pid));
+    // It still is the process the cgroup was created for: it leads its own process group.
+    assert_eq!(getpgid(Some(Pid::from_raw(pid))).unwrap().as_raw(), pid);
+
+    restarted.cgroup(&found[0]).kill_and_remove().unwrap();
+    assert_eq!(child.wait().unwrap().signal(), Some(Signal::SIGKILL as i32));
+    wait_until("every member to exit", || {
+        members.iter().all(|pid| !is_alive(*pid))
+    });
+}
+
+#[rstest]
+#[case::v2(CgroupVersion::V2)]
+#[case::v1(CgroupVersion::V1)]
+#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
+fn failed_exec_leaves_no_cgroup_named_after_its_pid(#[case] version: CgroupVersion) {
+    let base = TestBase::new(version);
+    let prefix = PidCgroupPrefix::try_from("missing").unwrap();
+
+    // The child creates and joins its cgroup, then fails to exec.
+    let err = base
+        .tracker()
+        .spawn_named_after_pid(&prefix, Command::new("/nonexistent/binary"))
+        .unwrap_err();
+
+    assert_matches!(err, CgroupTrackerError::Spawn { source, .. } => {
+        assert_eq!(source.kind(), ErrorKind::NotFound);
+    });
+    assert!(base.tracker().list().unwrap().is_empty());
 }
 
 #[test]
