@@ -36,7 +36,6 @@ use helpers::{TestBase, is_alive, sh, stat, wait_until};
 use nix::sys::signal::{Signal, kill};
 use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, statfs};
 use nix::unistd::{Pid, getpgid};
-use rstest::rstest;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
@@ -353,12 +352,10 @@ fn host_cgroup_version() -> CgroupVersion {
     }
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn child_execs_inside_cgroup_named_after_its_pid(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn child_execs_inside_cgroup_named_after_its_pid() {
+    let base = TestBase::new();
     let mut command = Command::new("cat");
     command.arg("/proc/self/cgroup").stdout(Stdio::piped());
     let (child, name) = base.spawn_named_after_pid("cat", command);
@@ -376,17 +373,15 @@ fn child_execs_inside_cgroup_named_after_its_pid(#[case] version: CgroupVersion)
     );
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn main_process_is_found_by_the_name_of_its_cgroup_after_a_restart(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn main_process_is_found_by_the_name_of_its_cgroup_after_a_restart() {
+    let base = TestBase::new();
     let (mut child, name) = base.spawn_named_after_pid("pair", sh(PAIR_SCRIPT));
     let members = base.wait_for_members(&name, 2);
 
     // A new tracker, as after a restart, finds the cgroup and its main process from the name.
-    let restarted = CgroupTracker::from_parts(base.tracker().base(), version);
+    let restarted = CgroupTracker::from_parts(base.tracker().base(), base.tracker().version());
     let found: Vec<CgroupName> = restarted.list().unwrap();
     assert_eq!(found, vec![name.clone()]);
     let (prefix, pid) = found[0].split_pid().unwrap();
@@ -403,12 +398,10 @@ fn main_process_is_found_by_the_name_of_its_cgroup_after_a_restart(#[case] versi
     });
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn failed_exec_leaves_no_cgroup_named_after_its_pid(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn failed_exec_leaves_no_cgroup_named_after_its_pid() {
+    let base = TestBase::new();
     let prefix = PidCgroupPrefix::try_from("missing").unwrap();
 
     // The child creates and joins its cgroup, then fails to exec.
