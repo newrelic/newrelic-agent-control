@@ -2,7 +2,7 @@
 //! account running this process, so that one pre-created by another account under the expected
 //! name is never adopted. [super::security] builds the descriptor this module checks against.
 
-use super::security::{LocalMemory, current_user_sid_bytes};
+use super::security::LocalMemory;
 use crate::job_handle::JobObjectError;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE};
 use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
@@ -13,6 +13,7 @@ use windows::Win32::Security::{
     SECURITY_MAX_SID_SIZE, WinLocalSystemSid,
 };
 use windows::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
+use windows_sid::current_user_sid_bytes;
 
 const ACE_ALLOWED: u8 = ACCESS_ALLOWED_ACE_TYPE as u8;
 const ACE_DENIED: u8 = ACCESS_DENIED_ACE_TYPE as u8;

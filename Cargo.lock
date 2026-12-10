@@ -1749,6 +1749,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "windows",
+ "windows-sid",
 ]
 
 [[package]]
@@ -2559,6 +2560,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows",
+ "windows-sid",
 ]
 
 [[package]]
@@ -3096,6 +3098,7 @@ dependencies = [
  "url",
  "windows",
  "windows-service",
+ "windows-sid",
  "wrapper_with_default",
  "zip",
 ]
@@ -5940,6 +5943,13 @@ dependencies = [
  "bitflags",
  "widestring",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "windows-sid"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

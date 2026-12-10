@@ -3,7 +3,8 @@
 //! Provides small, mockable abstractions over the filesystem operations Agent Control
 //! performs: reading, writing, renaming and deleting files ([`file`](mod@file)), creating and
 //! removing directories ([`directory_manager`]), and path validation ([`utils`]). On
-//! Windows it also exposes ACL helpers (`win_permissions`).
+//! Windows it also exposes ACL helpers (`win_permissions`) and a read-only inspector of owners and
+//! permissions (`permission_inspector`).
 
 #![deny(missing_docs)]
 
@@ -11,6 +12,9 @@
 pub mod directory_manager;
 /// Reading, writing, renaming and deleting files on disk.
 pub mod file;
+/// Inspecting the owner and permissions of files and directories.
+#[cfg(target_family = "windows")]
+pub mod permission_inspector;
 /// Path validation.
 pub mod utils;
 /// Windows-only helpers for restricting file permissions via ACLs.

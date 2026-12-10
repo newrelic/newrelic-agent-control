@@ -6,6 +6,7 @@ members = [
   "test/crates/fake-opamp-server",
   "resource-detection",
   "fs",
+  "windows-sid",
   "wrapper_with_default",
   "self-replacer",
   "cgroup-tracker",
