@@ -66,11 +66,16 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                     .into_iter()
                     .filter_map(|name| {
                         let (agent_id, exec_id) = parse_group_name(name.as_ref())?;
-                        let job = PermanentJobObject::open_with_every_access(&name)
-                            .inspect_err(|err| {
-                                warn!(job_name = name.as_ref(), %err, "Skipping a Job Object that cannot be opened")
-                            })
-                            .ok()??;
+                        let opened = PermanentJobObject::open_with_every_access(&name);
+                        let job = match opened {
+                            Ok(Some(job)) => job,
+                            // It was removed after being listed.
+                            Ok(None) => return None,
+                            Err(err) => {
+                                warn!(job_name = name.as_ref(), %err, "Skipping a Job Object that cannot be opened");
+                                return None;
+                            }
+                        };
                         Some(JobObjectProcessGroup {
                             job: Job::Permanent(job),
                             agent_id,
