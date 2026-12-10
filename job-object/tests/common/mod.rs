@@ -150,10 +150,15 @@ pub struct TestJobName(JobName);
 
 impl TestJobName {
     pub fn new() -> Self {
+        Self::with_suffix("")
+    }
+
+    /// Like [TestJobName::new], with `suffix` added to the name, e.g. the pid of a process.
+    pub fn with_suffix(suffix: &str) -> Self {
         enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
             "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
         );
-        Self(unique_job_name())
+        Self(unique_job_name_with(suffix))
     }
 }
 
@@ -177,6 +182,11 @@ impl Drop for TestJobName {
 /// this test process. It is built from the name of the test thread, which libtest sets to the test
 /// path, and a counter, so a test can ask for several.
 pub fn unique_job_name() -> JobName {
+    unique_job_name_with("")
+}
+
+/// Like [unique_job_name], with `extra` added to the name.
+pub fn unique_job_name_with(extra: &str) -> JobName {
     let thread = std::thread::current();
     let test = thread
         .name()
@@ -190,8 +200,9 @@ pub fn unique_job_name() -> JobName {
     static CALLS: AtomicU32 = AtomicU32::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
     JobName::try_from(format!(
-        "integration-test-{test}-{call}-{}",
-        std::process::id()
+        "integration-test-{test}-{call}-{}{}{extra}",
+        std::process::id(),
+        if extra.is_empty() { "" } else { "-" }
     ))
     .unwrap()
 }
