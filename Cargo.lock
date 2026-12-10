@@ -3348,8 +3348,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opamp-client"
-version = "0.3.0"
-source = "git+https://github.com/newrelic/newrelic-opamp-rs.git?tag=0.3.0#8412985c84d63ae17f48fbd5a85edce510f38358"
+version = "0.3.1"
+source = "git+https://github.com/newrelic/newrelic-opamp-rs.git?tag=0.3.1#af7aa7f6d91e2406524071ee0b323c4ce7d068da"
 dependencies = [
  "crossbeam",
  "http 1.6.0",
@@ -3836,7 +3836,7 @@ dependencies = [
 [[package]]
 name = "proto"
 version = "0.1.0"
-source = "git+https://github.com/newrelic/newrelic-opamp-rs.git?tag=0.3.0#8412985c84d63ae17f48fbd5a85edce510f38358"
+source = "git+https://github.com/newrelic/newrelic-opamp-rs.git?tag=0.3.1#af7aa7f6d91e2406524071ee0b323c4ce7d068da"
 dependencies = [
  "prost",
  "prost-build",
