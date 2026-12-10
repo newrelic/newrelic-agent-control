@@ -41,6 +41,7 @@ Full style guides live under [`docs/style/`](docs/style/), check that folder for
 Rules worth keeping top of mind while writing code:
 - **Errors (`thiserror`)**: messages start lowercase, no trailing period. Start with a struct error; promote to an enum only when callers need to match specific variants. Avoid `#[from]` unless the convenience is worth losing an explicit call site and clippy's unused-variant detection.
 - **Logs (`tracing`)**: messages start with a capital letter, no trailing period, with the error included in the message text even though it's otherwise static. Use structured, `snake_case` fields for dynamic content, not format strings. Spans are short-lived and always level `INFO`; a `DEBUG` span silently drops context from its child `INFO` events.
+- **Constants**: declare them either scoped to the function or `impl` that uses them, or grouped at the top of the file (after the imports). Don't leave module-level constants in the middle of a file.
 
 - **No internal ticket references**: never add Jira ticket IDs (e.g. `NR-12345`) to code, comments, tests, docs, or changelog entries. Explain the *why* in the text itself; ticket links belong in the PR description or commit message only if the user asks.
 
