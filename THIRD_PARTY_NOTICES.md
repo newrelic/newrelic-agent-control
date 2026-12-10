@@ -411,6 +411,11 @@ Distributed under the following license(s):
 
 * MIT
 
+## cgroup-tracker <file:///home/runner/work/newrelic-agent-control/newrelic-agent-control/cgroup-tracker>
+
+Distributed under the following license(s):
+
+
 ## chacha20 <https://crates.io/crates/chacha20>
 
 Distributed under the following license(s):
@@ -1365,6 +1370,11 @@ Distributed under the following license(s):
 
 * MIT
 * Apache-2.0
+
+## job-object <file:///home/runner/work/newrelic-agent-control/newrelic-agent-control/job-object>
+
+Distributed under the following license(s):
+
 
 ## jobserver <https://crates.io/crates/jobserver>
 
@@ -3074,6 +3084,13 @@ Distributed under the following license(s):
 * MIT
 * Apache-2.0
 
+## windows-reference <https://crates.io/crates/windows-reference>
+
+Distributed under the following license(s):
+
+* MIT
+* Apache-2.0
+
 ## windows-registry <https://crates.io/crates/windows-registry>
 
 Distributed under the following license(s):
@@ -3094,6 +3111,11 @@ Distributed under the following license(s):
 
 * MIT
 * Apache-2.0
+
+## windows-sid <file:///home/runner/work/newrelic-agent-control/newrelic-agent-control/windows-sid>
+
+Distributed under the following license(s):
+
 
 ## windows-strings <https://crates.io/crates/windows-strings>
 
@@ -3117,6 +3139,13 @@ Distributed under the following license(s):
 * Apache-2.0
 
 ## windows-threading <https://crates.io/crates/windows-threading>
+
+Distributed under the following license(s):
+
+* MIT
+* Apache-2.0
+
+## windows-time <https://crates.io/crates/windows-time>
 
 Distributed under the following license(s):
 
@@ -3325,3 +3354,4 @@ Distributed under the following license(s):
 Distributed under the following license(s):
 
 * BSD-3-Clause
+* BSD-2-Clause
