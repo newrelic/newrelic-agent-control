@@ -90,7 +90,7 @@ jobs:
         # The action fails the step whenever it regenerates the file with new content; the
         # follow-up step distinguishes that expected case from a real error.
         continue-on-error: true
-        uses: newrelic/rust-licenses-noticer@ffaa1a6c0d9f6ca0de18601605319f3ae85c3666 # v1.0.4
+        uses: newrelic/rust-licenses-noticer@aafd951d814aa31bbe4a5b463fd52ba208905562 # v1.0.4
         with:
           template-file: THIRD_PARTY_NOTICES.md.tmpl
 
