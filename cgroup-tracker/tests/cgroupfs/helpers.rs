@@ -7,13 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 
-/// Private v1 hierarchy mounted by the tests, so the one used by systemd is never touched.
-const V1_HIERARCHY_NAME: &str = "nr-ac-test";
-/// Directory inside a premounted [V1_HIERARCHY_NAME] hierarchy, writable by the test user.
-/// When set, v1 cases use it instead of mounting, and never unmount.
-pub const V1_BASE_ENV: &str = "CGROUP_TRACKER_V1_BASE";
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Distinguishes the bases created within this process. The pid covers other processes.
@@ -21,51 +15,26 @@ static BASE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Cgroup base private to a single test, so tests can run in parallel.
 ///
-/// On drop, every cgroup handed out by [TestBase::cgroup] is killed and removed, and the v1
-/// hierarchy is unmounted, so a failing test doesn't leave processes behind.
+/// On drop, every cgroup handed out by [TestBase::cgroup] is killed and removed, so a failing test
+/// doesn't leave processes behind.
 pub struct TestBase {
     tracker: CgroupTracker,
     names: RefCell<Vec<CgroupName>>,
-    /// Mount point of the v1 hierarchy.
-    v1_mount: Option<TempDir>,
 }
 
 impl TestBase {
-    /// For v2, the base is a child of the cgroup the test process runs in. For v1, it is a child
-    /// of the root of a freshly mounted named hierarchy.
-    pub fn new(version: CgroupVersion) -> Self {
+    /// The base is a child of the cgroup the test process runs in, in the hierarchy the host
+    /// provides.
+    pub fn new() -> Self {
+        let detected = CgroupTracker::detect().expect("detecting the test process cgroup");
         let unique = format!(
-            "test-{version:?}-{}-{}",
+            "test-{}-{}",
             std::process::id(),
             BASE_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
-        let (base, v1_mount) = match version {
-            CgroupVersion::V2 => {
-                let detected = CgroupTracker::detect().expect("detecting the test process cgroup");
-                assert_eq!(
-                    detected.version(),
-                    CgroupVersion::V2,
-                    "cgroupfs tests need a cgroup v2 host"
-                );
-                (detected.base().join(unique), None)
-            }
-            CgroupVersion::V1 => match std::env::var_os(V1_BASE_ENV) {
-                // Premounted hierarchy: nothing to mount, so no root is needed.
-                Some(parent) => (PathBuf::from(parent).join(unique), None),
-                None => {
-                    let mount = TempDir::new().unwrap();
-                    let options = format!("none,name={V1_HIERARCHY_NAME}");
-                    run(Command::new("mount")
-                        .args(["-t", "cgroup", "-o", &options, "cgroup"])
-                        .arg(mount.path()));
-                    (mount.path().join(unique), Some(mount))
-                }
-            },
-        };
         Self {
-            tracker: CgroupTracker::from_parts(base, version),
+            tracker: CgroupTracker::from_parts(detected.base().join(unique), detected.version()),
             names: RefCell::default(),
-            v1_mount,
         }
     }
 
@@ -120,7 +89,7 @@ impl TestBase {
     pub fn cgroup_path(&self, proc_cgroup: &str) -> PathBuf {
         let controllers = match self.tracker.version() {
             CgroupVersion::V2 => String::new(),
-            CgroupVersion::V1 => format!("name={V1_HIERARCHY_NAME}"),
+            CgroupVersion::V1 => "name=systemd".to_string(),
         };
         proc_cgroup
             .lines()
@@ -146,35 +115,6 @@ impl Drop for TestBase {
         {
             eprintln!("removing {}: {err}", self.tracker.base().display());
         }
-        if let Some(mount) = &self.v1_mount {
-            unmount(mount.path());
-        }
-    }
-}
-
-/// Unmounts `path`, retrying while it is busy.
-///
-/// A single attempt is flaky with parallel tests (~3% of runs with one thread per test, failing
-/// with `EBUSY`). Test threads share one process, so a fork in another test can copy descriptors
-/// this test has open on the mount. The child holds them until it execs, which keeps the mount
-/// busy for a few milliseconds. Retrying lets that window close.
-///
-/// Panics if the mount is still busy after [WAIT_TIMEOUT].
-fn unmount(path: &Path) {
-    let deadline = Instant::now() + WAIT_TIMEOUT;
-    loop {
-        let output = Command::new("umount").arg(path).output().unwrap();
-        if output.status.success() {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "umount {} failed with {}: {}",
-            path.display(),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -214,9 +154,4 @@ pub fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
         );
         std::thread::sleep(POLL_INTERVAL);
     }
-}
-
-fn run(command: &mut Command) {
-    let status = command.status().unwrap();
-    assert!(status.success(), "{command:?} failed with {status}");
 }

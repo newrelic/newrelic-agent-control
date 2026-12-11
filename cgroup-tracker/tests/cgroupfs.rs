@@ -1,39 +1,27 @@
 //! Integration tests against the real cgroupfs.
 //!
-//! They are ignored by default. They need a cgroup v2 host and a cgroup the tests can write to.
+//! They are ignored by default. They run against the cgroup hierarchy the host provides, which
+//! is the one Agent Control uses in production (v2, or the `name=systemd` hierarchy on v1 hosts), so
+//! the cgroup version the tests exercise depends on the host. They need a cgroup the tests can
+//! write to: run them in a scope with a delegated cgroup, so systemd leaves the subtree alone.
 //!
-//! Only the v1 cases need root: each one mounts a private named v1 hierarchy, and `mount` requires
-//! `CAP_SYS_ADMIN`. The v2 cases (`*_v2` and the `detect` test) only need a delegated cgroup.
-//!
-//! All cases, as root:
+//! As root, like Agent Control:
 //!
 //! ```sh
 //! CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo systemd-run --scope --quiet --collect -p Delegate=yes --" \
 //!   cargo nextest run -p cgroup-tracker --test cgroupfs --run-ignored only
 //! ```
 //!
-//! Only the v2 cases, without root. This needs a systemd user session (`/run/user/<uid>`):
+//! Root is not required: the same works as a regular user in a systemd user session (`/run/user/<uid>`):
 //!
 //! ```sh
 //! CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="systemd-run --user --scope --quiet --collect -p Delegate=yes --" \
-//!   cargo nextest run -p cgroup-tracker --test cgroupfs --run-ignored only -- --skip _v1
+//!   cargo nextest run -p cgroup-tracker --test cgroupfs --run-ignored only
 //! ```
 //!
 //! Use the `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER` variable on aarch64.
 //!
-//! The v1 cases also run without root if root mounted the hierarchy beforehand and handed a
-//! subtree to the test user. Point `CGROUP_TRACKER_V1_BASE` at it, and the tests neither mount
-//! nor unmount:
-//!
-//! ```sh
-//! sudo mkdir -p /mnt/nr-ac-v1
-//! sudo mount -t cgroup -o none,name=nr-ac-test cgroup /mnt/nr-ac-v1
-//! sudo mkdir /mnt/nr-ac-v1/tests && sudo chown "$USER" /mnt/nr-ac-v1/tests
-//! CGROUP_TRACKER_V1_BASE=/mnt/nr-ac-v1/tests \
-//!   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="systemd-run --user --scope --quiet --collect -p Delegate=yes --" \
-//!   cargo nextest run -p cgroup-tracker --test cgroupfs --run-ignored only
-//! sudo umount /mnt/nr-ac-v1
-//! ```
+//! Without cargo, run the test binary in the same way and pass `--ignored`.
 
 #![cfg(target_os = "linux")]
 
@@ -43,8 +31,8 @@ mod helpers;
 use cgroup_tracker::{CgroupTracker, CgroupVersion};
 use helpers::{TestBase, is_alive, stat, wait_until};
 use nix::sys::signal::{Signal, kill};
+use nix::sys::statfs::{CGROUP2_SUPER_MAGIC, statfs};
 use nix::unistd::Pid;
-use rstest::rstest;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
@@ -77,12 +65,10 @@ fn sigkill(pid: i32) {
     kill(Pid::from_raw(pid), Signal::SIGKILL).unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn child_execs_inside_cgroup(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn child_execs_inside_cgroup() {
+    let base = TestBase::new();
     let name = base.cgroup("cat");
     let mut command = Command::new("cat");
     command.arg("/proc/self/cgroup").stdout(Stdio::piped());
@@ -99,12 +85,10 @@ fn child_execs_inside_cgroup(#[case] version: CgroupVersion) {
     );
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn forks_double_forks_and_setsid_stay_tracked(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn forks_double_forks_and_setsid_stay_tracked() {
+    let base = TestBase::new();
     let name = base.cgroup("tree");
     let mut child = base.spawn(&name, TREE_SCRIPT);
     let shell = child.id() as i32;
@@ -132,12 +116,10 @@ fn forks_double_forks_and_setsid_stay_tracked(#[case] version: CgroupVersion) {
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn kill_and_remove_kills_whole_tree(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn kill_and_remove_kills_whole_tree() {
+    let base = TestBase::new();
     let name = base.cgroup("tree");
     let mut child = base.spawn(&name, TREE_SCRIPT);
     let members = base.wait_for_members(&name, TREE_SIZE);
@@ -152,12 +134,10 @@ fn kill_and_remove_kills_whole_tree(#[case] version: CgroupVersion) {
     });
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn kill_and_remove_with_unreaped_child(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn kill_and_remove_with_unreaped_child() {
+    let base = TestBase::new();
     let name = base.cgroup("pair");
     let mut child = base.spawn(&name, PAIR_SCRIPT);
     let shell = child.id() as i32;
@@ -177,12 +157,10 @@ fn kill_and_remove_with_unreaped_child(#[case] version: CgroupVersion) {
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn kill_and_remove_removes_descendant_cgroups(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn kill_and_remove_removes_descendant_cgroups() {
+    let base = TestBase::new();
     let name = base.cgroup("pair");
     let mut child = base.spawn(&name, PAIR_SCRIPT);
     let shell = child.id() as i32;
@@ -204,12 +182,10 @@ fn kill_and_remove_removes_descendant_cgroups(#[case] version: CgroupVersion) {
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn list_returns_populated_and_empty_cgroups(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn list_returns_populated_and_empty_cgroups() {
+    let base = TestBase::new();
     let populated = base.cgroup("populated");
     let empty = base.cgroup("empty");
     let mut child = base.spawn(&populated, PAIR_SCRIPT);
@@ -229,12 +205,10 @@ fn list_returns_populated_and_empty_cgroups(#[case] version: CgroupVersion) {
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn populated_cgroup_cannot_be_removed(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn populated_cgroup_cannot_be_removed() {
+    let base = TestBase::new();
     let name = base.cgroup("pair");
     let mut child = base.spawn(&name, PAIR_SCRIPT);
     base.wait_for_members(&name, 2);
@@ -246,12 +220,10 @@ fn populated_cgroup_cannot_be_removed(#[case] version: CgroupVersion) {
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn tree_survives_parent_death_and_is_readopted(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn tree_survives_parent_death_and_is_readopted() {
+    let base = TestBase::new();
     let name = base.cgroup("pair");
     let mut child = base.spawn(&name, PAIR_SCRIPT);
     let shell = child.id() as i32;
@@ -271,7 +243,7 @@ fn tree_survives_parent_death_and_is_readopted(#[case] version: CgroupVersion) {
     assert!(base.is_in(sleep, &base.tracker().cgroup(&name).path()));
 
     // A new tracker, as after a restart, finds the tree and stops it.
-    let restarted = CgroupTracker::from_parts(base.tracker().base(), version);
+    let restarted = CgroupTracker::from_parts(base.tracker().base(), base.tracker().version());
     assert_eq!(restarted.cgroup(&name).members().unwrap(), vec![sleep]);
     restarted.cgroup(&name).kill_and_remove().unwrap();
 
@@ -279,12 +251,10 @@ fn tree_survives_parent_death_and_is_readopted(#[case] version: CgroupVersion) {
     wait_until("the orphan to exit", || !is_alive(sleep));
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn create_on_populated_cgroup_keeps_its_members(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn create_on_populated_cgroup_keeps_its_members() {
+    let base = TestBase::new();
     let name = base.cgroup("pair");
     let mut child = base.spawn(&name, PAIR_SCRIPT);
     let members = base.wait_for_members(&name, 2);
@@ -300,12 +270,10 @@ fn create_on_populated_cgroup_keeps_its_members(#[case] version: CgroupVersion) 
     child.wait().unwrap();
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn stopping_one_cgroup_does_not_affect_another(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn stopping_one_cgroup_does_not_affect_another() {
+    let base = TestBase::new();
     let stopped = base.cgroup("stopped");
     let kept = base.cgroup("kept");
     let mut stopped_child = base.spawn(&stopped, PAIR_SCRIPT);
@@ -339,15 +307,13 @@ fn stopping_one_cgroup_does_not_affect_another(#[case] version: CgroupVersion) {
     );
 }
 
-#[rstest]
-#[case::v2(CgroupVersion::V2)]
-#[case::v1(CgroupVersion::V1)]
-#[ignore = "requires a writable cgroup v2, and root or a premounted hierarchy for v1"]
-fn trackers_pointing_to_the_same_cgroup_share_it(#[case] version: CgroupVersion) {
-    let base = TestBase::new(version);
+#[test]
+#[ignore = "requires a delegated cgroup"]
+fn trackers_pointing_to_the_same_cgroup_share_it() {
+    let base = TestBase::new();
     let name = base.cgroup("shared");
     let first = base.tracker().clone();
-    let second = CgroupTracker::from_parts(base.tracker().base(), version);
+    let second = CgroupTracker::from_parts(base.tracker().base(), base.tracker().version());
     assert_eq!(first.cgroup(&name).path(), second.cgroup(&name).path());
 
     // Each tracker spawns its own child into the same cgroup.
@@ -381,12 +347,25 @@ fn trackers_pointing_to_the_same_cgroup_share_it(#[case] version: CgroupVersion)
     first.cgroup(&name).kill_and_remove().unwrap();
 }
 
+/// The hierarchy the host provides, found the way systemd does: from the file system type of the
+/// cgroup mount points, not from the `/proc` files the tracker reads.
+fn host_cgroup_version() -> CgroupVersion {
+    let is_cgroup2 =
+        |path: &str| statfs(path).is_ok_and(|stat| stat.filesystem_type() == CGROUP2_SUPER_MAGIC);
+    // Unified, or hybrid, where the unified hierarchy is mounted below the v1 ones and preferred.
+    if is_cgroup2("/sys/fs/cgroup") || is_cgroup2("/sys/fs/cgroup/unified") {
+        CgroupVersion::V2
+    } else {
+        CgroupVersion::V1
+    }
+}
+
 #[test]
-#[ignore = "requires a writable cgroup v2"]
-fn detect_resolves_own_cgroup_v2() {
+#[ignore = "requires a delegated cgroup"]
+fn detect_resolves_own_cgroup() {
     let tracker = CgroupTracker::detect().unwrap();
 
-    assert_eq!(tracker.version(), CgroupVersion::V2);
+    assert_eq!(tracker.version(), host_cgroup_version());
     let procs = fs::read_to_string(tracker.base().join("cgroup.procs")).unwrap();
     assert!(
         procs.lines().any(|l| l == std::process::id().to_string()),

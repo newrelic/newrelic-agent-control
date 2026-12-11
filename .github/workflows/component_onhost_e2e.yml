@@ -283,17 +283,10 @@ jobs:
           path: ./e2e-runner-lima
 
       - name: Set up Lima
-        id: lima-setup
         uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5 # v1.1.0
         with:
           # renovate: datasource=github-releases depName=lima-vm/lima
           version: v2.3.1
-
-      - name: Cache Lima images
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/lima
-          key: lima-${{ matrix.distro.name }}-${{ steps.lima-setup.outputs.version }}
 
       # --plain keeps the guest close to a bare host (no file sharing, port forwarding or containerd)
       - name: Start ${{ matrix.distro.name }}
