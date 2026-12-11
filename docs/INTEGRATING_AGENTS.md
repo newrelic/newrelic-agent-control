@@ -493,7 +493,7 @@ logging.d/
 | `text`           | *        | —       | Inline file body. May reference `${nr-var:…}` / `${nr-sub:…}`. Mutually exclusive with `copy_from_file`.         |
 | `copy_from_file` | *        | —       | Path of a source file whose bytes are copied into this entry (e.g. a binary from a package dir). Mutually exclusive with `text`. |
 
-*Exactly one of `text` or `copy_from_file` is required. `copy_from_file` copies the source byte-for-byte, preserving its permissions (e.g. the executable bit on Unix), and its source must resolve to a path within `${nr-sub:remote_dir}`.
+*Exactly one of `text` or `copy_from_file` is required. `copy_from_file` copies the source byte-for-byte, preserving its permissions (e.g. the executable bit on Unix), and its source must resolve to a path within `${nr-sub:remote_dir}`. An existing destination is replaced (the copy is staged next to it and renamed over it) rather than overwritten in place, so it can be the binary of a running process. Replacing the file does not restart that process.
 
 **`dir`** — an explicitly declared directory. Its children, if any, live under `entries:`.
 
