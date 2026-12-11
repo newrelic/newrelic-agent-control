@@ -367,7 +367,7 @@ mod tests {
 
     #[rstest]
     #[case::shortest("a")]
-    #[case::longest("a".repeat(64))]
+    #[case::longest("a".repeat(ExecId::MAX_LENGTH))]
     #[case::digits_and_dashes("a0-9-z")]
     fn cgroup_name_accepts_every_executable_id(#[case] exec_id: String) {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();

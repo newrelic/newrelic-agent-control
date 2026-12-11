@@ -355,7 +355,7 @@ The following fields are used for configuring the on-host deployment of a sub-ag
 
 Instructions to actually run the sub-agent process. It is composed of the following fields:
 
-- `id`: Required. Unique identifier of the executable within the agent type. It must contain 64 characters at most, only lowercase letters, digits and dashes (`-`), and start with a letter. AC uses it to name the Linux cgroup it keeps for the executable (experimental `--experimental-detach-sub-agents-on-stop` flag), and the rule also fits the name of a Windows Job Object. An agent type with an invalid or duplicated id is rejected when it is loaded. It is not templated: variable references are not accepted in it.
+- `id`: Required. Unique identifier of the executable within the agent type. It must contain 32 characters at most, only lowercase letters, digits and dashes (`-`), and start with a letter. AC uses it to name the Linux cgroup it keeps for the executable (experimental `--experimental-detach-sub-agents-on-stop` flag), and the rule also fits the name of a Windows Job Object. An agent type with an invalid or duplicated id is rejected when it is loaded. It is not templated: variable references are not accepted in it.
 - `path`: Full path to the executable binary. A string.
 - `args`: Command line arguments passed to the executable. This is an array of string.
 - `env`: A key-value mapping of environment variables and their respective values. Strings.
