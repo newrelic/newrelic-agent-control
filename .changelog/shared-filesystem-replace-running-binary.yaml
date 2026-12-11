@@ -1,0 +1,2 @@
+type: bugfix
+message: On-host `copy_from_file` entries are now replaced instead of overwritten in place, so updating the binary of a running integration (e.g. a long-running OHI) no longer fails.

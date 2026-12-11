@@ -1,12 +1,15 @@
 use super::super::utils::validate_path;
 use super::LocalFile;
+use super::replacer::replace_file;
+use std::io;
 use std::path::Path;
-use std::{fs, io};
 use tracing::instrument;
 
 /// Copies a file on disk, keeping the destination's permissions consistent with the source.
 pub trait FileCopier {
-    /// Copies the file at `from` to the file at `to`, creating or truncating `to`.
+    /// Copies the file at `from` to the file at `to`, creating `to` or replacing it.
+    ///
+    /// `to` is replaced rather than written in place, so it can be a running executable.
     ///
     /// The copy is byte-for-byte, so non-UTF-8 binaries are preserved exactly, and the destination
     /// keeps the permissions a plain copy yields: on Unix the source's mode bits are carried over
@@ -18,18 +21,17 @@ pub trait FileCopier {
 
 impl FileCopier for LocalFile {
     /// Copies `from` to `to` byte-for-byte, leaving the destination with the permissions a plain
-    /// copy yields (the source's mode on Unix; the default ACL on Windows), then fsyncs the
-    /// destination so the data is durable before the caller proceeds.
+    /// copy yields (the source's mode on Unix; the default ACL on Windows), fsynced so the data is
+    /// durable before the caller proceeds.
+    ///
+    /// The copy is staged next to `to` and renamed over it instead of overwriting `to` in place,
+    /// which fails if `to` is a running executable (`ETXTBSY` on Unix, a sharing violation on
+    /// Windows).
     #[instrument(skip_all, fields(from = %from.display(), to = %to.display()))]
     fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
         validate_path(to)?;
 
-        fs::copy(from, to)?;
-
-        // Opened with write access because sync_all on Windows needs
-        // GENERIC_WRITE for FlushFileBuffers.
-        let file = fs::OpenOptions::new().write(true).open(to)?;
-        file.sync_all()
+        replace_file(to, from)
     }
 }
 
@@ -37,6 +39,7 @@ impl FileCopier for LocalFile {
 #[allow(missing_docs)] // test-support code
 pub mod tests {
     use super::*;
+    use std::fs;
 
     /// A byte-for-byte copy preserves non-UTF-8 content and the source file's mode (whatever it is,
     /// executable or not) rather than forcing a fixed mode.
@@ -113,6 +116,51 @@ pub mod tests {
                 .to_string()
                 .contains("dots disallowed in path")
         );
+    }
+
+    /// The destination is replaced, never written in place: a handle opened on the previous file
+    /// (as a running executable's mapping is) keeps seeing the old content. Writing in place is
+    /// what fails with `ETXTBSY` on Unix and a sharing violation on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn test_copy_replaces_destination_instead_of_writing_in_place() {
+        use std::io::Read;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, "new").unwrap();
+        fs::write(&dst, "old").unwrap();
+        let mut old_handle = fs::File::open(&dst).unwrap();
+
+        LocalFile.copy(&src, &dst).unwrap();
+
+        let mut seen_through_old_handle = String::new();
+        old_handle
+            .read_to_string(&mut seen_through_old_handle)
+            .unwrap();
+        assert_eq!(seen_through_old_handle, "old");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+    }
+
+    #[test]
+    fn test_copy_leaves_no_extra_files_next_to_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let src = src_dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::write(&src, "new").unwrap();
+        fs::write(&dst, "old").unwrap();
+
+        LocalFile.copy(&src, &dst).unwrap();
+        LocalFile.copy(&src, &dir.path().join("created")).unwrap();
+
+        let mut entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(entries, ["created", "dst"]);
     }
 
     /// A copied executable must stay runnable: copy the running test binary and launch the copy.

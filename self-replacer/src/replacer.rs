@@ -5,9 +5,9 @@
 //! 1. Read the current binary's permissions
 //! 2. Create a backup of the current binary
 //! 3. Copy the new binary into a temporary file in the **same directory** as the current
-//!    binary (ensures the final rename is on the same filesystem and therefore atomic). The
-//!    new binary itself is only ever read, never moved or deleted: callers may need it to
-//!    still be there afterwards.
+//!    binary (see [`stage_copy`]: the final rename is on the same filesystem and therefore
+//!    atomic). The new binary itself is only ever read, never moved or deleted: callers may need
+//!    it to still be there afterwards.
 //! 4. Atomically rename the temp file over the current binary path
 //! 5. On failure, restore from backup
 //!
@@ -19,13 +19,12 @@
 //! Backup files are created as `{original_name}.{BACKUP_SUFFIX}` and are NOT automatically
 //! deleted. The caller is responsible for cleanup.
 
-use crate::{BACKUP_SUFFIX, SelfReplacer};
+use crate::SelfReplacer;
+use ::fs::file::replacer::{backup_path, stage_copy};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 use thiserror::Error;
 use tracing::{debug, error};
-
-const TEMP_PREFIX: &str = "__temp__";
 
 /// Errors that can occur during self-replacement operations.
 #[derive(Debug, Error)]
@@ -131,7 +130,11 @@ fn replace_binary(current_exe: &Path, new_bin: &Path) -> Result<(), ReplaceError
         "Creating backup"
     );
 
-    let new_bin_temp = create_temp_file(current_exe, new_bin, &original_permissions)?;
+    if current_exe.parent().is_none() {
+        return Err(ReplaceError::NoParentDirectory);
+    }
+    let new_bin_temp = stage_copy(current_exe, new_bin, &original_permissions)
+        .map_err(ReplaceError::TempCopyFailed)?;
 
     #[cfg(unix)]
     fs::copy(current_exe, &backup).map_err(ReplaceError::BackupCreationFailed)?;
@@ -188,96 +191,12 @@ fn replace_binary(current_exe: &Path, new_bin: &Path) -> Result<(), ReplaceError
     }
 }
 
-/// Creates a backup path by appending .{BACKUP_SUFFIX} to the full filename.
-fn backup_path(exe_path: &Path) -> PathBuf {
-    let filename = exe_path
-        .file_name()
-        .map(|f| format!("{}.{}", f.to_string_lossy(), BACKUP_SUFFIX))
-        .unwrap_or_else(|| format!("replaced_binary.{}", BACKUP_SUFFIX));
-
-    exe_path.with_file_name(filename)
-}
-
-/// Stages the new binary into a temporary file in the same directory as `current_exe`.
-/// Using the same directory ensures the final rename is on the same filesystem and atomic.
-fn create_temp_file(
-    current_exe: &Path,
-    new_bin: &Path,
-    permissions: &fs::Permissions,
-) -> Result<tempfile::TempPath, ReplaceError> {
-    let parent_dir = current_exe
-        .parent()
-        .ok_or(ReplaceError::NoParentDirectory)?;
-
-    let prefix = if let Some(stem) = current_exe.file_stem() {
-        format!(".{}.{}", stem.to_string_lossy(), TEMP_PREFIX)
-    } else {
-        format!(".{}", TEMP_PREFIX)
-    };
-
-    // Generate a unique temp path in the same directory as current_exe
-    let temp_path_builder = tempfile::Builder::new()
-        .prefix(&prefix)
-        .tempfile_in(parent_dir)
-        .map_err(ReplaceError::TempCopyFailed)?;
-
-    // Get the path and immediately convert to TempPath (for auto-cleanup)
-    let temp_path = temp_path_builder.into_temp_path();
-
-    debug!(
-        new_bin = %new_bin.display(),
-        temp_path = %temp_path.display(),
-        "Copying new binary to temp location"
-    );
-
-    // new_bin is only ever read: callers (e.g. an OCI package retained on disk for rollback)
-    // must be able to rely on it still being there afterwards.
-    fs::copy(new_bin, &temp_path).map_err(ReplaceError::TempCopyFailed)?;
-
-    // Set correct permissions (from original binary) before the fsync below: fs::copy on Unix
-    // also copies new_bin's permission bits, which may leave the temp file read-only.
-    fs::set_permissions(&temp_path, permissions.clone()).map_err(ReplaceError::TempCopyFailed)?;
-
-    // guarantees the staged copy is fully on disk.
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&temp_path)
-        .and_then(|f| f.sync_all())
-        .map_err(ReplaceError::TempCopyFailed)?;
-
-    Ok(temp_path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use assert_matches::assert_matches;
     use std::fs;
-    use std::path::PathBuf;
     use tempfile::TempDir;
-
-    #[test]
-    fn test_backup_path() {
-        // Test basic path without extension
-        let exe_path = PathBuf::from("/some/path/to/binary");
-        let backup = backup_path(&exe_path);
-
-        assert_eq!(
-            backup,
-            PathBuf::from("/some/path/to/binary.bak"),
-            "Backup path should append .bak to full filename"
-        );
-
-        // Test with extension (e.g., .exe on Windows)
-        let exe_with_ext = PathBuf::from("/some/path/to/binary.exe");
-        let backup_with_ext = backup_path(&exe_with_ext);
-
-        assert_eq!(
-            backup_with_ext,
-            PathBuf::from("/some/path/to/binary.exe.bak"),
-            "Backup should append .bak, not replace extension"
-        );
-    }
 
     #[test]
     fn test_replace_binary_overrides_stale_backup() {
@@ -350,78 +269,6 @@ mod tests {
             ["program", "program-new"],
             "a failed replacement should leave the directory as it was"
         );
-    }
-
-    #[test]
-    fn test_create_temp_file_no_collision() {
-        let temp_dir = TempDir::new().unwrap();
-        let current_exe = temp_dir.path().join("current_binary");
-        let new_bin = temp_dir.path().join("new_binary");
-
-        fs::write(&current_exe, b"old").unwrap();
-
-        // Get default permissions for test
-        let permissions = fs::metadata(&current_exe).unwrap().permissions();
-
-        // Create multiple temp files from the same new_bin to verify they don't collide
-        fs::write(&new_bin, b"new").unwrap();
-        let temp_path1 = create_temp_file(&current_exe, &new_bin, &permissions).unwrap();
-        let temp_path2 = create_temp_file(&current_exe, &new_bin, &permissions).unwrap();
-        let temp_path3 = create_temp_file(&current_exe, &new_bin, &permissions).unwrap();
-
-        // All should exist simultaneously
-        assert!(temp_path1.exists());
-        assert!(temp_path2.exists());
-        assert!(temp_path3.exists());
-
-        // All should have different names (collision prevention)
-        assert_ne!(temp_path1.as_ref() as &Path, temp_path2.as_ref() as &Path);
-        assert_ne!(temp_path2.as_ref() as &Path, temp_path3.as_ref() as &Path);
-        assert_ne!(temp_path1.as_ref() as &Path, temp_path3.as_ref() as &Path);
-
-        // All should have the correct content
-        assert_eq!(fs::read(&temp_path1).unwrap(), b"new");
-        assert_eq!(fs::read(&temp_path2).unwrap(), b"new");
-        assert_eq!(fs::read(&temp_path3).unwrap(), b"new");
-
-        // All should have the correct prefix
-        let expected_prefix = format!(".current_binary.{}", TEMP_PREFIX);
-        let file_name1 = temp_path1.file_name().unwrap().to_str().unwrap();
-        let file_name2 = temp_path2.file_name().unwrap().to_str().unwrap();
-        let file_name3 = temp_path3.file_name().unwrap().to_str().unwrap();
-        assert!(file_name1.starts_with(&expected_prefix));
-        assert!(file_name2.starts_with(&expected_prefix));
-        assert!(file_name3.starts_with(&expected_prefix));
-    }
-
-    #[test]
-    fn test_permission_preservation() {
-        let temp_dir = TempDir::new().unwrap();
-        let current_exe = temp_dir.path().join("current_binary");
-        let new_bin = temp_dir.path().join("new_binary");
-
-        fs::write(&current_exe, b"old binary").unwrap();
-        fs::write(&new_bin, b"new binary").unwrap();
-
-        // Give current_exe and new_bin opposite readonly flags so we can distinguish them.
-        let mut current_perms = fs::metadata(&current_exe).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        current_perms.set_readonly(false);
-        fs::set_permissions(&current_exe, current_perms).unwrap();
-
-        let mut new_perms = fs::metadata(&new_bin).unwrap().permissions();
-        new_perms.set_readonly(true);
-        fs::set_permissions(&new_bin, new_perms).unwrap();
-
-        let original_permissions = fs::metadata(&current_exe).unwrap().permissions();
-        let temp_path = create_temp_file(&current_exe, &new_bin, &original_permissions).unwrap();
-
-        // Permissions must come from current_exe (writable), not new_bin (read-only).
-        assert!(
-            !fs::metadata(&temp_path).unwrap().permissions().readonly(),
-            "Temp file should have original binary's permissions, not new binary's"
-        );
-        assert_eq!(fs::read(&temp_path).unwrap(), b"new binary");
     }
 
     #[cfg(windows)]

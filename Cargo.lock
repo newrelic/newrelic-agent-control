@@ -4458,6 +4458,7 @@ version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "assert_matches",
+ "fs",
  "predicates",
  "serde_json",
  "serial_test",
