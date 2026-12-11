@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: newrelic/rust-licenses-noticer@2cc2c9dfd7640a5311f4846d6bedf3341093273c # v1.0.4
+      - uses: newrelic/rust-licenses-noticer@5d3fe4b571fedfd475236aaa646afb07a61bc58b # v1.0.5
         with:
           template-file: THIRD_PARTY_NOTICES.md.tmpl
 
@@ -82,7 +82,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Publish windows artifacts
-        uses: newrelic/infrastructure-publish-action@83aa43a9b94c66962f2dba57e6d5529bbb0d9269 # v2
+        uses: newrelic/infrastructure-publish-action@9b291f70a08b4f98f795d3a97b3c6c87bbafab44 # v2
         with:
           tag: ${{ github.event.release.tag_name }}
           app_name: "newrelic-agent-control"
@@ -107,7 +107,7 @@ jobs:
           gpg_private_key_base64: ${{ secrets.OHAI_GPG_PRIVATE_KEY_BASE64 }} # base64 encoded
 
       - name: Publish deb to S3 action
-        uses: newrelic/infrastructure-publish-action@83aa43a9b94c66962f2dba57e6d5529bbb0d9269 # v2
+        uses: newrelic/infrastructure-publish-action@9b291f70a08b4f98f795d3a97b3c6c87bbafab44 # v2
         with:
           tag: ${{ github.event.release.tag_name }}
           app_name: "newrelic-agent-control"
@@ -132,7 +132,7 @@ jobs:
           gpg_private_key_base64: ${{ secrets.OHAI_GPG_PRIVATE_KEY_BASE64 }} # base64 encoded
 
       - name: Publish rpm to S3 action
-        uses: newrelic/infrastructure-publish-action@83aa43a9b94c66962f2dba57e6d5529bbb0d9269 # v2
+        uses: newrelic/infrastructure-publish-action@9b291f70a08b4f98f795d3a97b3c6c87bbafab44 # v2
         with:
           tag: ${{ github.event.release.tag_name }}
           app_name: "newrelic-agent-control"
