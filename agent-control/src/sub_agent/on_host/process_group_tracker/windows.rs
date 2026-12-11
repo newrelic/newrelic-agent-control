@@ -62,7 +62,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                             // It was removed after being listed.
                             Ok(None) => return None,
                             Err(err) => {
-                                warn!(job_name = name.as_ref(), %err, "Skipping a Job Object that cannot be opened");
+                                warn!(job_name = name.as_ref(), "Skipping a Job Object that cannot be opened: {err}");
                                 return None;
                             }
                         };
