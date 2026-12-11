@@ -11,6 +11,8 @@ pub enum CustomCapability {
     RemoteAgentTypeRepoReachable,
     /// This Agent Control is not managed by an agent-control-cd deployment.
     K8sConfigOnlyAgents,
+    /// Agent Control can update itself (`self_update.enabled`).
+    SelfUpdate,
 }
 
 impl CustomCapability {
@@ -19,6 +21,7 @@ impl CustomCapability {
             Self::Signature => "com.newrelic.security.configSignature",
             Self::RemoteAgentTypeRepoReachable => "com.newrelic.remoteAgentTypeRepoReachable",
             Self::K8sConfigOnlyAgents => "com.newrelic.k8s_config_only_agents",
+            Self::SelfUpdate => "com.newrelic.selfUpdate",
         }
     }
 }

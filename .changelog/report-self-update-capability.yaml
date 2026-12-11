@@ -1,0 +1,2 @@
+type: enhancement
+message: "On-host: Agent Control now reports the `com.newrelic.selfUpdate` custom capability over OpAMP when `self_update.enabled` is true."
