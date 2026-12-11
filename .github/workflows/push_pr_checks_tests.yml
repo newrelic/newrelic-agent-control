@@ -238,15 +238,7 @@ jobs:
           save-cache: true
 
       - if: ${{ matrix.command == 'zigbuild' }}
-        name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.15.2
-
-      - if: ${{ matrix.command == 'zigbuild' }}
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-zigbuild@0.24.1
+        uses: ./.github/actions/setup-zigbuild
 
       - if: ${{ matrix.command == 'xwin build' }}
         name: Install Windows cross-compilation dependencies
@@ -694,16 +686,11 @@ jobs:
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.15.2
+      - uses: ./.github/actions/setup-zigbuild
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: |
-            cargo-zigbuild@0.24.1
-            cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.152
 
       - name: Fetch cargo dependencies
         run: |

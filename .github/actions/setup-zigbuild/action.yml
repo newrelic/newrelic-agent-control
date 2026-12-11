@@ -1,0 +1,14 @@
+name: 'Set up cargo-zigbuild'
+description: 'Installs Zig and cargo-zigbuild to build Linux binaries against a chosen glibc version'
+runs:
+  using: "composite"
+  steps:
+    - name: Install Zig
+      uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      with:
+        version: 0.15.2
+
+    - name: Install cargo-zigbuild
+      uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      with:
+        tool: cargo-zigbuild@0.24.1
