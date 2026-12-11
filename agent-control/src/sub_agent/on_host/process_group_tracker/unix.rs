@@ -54,7 +54,10 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
         })
     }
 
-    fn tracked_groups(&self) -> Result<Vec<UnixProcessGroup>, ProcessGroupTrackerError> {
+    fn filter_tracked_groups(
+        &self,
+        filter: impl Fn(&GroupId) -> bool,
+    ) -> Result<Vec<UnixProcessGroup>, ProcessGroupTrackerError> {
         match self {
             Self::Passthrough => Ok(Vec::new()),
             Self::Cgroup(tracker) => {
@@ -64,7 +67,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::parse(name.as_ref())?;
+                        let id = GroupId::parse(name.as_ref()).filter(&filter)?;
                         Some(UnixProcessGroup {
                             id,
                             kind: UnixGroupKind::Cgroup(Cgroup {
@@ -298,9 +301,24 @@ mod tests {
         let dir = TempDir::new().unwrap();
         cgroups.iter().for_each(|name| create_cgroup(&dir, name));
 
-        let groups = cgroup_tracker_in(&dir).tracked_groups().unwrap();
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|_| true)
+            .unwrap();
 
         assert_eq!(sorted_agent_ids(&groups), expected_agent_ids);
+    }
+
+    #[test]
+    fn cgroup_tracker_only_returns_the_groups_the_filter_accepts() {
+        let dir = TempDir::new().unwrap();
+        create_cgroup(&dir, "agent-a_exec");
+        create_cgroup(&dir, "agent-b_exec");
+
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|id| id.agent_id() == &agent_id())
+            .unwrap();
+
+        assert_eq!(sorted_agent_ids(&groups), ["agent-a"]);
     }
 
     #[test]
@@ -308,7 +326,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         create_cgroup(&dir, "agent-a_exec");
         create_cgroup(&dir, "agent-b_exec");
-        let groups = cgroup_tracker_in(&dir).tracked_groups().unwrap();
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|_| true)
+            .unwrap();
         let group = groups
             .into_iter()
             .find(|group| group.id().agent_id() == &agent_id())
@@ -333,7 +353,7 @@ mod tests {
     fn passthrough_tracker_tracks_nothing() {
         let tracker = UnixProcessGroupTracker::default();
 
-        assert!(tracker.tracked_groups().unwrap().is_empty());
+        assert!(tracker.filter_tracked_groups(|_| true).unwrap().is_empty());
     }
 
     #[test]
@@ -342,7 +362,7 @@ mod tests {
         create_cgroup(&dir, "agent-a_exec");
         let tracker = cgroup_tracker_in(&dir);
 
-        let groups = tracker.tracked_groups().unwrap();
+        let groups = tracker.filter_tracked_groups(|_| true).unwrap();
 
         assert!(matches!(
             groups.as_slice(),

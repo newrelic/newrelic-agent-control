@@ -44,9 +44,13 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
         })
     }
 
-    /// The temporary Job Objects cannot be found again, so only the permanent ones are returned. A
-    /// job that cannot be opened, e.g. because it was not created by this account, is skipped.
-    fn tracked_groups(&self) -> Result<Vec<JobObjectProcessGroup>, ProcessGroupTrackerError> {
+    /// The temporary Job Objects cannot be found again, so only the permanent ones are returned.
+    /// Only the jobs whose id `filter` accepts are opened. A job that cannot be opened, e.g.
+    /// because it was not created by this account, is skipped.
+    fn filter_tracked_groups(
+        &self,
+        filter: impl Fn(&GroupId) -> bool,
+    ) -> Result<Vec<JobObjectProcessGroup>, ProcessGroupTrackerError> {
         match self {
             Self::Temporary => Ok(Vec::new()),
             Self::Permanent => {
@@ -55,14 +59,17 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::parse(name.as_ref())?;
+                        let id = GroupId::parse(name.as_ref()).filter(&filter)?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,
                             // It was removed after being listed.
                             Ok(None) => return None,
                             Err(err) => {
-                                warn!(job_name = name.as_ref(), "Skipping a Job Object that cannot be opened: {err}");
+                                warn!(
+                                    job_name = name.as_ref(),
+                                    "Skipping a Job Object that cannot be opened: {err}"
+                                );
                                 return None;
                             }
                         };
@@ -220,7 +227,7 @@ mod tests {
 
     fn tracked_agent_ids() -> Vec<String> {
         WindowsProcessGroupTracker::Permanent
-            .tracked_groups()
+            .filter_tracked_groups(|_| true)
             .unwrap()
             .iter()
             .map(|group| group.id().agent_id().to_string())
@@ -233,7 +240,7 @@ mod tests {
 
         assert!(
             WindowsProcessGroupTracker::Temporary
-                .tracked_groups()
+                .filter_tracked_groups(|_| true)
                 .unwrap()
                 .is_empty()
         );

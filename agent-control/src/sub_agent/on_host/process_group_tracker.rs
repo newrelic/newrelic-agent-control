@@ -102,8 +102,12 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
     /// the same group on every run.
     fn group(&self, id: &GroupId) -> Result<Self::Group, ProcessGroupTrackerError>;
 
-    /// Gets all groups ever created with [`Self::group`] that still exist.
-    fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
+    /// Gets the groups ever created with [`Self::group`] that still exist and whose id `filter`
+    /// accepts. The groups the filter rejects are never opened.
+    fn filter_tracked_groups(
+        &self,
+        filter: impl Fn(&GroupId) -> bool,
+    ) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
 }
 
 /// The processes of one executable, kept together by the operating system.
@@ -137,9 +141,7 @@ pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
     is_declared: impl Fn(&ExecId) -> bool,
 ) -> Result<(), ProcessGroupTrackerError> {
     let stale_groups = tracker
-        .tracked_groups()?
-        .into_iter()
-        .filter(|group| group.id().agent_id() == agent_id && !is_declared(group.id().exec_id()));
+        .filter_tracked_groups(|id| id.agent_id() == agent_id && !is_declared(id.exec_id()))?;
 
     for group in stale_groups {
         // Cloned because `kill` consumes the group and the failure log still needs the id.
@@ -201,7 +203,10 @@ pub mod tests {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
         }
 
-        fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError> {
+        fn filter_tracked_groups(
+            &self,
+            _filter: impl Fn(&GroupId) -> bool,
+        ) -> Result<Vec<Self::Group>, ProcessGroupTrackerError> {
             Ok(Vec::new())
         }
     }
@@ -305,13 +310,18 @@ pub mod tests {
             })
         }
 
-        fn tracked_groups(&self) -> Result<Vec<CountingProcessGroup>, ProcessGroupTrackerError> {
+        fn filter_tracked_groups(
+            &self,
+            filter: impl Fn(&GroupId) -> bool,
+        ) -> Result<Vec<CountingProcessGroup>, ProcessGroupTrackerError> {
             Ok(self
                 .tracked_groups
                 .iter()
-                .map(|(agent_id, exec_id)| CountingProcessGroup {
+                .map(|(agent_id, exec_id)| GroupId::new(agent_id, exec_id))
+                .filter(|id| filter(id))
+                .map(|id| CountingProcessGroup {
                     tracker: self.clone(),
-                    id: GroupId::new(agent_id, exec_id),
+                    id,
                 })
                 .collect())
         }
