@@ -1,0 +1,2 @@
+type: enhancement
+message: "On-host: the `id` of an executable in an agent type is now limited to 32 characters (previously 64). Every agent type shipped with Agent Control already complies."

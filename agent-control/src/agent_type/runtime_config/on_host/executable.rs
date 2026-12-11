@@ -86,7 +86,7 @@ impl Templateable for Env {
 
 /// Identifier of an executable, unique within its agent.
 ///
-/// It must contain 64 characters at most, contain lowercase alphanumeric characters or dashes only,
+/// It must contain 32 characters at most, contain lowercase alphanumeric characters or dashes only,
 /// and start with a letter.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
 #[serde(try_from = "String")]
@@ -94,7 +94,7 @@ impl Templateable for Env {
 pub struct ExecId(String);
 
 impl ExecId {
-    pub(crate) const MAX_LENGTH: usize = 64;
+    pub(crate) const MAX_LENGTH: usize = 32;
 }
 
 /// Error building an [`ExecId`] from an invalid string.
@@ -183,7 +183,7 @@ pub(crate) mod tests {
     fn error_message_names_the_invalid_id() {
         assert_eq!(
             ExecId::try_from("A").unwrap_err().to_string(),
-            "invalid executable id 'A': it must have 64 characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
+            "invalid executable id 'A': it must have 32 characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
         );
     }
 
