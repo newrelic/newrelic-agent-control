@@ -34,14 +34,11 @@ impl UnixProcessGroupTracker {
 impl ProcessGroupTracker for UnixProcessGroupTracker {
     type Group = UnixProcessGroup;
 
-    /// For a cgroup, the name is always valid, as any [`ExecId`] and [`AgentID`] make a valid one.
-    /// The error is kept because `CgroupName` is the one that decides.
     fn group(&self, id: &GroupId) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
         let kind = match self {
             Self::Passthrough => UnixGroupKind::Passthrough,
             Self::Cgroup(cgroup_tracker) => {
-                let name = CgroupName::try_from(id.to_string())
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                let name = CgroupName::try_from(id)?;
                 UnixGroupKind::Cgroup(Cgroup {
                     tracker: cgroup_tracker.clone(),
                     name,
@@ -79,6 +76,17 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                     .collect())
             }
         }
+    }
+}
+
+/// The name is always valid, as any [`ExecId`] and [`AgentID`] make a valid one. The error is kept
+/// because `CgroupName` is the one that decides.
+impl TryFrom<&GroupId> for CgroupName {
+    type Error = ProcessGroupTrackerError;
+
+    fn try_from(id: &GroupId) -> Result<Self, Self::Error> {
+        CgroupName::try_from(id.to_string())
+            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }
 
@@ -404,7 +412,7 @@ mod tests {
 
         let id = GroupId::new(&longest_agent_id, &exec_id);
 
-        let name = CgroupName::try_from(id.to_string()).unwrap();
+        let name = CgroupName::try_from(&id).unwrap();
 
         assert_eq!(GroupId::parse(name.as_ref()), Some(id));
     }

@@ -30,8 +30,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 .map(Job::Temporary)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
             Self::Permanent => {
-                let name = JobName::try_from(id.to_string())
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                let name = JobName::try_from(id)?;
                 // The job of a previous start of the executable keeps its name, e.g. after a restart.
                 PermanentJobObject::open_or_create(&name)
                     .map(Job::Permanent)
@@ -81,6 +80,14 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                     .collect())
             }
         }
+    }
+}
+
+impl TryFrom<&GroupId> for JobName {
+    type Error = ProcessGroupTrackerError;
+
+    fn try_from(id: &GroupId) -> Result<Self, Self::Error> {
+        JobName::try_from(id.to_string()).map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }
 
@@ -287,6 +294,6 @@ mod tests {
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        JobName::try_from(GroupId::new(&longest_agent_id, &exec_id).to_string()).unwrap();
+        JobName::try_from(&GroupId::new(&longest_agent_id, &exec_id)).unwrap();
     }
 }
