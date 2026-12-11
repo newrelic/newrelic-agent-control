@@ -1,6 +1,6 @@
 //! Helpers for the cgroupfs tests.
 
-use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion};
+use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion, PidCgroupPrefix};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -82,13 +82,19 @@ impl TestBase {
 
     /// Spawns `sh -c <script>` inside the cgroup.
     pub fn spawn(&self, name: &CgroupName, script: &str) -> Child {
-        let mut command = Command::new("sh");
-        command
-            .args(["-c", script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        self.tracker.cgroup(name).spawn(command).unwrap()
+        self.tracker.cgroup(name).spawn(sh(script)).unwrap()
+    }
+
+    /// Spawns `command` in a cgroup named after its pid, which is cleaned up when the base is
+    /// dropped. Returns the child and the name of its cgroup.
+    pub fn spawn_named_after_pid(&self, prefix: &str, command: Command) -> (Child, CgroupName) {
+        let prefix = PidCgroupPrefix::try_from(prefix).unwrap();
+        let (child, name) = self
+            .tracker
+            .spawn_named_after_pid(&prefix, command)
+            .unwrap();
+        self.names.borrow_mut().push(name.clone());
+        (child, name)
     }
 
     /// Waits until the cgroup has exactly `count` members and returns them sorted.
@@ -176,6 +182,17 @@ fn unmount(path: &Path) {
         );
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// `sh -c <script>` with its stdio detached.
+pub fn sh(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 /// Fields of `/proc/<pid>/stat`.

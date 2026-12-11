@@ -13,5 +13,5 @@ mod tracker;
 
 pub use detect::CgroupVersion;
 pub use error::{CgroupOperation, CgroupTrackerError, InvalidCgroupName};
-pub use naming::CgroupName;
+pub use naming::{CgroupName, PidCgroupPrefix};
 pub use tracker::{CgroupHandle, CgroupTracker};
