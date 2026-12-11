@@ -71,7 +71,7 @@ jobs:
           path: ./
 
       - name: Publish deb to S3 action
-        uses: newrelic/infrastructure-publish-action@83aa43a9b94c66962f2dba57e6d5529bbb0d9269 # v2
+        uses: newrelic/infrastructure-publish-action@9b291f70a08b4f98f795d3a97b3c6c87bbafab44 # v2
         with:
           tag: 0.100.${{ github.run_id }}
           app_name: "newrelic-agent-control"
@@ -95,7 +95,7 @@ jobs:
           apt_skip_mirror: true
 
       - name: Publish windows artifacts
-        uses: newrelic/infrastructure-publish-action@83aa43a9b94c66962f2dba57e6d5529bbb0d9269 # v2
+        uses: newrelic/infrastructure-publish-action@9b291f70a08b4f98f795d3a97b3c6c87bbafab44 # v2
         with:
           tag: 0.100.${{ github.run_id }}
           app_name: "newrelic-agent-control"
