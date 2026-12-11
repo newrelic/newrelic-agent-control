@@ -21,7 +21,7 @@ fi
 # the same way, so only they are size-comparable. Gate on this explicitly instead of relying
 # on which callers happen to be wired with NR secrets.
 TRACKED_TRIGGER_EVENTS=("schedule" "workflow_dispatch" "release")
-if ! printf '%s\n' "${TRACKED_TRIGGER_EVENTS[@]}" | grep -qx "${GITHUB_EVENT_NAME:-}"; then
+if ! grep -qx "${GITHUB_EVENT_NAME:-}" < <(printf '%s\n' "${TRACKED_TRIGGER_EVENTS[@]}"); then
   echo "GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME:-<unset>} is not a tracked release pipeline, skipping binary size report for ${BINARY_PATH}"
   exit 0
 fi
