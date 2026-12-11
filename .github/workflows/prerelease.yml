@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: newrelic/rust-licenses-noticer@5d3fe4b571fedfd475236aaa646afb07a61bc58b # v1.0.5
+      - uses: newrelic/rust-licenses-noticer@1a2818e76e2b97cb0e087921646bf6e26f3d7873 # v1.1.0
         with:
           template-file: THIRD_PARTY_NOTICES.md.tmpl
 

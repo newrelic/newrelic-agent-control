@@ -46,11 +46,11 @@ runs:
         echo "AC_REPO_ROOT=$(cd "${{ github.action_path }}/../../.." && { pwd -W 2>/dev/null || pwd; })" >> "$GITHUB_ENV"
         echo "CARGO_TARGET_DIR=${{ runner.temp }}/ohi-agent-runner-target" >> "$GITHUB_ENV"
 
-    - uses: newrelic/newrelic-agent-control/.github/actions/install-rust-toolchain@517f2c7a638856ebd5141cb6fc2261359785ab13 # main
+    - uses: newrelic/newrelic-agent-control/.github/actions/install-rust-toolchain@4d44c5b4c0983e13615f4be6df3f07056f657c8f # main
       with:
         cargo-toml: ${{ env.AC_REPO_ROOT }}/Cargo.toml
 
-    - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@517f2c7a638856ebd5141cb6fc2261359785ab13 # main
+    - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@4d44c5b4c0983e13615f4be6df3f07056f657c8f # main
       id: agent-versions
 
     - name: Build the e2e-runner
