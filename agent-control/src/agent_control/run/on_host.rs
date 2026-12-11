@@ -30,6 +30,7 @@ use crate::on_host::file_store::FileStore;
 use crate::opamp::attributes::os_attributes;
 use crate::opamp::auth::token_retriever::TokenRetrieverImpl;
 use crate::opamp::callbacks::AgentCallbacks;
+use crate::opamp::capabilities::CustomCapability;
 use crate::opamp::client_builder::OpAMPClientBuilder;
 use crate::opamp::client_builder::{BuildOpAMPClient, COMPRESSION_ENABLED};
 use crate::opamp::effective_config::loader::{EffectiveConfigLoader, EffectiveConfigLoaderBuilder};
@@ -184,6 +185,11 @@ impl AgentControlRunner {
                 agent_description.clone(),
             ));
 
+        let mut custom_capabilities = self.dynamic_custom_capabilities.clone();
+        if agent_control_config.self_update.enabled() {
+            custom_capabilities.push(CustomCapability::SelfUpdate);
+        }
+
         // Build and start AC OpAMP client
         let (maybe_client, maybe_sa_opamp_consumer) = opamp_client_builder
             .as_ref()
@@ -192,7 +198,7 @@ impl AgentControlRunner {
                     &instance_id_getter,
                     &agent_identity,
                     agent_description,
-                    &self.dynamic_custom_capabilities,
+                    &custom_capabilities,
                     COMPRESSION_ENABLED,
                 )?;
                 start_ac_opamp_client(builder, agent_identity, opamp_start_settings)
