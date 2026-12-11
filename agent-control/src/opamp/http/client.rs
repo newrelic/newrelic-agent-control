@@ -107,9 +107,9 @@ pub mod tests {
 
     use super::*;
 
-    use jiff::Timestamp;
     use fake::Fake;
     use fake::faker::lorem::en::Word;
+    use jiff::Timestamp;
     use mockall::mock;
 
     use crate::http::config::HttpConfig;
