@@ -10,13 +10,14 @@ use std::time::Duration;
 const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Configuration for building an [`HttpClient`](super::client::HttpClient): timeouts, proxy
-/// settings, and whether to capture TLS info.
+/// settings, whether to capture TLS info and whether to follow redirects.
 #[derive(Clone)]
 pub struct HttpConfig {
     pub(crate) timeout: Duration,
     pub(crate) conn_timeout: Duration,
     pub(crate) proxy: ProxyConfig,
     pub(crate) tls_info: bool,
+    pub(crate) redirects_disabled: bool,
 }
 impl Default for HttpConfig {
     fn default() -> Self {
@@ -25,25 +26,34 @@ impl Default for HttpConfig {
             conn_timeout: DEFAULT_CLIENT_TIMEOUT,
             proxy: ProxyConfig::default(),
             tls_info: false,
+            redirects_disabled: false,
         }
     }
 }
 
 impl HttpConfig {
     /// Creates a config with the given request `timeout`, connection `conn_timeout` and `proxy`
-    /// settings (TLS info capture disabled).
+    /// settings (TLS info capture disabled, redirects followed).
     pub fn new(timeout: Duration, conn_timeout: Duration, proxy: ProxyConfig) -> Self {
         Self {
             timeout,
             conn_timeout,
             proxy,
             tls_info: false,
+            redirects_disabled: false,
         }
     }
     /// Returns a copy of this config with TLS info capture enabled.
     pub fn with_tls_info(self) -> Self {
         Self {
             tls_info: true,
+            ..self
+        }
+    }
+    /// Returns a copy of this config that does not follow redirects, so a 3xx answer is returned as is.
+    pub fn with_redirects_disabled(self) -> Self {
+        Self {
+            redirects_disabled: true,
             ..self
         }
     }

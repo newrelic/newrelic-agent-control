@@ -43,6 +43,10 @@ impl HttpClient {
             builder = builder.tls_info(true);
         }
 
+        if http_config.redirects_disabled {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+
         // The proxy is setup on `http_config.proxy` which already resolves the supported environment variables
         // unless ignored. `builder.no_proxy()` disables the default environment variables resolution for the
         // client builder.
