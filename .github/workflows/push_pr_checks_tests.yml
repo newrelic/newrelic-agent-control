@@ -238,15 +238,7 @@ jobs:
           save-cache: true
 
       - if: ${{ matrix.command == 'zigbuild' }}
-        name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.15.2
-
-      - if: ${{ matrix.command == 'zigbuild' }}
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
-        with:
-          tool: cargo-zigbuild@0.24.1
+        uses: ./.github/actions/setup-zigbuild
 
       - if: ${{ matrix.command == 'xwin build' }}
         name: Install Windows cross-compilation dependencies
@@ -439,7 +431,8 @@ jobs:
       - name: Run workspace tests excluding the agent control pkg (includes -winAdmin- ignored because it doesn't apply)
         run: cargo nextest run --workspace --exclude 'newrelic_agent_control' --exclude 'cgroup-tracker' --exclude 'job-object' --all-targets --run-ignored all
 
-      # Its integration tests need root and run in the `cgroup-tracker-cgroupfs-tests` job.
+      # Its integration tests need a delegated cgroup: they run in the `detached-processes-tests` job (cgroup v2)
+      # and in the `cgroup-tracker-lima-tests` job (the other layouts).
       # cgroups only exist on Linux, where the crate has tests; on Windows it compiles to none.
       - name: Run cgroup-tracker unit tests
         if: ${{ matrix.os == 'ubuntu-latest' }}
@@ -564,15 +557,109 @@ jobs:
       - name: Run job-object tests that need SeCreatePermanentPrivilege
         run: gsudo --system cargo nextest run --locked -p job-object --all-targets --run-ignored only _with_privilege
 
-  # Runs on the bare runner: containers get a read-only `/sys/fs/cgroup` and their own cgroup
-  # namespace, which prevents mounting the v1 hierarchy the tests use.
-  cgroup-tracker-cgroupfs-tests:
-    name: cgroup-tracker cgroupfs tests (${{ matrix.runner }})
+  # The cgroupfs tests also need the cgroup layouts a GitHub-hosted runner does not have (v1 and hybrid), so they run in VMs:
+  # see `cgroup-tracker-lima-tests`.
+  # The binary is built once against glibc 2.28 (the one of Enterprise Linux 8) so it runs on every distro of the matrix.
+  build-cgroup-tracker-tests-lima:
+    name: Build cgroup-tracker cgroupfs tests for the Lima distros (glibc 2.28)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/install-rust-toolchain
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: ./.github/actions/setup-zigbuild
+
+      # cargo-nextest cannot drive cargo-zigbuild, so the test binary is built here and run directly in the guests.
+      # cargo only prints the path of a test binary (its name has a hash), so it is read from the JSON messages.
+      # `jq -e` fails the step if the build produced none.
+      - name: Build the cgroupfs test binary
+        run: |
+          set -euo pipefail
+          executable="$(cargo zigbuild --locked -p cgroup-tracker --test cgroupfs --target x86_64-unknown-linux-gnu.2.28 \
+            --message-format json-render-diagnostics \
+            | jq -er 'select(.reason == "compiler-artifact" and .target.name == "cgroupfs" and .profile.test) | .executable')"
+          cp "$executable" cgroupfs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cgroup-tracker-cgroupfs-tests-${{ github.run_id }}
+          path: cgroupfs
+          if-no-files-found: error
+
+  # Runs the cgroupfs tests on the cgroup layout the guest really has, as Agent Control sees it in production.
+  cgroup-tracker-lima-tests:
+    name: cgroup-tracker cgroupfs tests (Lima ${{ matrix.distro }})
+    needs: build-cgroup-tracker-tests-lima
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Lima template names. They are picked for the cgroup layouts a GitHub-hosted runner cannot provide.
+        # Cgroup v2 is not here: it is the layout of the runners of the `detached-processes-tests` job, which also runs
+        # the cgroupfs tests, on x86_64 and aarch64.
+        distro:
+          # Hybrid cgroups (v1 controllers plus a unified v2 mount), systemd 245
+          - ubuntu-20.04
+          # Pure cgroup v1, systemd 239. Its glibc 2.28 is why the test binary is built against glibc 2.28
+          - oraclelinux-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/download-artifact-retry
+        with:
+          name: cgroup-tracker-cgroupfs-tests-${{ github.run_id }}
+          path: ./
+
+      - name: Set up Lima
+        uses: lima-vm/lima-actions/setup@55627e31b78637bf254a8b2a14da8ea7d12564e5 # v1.1.0
+        with:
+          # renovate: datasource=github-releases depName=lima-vm/lima
+          version: v2.3.1
+
+      # --plain keeps the guest close to a bare host (no file sharing, port forwarding or containerd)
+      - name: Start ${{ matrix.distro }}
+        run: limactl start --plain --tty=false --name=cgroups --cpus=2 --memory=4 template:${{ matrix.distro }}
+
+      - name: Show the guest cgroup layout
+        run: |
+          ssh lima-cgroups 'stat -fc "/sys/fs/cgroup is %T" /sys/fs/cgroup; ls -d /sys/fs/cgroup/unified 2>/dev/null; systemctl --version | head -1; uname -r'
+
+      # The tests create cgroups, which needs a cgroup delegated to the test binary: systemd owns the rest of the hierarchy.
+      # Agent Control will run as a systemd service, which is expected to work only inside a subtree delegated to it
+      # (Delegate=yes). A scope with that setting reproduces the production setup and keeps leftover test cgroups away
+      # from the rest of the hierarchy.
+      - name: Run the cgroupfs tests
+        run: |
+          ssh lima-cgroups 'cat > ~/cgroupfs && chmod +x ~/cgroupfs' < ./cgroupfs
+          ssh lima-cgroups 'sudo systemd-run --scope --quiet --collect -p Delegate=yes -- ~/cgroupfs --ignored'
+
+  # The cgroupfs tests of cgroup-tracker and the Agent Control integration tests that keep the processes of an
+  # executable in a cgroup, on the cgroup v2 hierarchy of the runners. The other layouts run in `cgroup-tracker-lima-tests`.
+  # Runs on the bare runner: containers get a read-only `/sys/fs/cgroup` and their own cgroup namespace.
+  detached-processes-tests:
+    name: cgroup v2 tests (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         runner: [ ubuntu-24.04, ubuntu-24.04-arm ]
+    env:
+      # Builds as the runner user and runs the test binary as root in its own delegated
+      # cgroup, so the tests never write into a cgroup managed by systemd.
+      #
+      # Under cgroup v2 systemd owns the hierarchy and expects to be the only writer
+      # inside the units it manages. Creating or moving cgroups there behind its back
+      # can make it lose track of processes, fight with our changes, or break the
+      # runner session. Agent Control will eventually run as a systemd service, so the
+      # tracker is expected to work only inside a subtree delegated to it (Delegate=yes),
+      # which systemd leaves alone. Running the tests in a delegated scope reproduces
+      # that production setup and keeps leftover test cgroups from touching the runner.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -589,26 +676,9 @@ jobs:
           tool: cargo-nextest@0.9.152
 
       - name: Run cgroupfs tests
-        env:
-          # Builds as the runner user and runs the test binary as root in its own delegated
-          # cgroup, so the tests never write into a cgroup managed by systemd.
-          #
-          # Under cgroup v2 systemd owns the hierarchy and expects to be the only writer
-          # inside the units it manages. Creating or moving cgroups there behind its back
-          # can make it lose track of processes, fight with our changes, or break the
-          # runner session. Agent Control will eventually run as a systemd service, so the
-          # tracker is expected to work only inside a subtree delegated to it (Delegate=yes),
-          # which systemd leaves alone. Running the tests in a delegated scope reproduces
-          # that production setup and keeps leftover test cgroups from touching the runner.
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
         run: cargo nextest run --locked -p cgroup-tracker --test cgroupfs --run-ignored only
 
       - name: Run Agent Control detached processes integration tests
-        env:
-          # Same delegated scope as the cgroupfs tests above, see the comment there.
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: "sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
         run: make -C agent-control test/onhost/detached-processes/integration
 
   on-host-oci-registry-tests:
@@ -694,16 +764,11 @@ jobs:
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
-      - name: Install Zig
-        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
-        with:
-          version: 0.15.2
+      - uses: ./.github/actions/setup-zigbuild
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: |
-            cargo-zigbuild@0.24.1
-            cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.152
 
       - name: Fetch cargo dependencies
         run: |
@@ -740,7 +805,8 @@ jobs:
       - generate-release-build
       - unit-docs-onhost-integration-tests
       - on-host-root-tests
-      - cgroup-tracker-cgroupfs-tests
+      - cgroup-tracker-lima-tests
+      - detached-processes-tests
       - job-object-tests
       - on-host-oci-registry-tests
       - k8s-integration-tests
