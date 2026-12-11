@@ -79,7 +79,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
     }
 }
 
-/// The name is always valid, as any [`ExecId`] and [`AgentID`] make a valid one. The error is kept
+/// The name is always valid, as any `ExecId` and `AgentID` make a valid one. The error is kept
 /// because `CgroupName` is the one that decides.
 impl TryFrom<&GroupId> for CgroupName {
     type Error = ProcessGroupTrackerError;
