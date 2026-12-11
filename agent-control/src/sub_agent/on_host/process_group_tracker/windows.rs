@@ -58,7 +58,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::parse(name.as_ref()).filter(&filter)?;
+                        let id = GroupId::from_name(name.as_ref()).filter(&filter)?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,

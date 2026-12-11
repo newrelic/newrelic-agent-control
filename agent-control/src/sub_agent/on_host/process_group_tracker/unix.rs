@@ -64,7 +64,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::parse(name.as_ref()).filter(&filter)?;
+                        let id = GroupId::from_name(name.as_ref()).filter(&filter)?;
                         Some(UnixProcessGroup {
                             id,
                             kind: UnixGroupKind::Cgroup(Cgroup {
@@ -414,7 +414,7 @@ mod tests {
 
         let name = CgroupName::try_from(&id).unwrap();
 
-        assert_eq!(GroupId::parse(name.as_ref()), Some(id));
+        assert_eq!(GroupId::from_name(name.as_ref()), Some(id));
     }
 
     struct CgroupFixture {

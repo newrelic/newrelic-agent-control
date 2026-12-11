@@ -73,7 +73,7 @@ impl GroupId {
 
     /// The id of a group named `<agent_id>_<exec_id>`. Agent ids contain no `_`, so the first one
     /// splits the name. A name that does not follow that format is not one of ours.
-    fn parse(name: &str) -> Option<Self> {
+    fn from_name(name: &str) -> Option<Self> {
         let (agent_id, exec_id) = name.split_once('_')?;
         Some(Self {
             agent_id: AgentID::try_from(agent_id).ok()?,
@@ -395,15 +395,15 @@ pub mod tests {
         let id = GroupId::new(&agent("agent-a"), &exec("exec-1"));
 
         assert_eq!(id.to_string(), "agent-a_exec-1");
-        assert_eq!(GroupId::parse(&id.to_string()), Some(id));
+        assert_eq!(GroupId::from_name(&id.to_string()), Some(id));
     }
 
     #[test]
     fn names_that_are_not_ours_are_not_parsed() {
-        assert_eq!(GroupId::parse("noseparator"), None);
-        assert_eq!(GroupId::parse("agent-a_"), None);
-        assert_eq!(GroupId::parse("_exec"), None);
-        assert_eq!(GroupId::parse("agent-a_Not-Valid"), None);
+        assert_eq!(GroupId::from_name("noseparator"), None);
+        assert_eq!(GroupId::from_name("agent-a_"), None);
+        assert_eq!(GroupId::from_name("_exec"), None);
+        assert_eq!(GroupId::from_name("agent-a_Not-Valid"), None);
     }
 
     fn declared(ids: &[&str]) -> impl Fn(&ExecId) -> bool {
