@@ -4,9 +4,7 @@
 //! so they can be found again by a later Agent Control run. Process groups let a signal reach an
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
-use super::{ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup, group_name};
-use crate::agent_control::agent_id::AgentID;
-use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use cgroup_tracker::CgroupName;
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
@@ -36,28 +34,27 @@ impl UnixProcessGroupTracker {
 impl ProcessGroupTracker for UnixProcessGroupTracker {
     type Group = UnixProcessGroup;
 
-    /// For a cgroup, the name is always valid, as any [`ExecId`] and [`AgentID`] make a valid one.
-    /// The error is kept because `CgroupName` is the one that decides.
-    fn group(
-        &self,
-        agent_id: &AgentID,
-        exec_id: &ExecId,
-    ) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
-        match self {
-            Self::Passthrough => Ok(UnixProcessGroup::Passthrough(agent_id.clone())),
+    fn group(&self, id: &GroupId) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
+        let kind = match self {
+            Self::Passthrough => UnixGroupKind::Passthrough,
             Self::Cgroup(cgroup_tracker) => {
-                let name = CgroupName::try_from(group_name(agent_id, exec_id))
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-                Ok(UnixProcessGroup::Cgroup(CgroupProcessGroup {
+                let name = CgroupName::try_from(id)?;
+                UnixGroupKind::Cgroup(Cgroup {
                     tracker: cgroup_tracker.clone(),
                     name,
-                    agent_id: agent_id.clone(),
-                }))
+                })
             }
-        }
+        };
+        Ok(UnixProcessGroup {
+            id: id.clone(),
+            kind,
+        })
     }
 
-    fn tracked_groups(&self) -> Result<Vec<UnixProcessGroup>, ProcessGroupTrackerError> {
+    fn filter_tracked_groups(
+        &self,
+        filter: impl Fn(&GroupId) -> bool,
+    ) -> Result<Vec<UnixProcessGroup>, ProcessGroupTrackerError> {
         match self {
             Self::Passthrough => Ok(Vec::new()),
             Self::Cgroup(tracker) => {
@@ -67,12 +64,14 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let agent_id = agent_id_of(&name)?;
-                        Some(UnixProcessGroup::Cgroup(CgroupProcessGroup {
-                            tracker: tracker.clone(),
-                            name,
-                            agent_id,
-                        }))
+                        let id = GroupId::from_name(name.as_ref()).filter(&filter)?;
+                        Some(UnixProcessGroup {
+                            id,
+                            kind: UnixGroupKind::Cgroup(Cgroup {
+                                tracker: tracker.clone(),
+                                name,
+                            }),
+                        })
                     })
                     .collect())
             }
@@ -80,75 +79,79 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
     }
 }
 
-/// The agent of a cgroup named `<agent_id>_<exec_id>`, see [`UnixProcessGroupTracker::group`]. A
-/// name that does not follow that format is not one of ours.
-fn agent_id_of(name: &CgroupName) -> Option<AgentID> {
-    let (agent_id, _) = name.as_ref().split_once('_')?;
-    AgentID::try_from(agent_id).ok()
+/// The name is always valid, as any `ExecId` and `AgentID` make a valid one. The error is kept
+/// because `CgroupName` is the one that decides.
+impl TryFrom<&GroupId> for CgroupName {
+    type Error = ProcessGroupTrackerError;
+
+    fn try_from(id: &GroupId) -> Result<Self, Self::Error> {
+        CgroupName::try_from(id.to_string())
+            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+    }
+}
+
+/// The process group of an executable. What identifies the executable is common to every
+/// mechanism, only what keeps its processes together depends on the [`UnixGroupKind`].
+#[derive(Debug)]
+pub struct UnixProcessGroup {
+    id: GroupId,
+    kind: UnixGroupKind,
 }
 
 #[derive(Debug)]
-pub enum UnixProcessGroup {
+enum UnixGroupKind {
     /// It holds no cgroup, so there is nothing to kill.
-    Passthrough(AgentID),
-    Cgroup(CgroupProcessGroup),
+    Passthrough,
+    Cgroup(Cgroup),
 }
 
 impl TrackedProcessGroup for UnixProcessGroup {
-    fn agent_id(&self) -> &AgentID {
-        match self {
-            Self::Passthrough(agent_id) => agent_id,
-            Self::Cgroup(cgroup) => cgroup.agent_id(),
-        }
+    fn id(&self) -> &GroupId {
+        &self.id
     }
 
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        match self {
-            Self::Passthrough(_) => command
+        match &self.kind {
+            UnixGroupKind::Passthrough => command
                 .process_group(0)
                 .spawn()
                 .map_err(|err| ProcessGroupTrackerError(err.to_string())),
-            Self::Cgroup(cgroup) => cgroup.spawn(command),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.spawn(command),
         }
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
-        match self {
-            Self::Passthrough(_) => Ok(()),
-            Self::Cgroup(cgroup) => cgroup.kill(),
+        match self.kind {
+            UnixGroupKind::Passthrough => Ok(()),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.kill(),
         }
     }
 
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-        match self {
-            Self::Passthrough(_) => Ok(None),
-            Self::Cgroup(cgroup) => cgroup.try_adopt(),
+        match &self.kind {
+            UnixGroupKind::Passthrough => Ok(None),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.try_adopt(),
         }
     }
 
     fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-        match self {
-            Self::Passthrough(_) => Err(ProcessGroupTrackerError(
+        match &self.kind {
+            UnixGroupKind::Passthrough => Err(ProcessGroupTrackerError(
                 "leader is not supported by passthrough groups".to_string(),
             )),
-            Self::Cgroup(cgroup) => cgroup.is_leader(pid),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.is_leader(pid),
         }
     }
 }
 
 /// The cgroup of an executable.
 #[derive(Debug)]
-pub struct CgroupProcessGroup {
+struct Cgroup {
     tracker: cgroup_tracker::CgroupTracker,
     name: CgroupName,
-    agent_id: AgentID,
 }
 
-impl TrackedProcessGroup for CgroupProcessGroup {
-    fn agent_id(&self) -> &AgentID {
-        &self.agent_id
-    }
-
+impl Cgroup {
     fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError> {
         self.tracker
             .cgroup(&self.name)
@@ -174,9 +177,7 @@ impl TrackedProcessGroup for CgroupProcessGroup {
         }
         leads_its_process_group(pid)
     }
-}
 
-impl CgroupProcessGroup {
     fn members(&self) -> Result<Vec<i32>, ProcessGroupTrackerError> {
         self.tracker
             .cgroup(&self.name)
@@ -216,14 +217,27 @@ fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_control::agent_id::AgentID;
+    use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
 
+    fn group_id(exec: &str) -> GroupId {
+        GroupId::new(&agent_id(), &exec_id(exec))
+    }
+
     fn agent_id() -> AgentID {
         AgentID::try_from("agent-a").unwrap()
+    }
+
+    fn passthrough_group() -> UnixProcessGroup {
+        UnixProcessGroup {
+            id: group_id("exec-b"),
+            kind: UnixGroupKind::Passthrough,
+        }
     }
 
     #[test]
@@ -238,9 +252,9 @@ mod tests {
     fn passthrough_tracker_gives_passthrough_groups() {
         let tracker = UnixProcessGroupTracker::default();
 
-        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
+        let group = tracker.group(&group_id("exec-b")).unwrap();
 
-        assert!(matches!(group, UnixProcessGroup::Passthrough(_)));
+        assert!(matches!(group.kind, UnixGroupKind::Passthrough));
     }
 
     #[test]
@@ -248,9 +262,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tracker = cgroup_tracker_in(&dir);
 
-        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
+        let group = tracker.group(&group_id("exec-b")).unwrap();
 
-        assert!(matches!(group, UnixProcessGroup::Cgroup(_)));
+        assert!(matches!(group.kind, UnixGroupKind::Cgroup(_)));
     }
 
     fn cgroup_tracker_in(dir: &TempDir) -> UnixProcessGroupTracker {
@@ -260,10 +274,10 @@ mod tests {
         ))
     }
 
-    fn cgroup_group_of(group: UnixProcessGroup) -> CgroupProcessGroup {
-        match group {
-            UnixProcessGroup::Cgroup(group) => group,
-            UnixProcessGroup::Passthrough(_) => panic!("expected a cgroup group"),
+    fn cgroup_group_of(group: UnixProcessGroup) -> Cgroup {
+        match group.kind {
+            UnixGroupKind::Cgroup(cgroup) => cgroup,
+            UnixGroupKind::Passthrough => panic!("expected a cgroup group"),
         }
     }
 
@@ -274,7 +288,7 @@ mod tests {
     fn sorted_agent_ids(groups: &[impl TrackedProcessGroup]) -> Vec<String> {
         let mut agent_ids: Vec<_> = groups
             .iter()
-            .map(|group| group.agent_id().to_string())
+            .map(|group| group.id().agent_id().to_string())
             .collect();
         agent_ids.sort();
         agent_ids
@@ -282,7 +296,7 @@ mod tests {
 
     #[rstest]
     #[case::every_agent(&["agent-a_exec-1", "agent-a_exec-2", "agent-b_exec-1"], &["agent-a", "agent-a", "agent-b"])]
-    #[case::executable_with_underscore(&["agent-a_my_exec"], &["agent-a"])]
+    #[case::invalid_executable_id(&["agent-a_my_exec"], &[])]
     #[case::without_separator(&["agentexec"], &[])]
     #[case::empty_agent(&["_exec"], &[])]
     #[case::invalid_agent(&["Agent_exec"], &[])]
@@ -295,9 +309,24 @@ mod tests {
         let dir = TempDir::new().unwrap();
         cgroups.iter().for_each(|name| create_cgroup(&dir, name));
 
-        let groups = cgroup_tracker_in(&dir).tracked_groups().unwrap();
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|_| true)
+            .unwrap();
 
         assert_eq!(sorted_agent_ids(&groups), expected_agent_ids);
+    }
+
+    #[test]
+    fn cgroup_tracker_only_returns_the_groups_the_filter_accepts() {
+        let dir = TempDir::new().unwrap();
+        create_cgroup(&dir, "agent-a_exec");
+        create_cgroup(&dir, "agent-b_exec");
+
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|id| id.agent_id() == &agent_id())
+            .unwrap();
+
+        assert_eq!(sorted_agent_ids(&groups), ["agent-a"]);
     }
 
     #[test]
@@ -305,10 +334,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         create_cgroup(&dir, "agent-a_exec");
         create_cgroup(&dir, "agent-b_exec");
-        let groups = cgroup_tracker_in(&dir).tracked_groups().unwrap();
+        let groups = cgroup_tracker_in(&dir)
+            .filter_tracked_groups(|_| true)
+            .unwrap();
         let group = groups
             .into_iter()
-            .find(|group| group.agent_id() == &agent_id())
+            .find(|group| group.id().agent_id() == &agent_id())
             .unwrap();
 
         group.kill().unwrap();
@@ -321,18 +352,16 @@ mod tests {
     fn group_knows_its_agent() {
         let dir = TempDir::new().unwrap();
 
-        let group = cgroup_tracker_in(&dir)
-            .group(&agent_id(), &exec_id("exec"))
-            .unwrap();
+        let group = cgroup_tracker_in(&dir).group(&group_id("exec")).unwrap();
 
-        assert_eq!(group.agent_id(), &agent_id());
+        assert_eq!(group.id().agent_id(), &agent_id());
     }
 
     #[test]
     fn passthrough_tracker_tracks_nothing() {
         let tracker = UnixProcessGroupTracker::default();
 
-        assert!(tracker.tracked_groups().unwrap().is_empty());
+        assert!(tracker.filter_tracked_groups(|_| true).unwrap().is_empty());
     }
 
     #[test]
@@ -341,18 +370,26 @@ mod tests {
         create_cgroup(&dir, "agent-a_exec");
         let tracker = cgroup_tracker_in(&dir);
 
-        let groups = tracker.tracked_groups().unwrap();
+        let groups = tracker.filter_tracked_groups(|_| true).unwrap();
 
-        assert!(matches!(groups.as_slice(), [UnixProcessGroup::Cgroup(_)]));
-        assert_eq!(groups[0].agent_id(), &agent_id());
+        assert!(matches!(
+            groups.as_slice(),
+            [UnixProcessGroup {
+                kind: UnixGroupKind::Cgroup(_),
+                ..
+            }]
+        ));
+        assert_eq!(groups[0].id().agent_id(), &agent_id());
     }
 
     #[test]
     fn passthrough_group_knows_its_agent() {
-        assert_eq!(
-            UnixProcessGroup::Passthrough(agent_id()).agent_id(),
-            &agent_id()
-        );
+        assert_eq!(passthrough_group().id().agent_id(), &agent_id());
+    }
+
+    #[test]
+    fn passthrough_group_knows_its_executable() {
+        assert_eq!(passthrough_group().id().exec_id(), &exec_id("exec-b"));
     }
 
     #[test]
@@ -360,7 +397,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tracker = cgroup_tracker_in(&dir);
 
-        let group = tracker.group(&agent_id(), &exec_id("exec-b")).unwrap();
+        let group = tracker.group(&group_id("exec-b")).unwrap();
 
         assert_eq!(cgroup_group_of(group).name.to_string(), "agent-a_exec-b");
     }
@@ -373,9 +410,11 @@ mod tests {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        let name = CgroupName::try_from(group_name(&longest_agent_id, &exec_id)).unwrap();
+        let id = GroupId::new(&longest_agent_id, &exec_id);
 
-        assert_eq!(agent_id_of(&name), Some(longest_agent_id));
+        let name = CgroupName::try_from(&id).unwrap();
+
+        assert_eq!(GroupId::from_name(name.as_ref()), Some(id));
     }
 
     struct CgroupFixture {
@@ -389,15 +428,15 @@ mod tests {
             }
         }
 
-        fn group(&self) -> CgroupProcessGroup {
+        fn group(&self) -> Cgroup {
             let group = cgroup_tracker_in(&self.dir)
-                .group(&agent_id(), &exec_id("exec-b"))
+                .group(&group_id("exec-b"))
                 .unwrap();
             cgroup_group_of(group)
         }
 
         /// Stands in for the kernel keeping `cgroup.procs` of the group.
-        fn set_members(&self, group: &CgroupProcessGroup, pids: &[u32]) {
+        fn set_members(&self, group: &Cgroup, pids: &[u32]) {
             let path = group.tracker.cgroup(&group.name).path();
             create_dir_all(&path).unwrap();
             let content: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
@@ -517,26 +556,17 @@ mod tests {
 
     #[test]
     fn passthrough_group_never_adopts() {
-        assert_eq!(
-            UnixProcessGroup::Passthrough(agent_id())
-                .try_adopt()
-                .unwrap(),
-            None
-        );
+        assert_eq!(passthrough_group().try_adopt().unwrap(), None);
     }
 
     #[test]
     fn passthrough_group_cannot_tell_the_leader() {
-        assert!(
-            UnixProcessGroup::Passthrough(agent_id())
-                .is_leader(1)
-                .is_err()
-        );
+        assert!(passthrough_group().is_leader(1).is_err());
     }
 
     #[test]
     fn passthrough_group_spawns_the_command_and_kill_succeeds() {
-        let group = UnixProcessGroup::Passthrough(agent_id());
+        let group = passthrough_group();
 
         let mut child = group.spawn(Command::new("true")).unwrap();
         child.wait().unwrap();
