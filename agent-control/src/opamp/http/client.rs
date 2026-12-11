@@ -107,7 +107,7 @@ pub mod tests {
 
     use super::*;
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use fake::Fake;
     use fake::faker::lorem::en::Word;
     use mockall::mock;
@@ -140,7 +140,7 @@ pub mod tests {
         Token::new(
             AccessToken::from(Word().fake::<String>()),
             TokenType::Bearer,
-            Utc::now(),
+            Timestamp::now(),
         )
     }
 
