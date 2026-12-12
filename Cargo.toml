@@ -55,7 +55,7 @@ windows = "0.101.0"
 aws-lc-rs = "1.19.0"
 opamp-client = { git = "https://github.com/newrelic/newrelic-opamp-rs.git", tag = "0.3.1" }
 oci-client = { version = "0.18.0", default-features = false }
-tokio = "1.54.0"
+tokio = "1.54.2"
 base64 = "0.23.1"
 actix-web = { version = "4.22.0", default-features = false }
 strum = { version = "0.28.0", features = ["derive"] }
