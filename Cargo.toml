@@ -52,7 +52,7 @@ reqwest = { version = "0.13.5", features = ["blocking", "socks"] }
 rstest = "0.29.1"
 serial_test = "4.0.1"
 windows = "0.101.0"
-aws-lc-rs = "1.19.0"
+aws-lc-rs = "1.20.0"
 opamp-client = { git = "https://github.com/newrelic/newrelic-opamp-rs.git", tag = "0.3.1" }
 oci-client = { version = "0.18.0", default-features = false }
 tokio = "1.54.2"
