@@ -151,7 +151,6 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::retry::retry;
     use assert_matches::assert_matches;
     use rstest::rstest;
     use std::time::Duration;
@@ -210,6 +209,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_process_executor_timeout_kills_descendants() {
+        use crate::utils::retry::retry;
+
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("grandchild.pid");
         let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
