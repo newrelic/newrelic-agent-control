@@ -90,6 +90,12 @@ impl PostDownloadHookExecutor {
                 .expect("failed to check process status - internal OS error")
             {
                 Some(status) => {
+                    // Kill what the hook left running, as the hook is done. Besides keeping both
+                    // platforms consistent, this closes the pipes those processes hold, which
+                    // would otherwise block the readers below. Nothing left to kill is expected.
+                    if let Err(err) = process_group.kill() {
+                        debug!(path = %post_download_hook.path, %err, "No process left to kill after the post-download hook exited");
+                    }
                     let stdout = stdout_reader.join().unwrap_or_default();
                     let stderr = stderr_reader.join().unwrap_or_default();
 
@@ -439,6 +445,55 @@ mod tests {
             }
         })
         .expect("grandchild was not killed by the timeout");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_descendants_are_killed_and_pipes_released_when_the_hook_succeeds() {
+        use crate::utils::retry::retry;
+
+        let temp_dir = TempDir::new().unwrap();
+        let script_path = temp_dir
+            .path()
+            .join(format!("hook_leaving_a_process.{}", script_extension()));
+        let grandchild_pid_file = temp_dir.path().join("grandchild.pid");
+
+        // The hook succeeds right away but leaves a background process holding the piped
+        // stdout/stderr.
+        create_script(
+            &script_path,
+            &format!(
+                "(echo $$ > {}; sleep 5) &\nwhile [ ! -s {} ]; do sleep 0.05; done",
+                grandchild_pid_file.display(),
+                grandchild_pid_file.display()
+            ),
+            0,
+        );
+
+        let post_download_hook = create_script_hook(script_path, vec![]);
+        let executor = PostDownloadHookExecutor::new(temp_dir.path().to_path_buf());
+
+        let start = std::time::Instant::now();
+        executor.execute(&post_download_hook).unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "execute() took {:?}, suggesting it blocked waiting on the background process",
+            start.elapsed()
+        );
+
+        let grandchild_pid: i32 = std::fs::read_to_string(&grandchild_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        retry(50, Duration::from_millis(50), || {
+            if is_process_running(grandchild_pid) {
+                Err("background process still running")
+            } else {
+                Ok::<(), &str>(())
+            }
+        })
+        .expect("the background process outlived the successful hook");
     }
 
     #[test]

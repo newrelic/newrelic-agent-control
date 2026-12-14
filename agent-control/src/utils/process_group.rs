@@ -163,6 +163,48 @@ mod tests {
         .expect("grandchild was not killed");
     }
 
+    #[test]
+    #[cfg(target_family = "windows")]
+    fn test_dropping_the_process_group_kills_descendants_after_the_child_exited() {
+        let temp_dir = TempDir::new().unwrap();
+        let grandchild_pid_file = temp_dir.path().join("grandchild.pid");
+
+        // The child starts a long-lived grandchild without waiting on it and exits successfully,
+        // like a hook that leaves a background process behind.
+        let mut command = Command::new("powershell");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/C','timeout /T 60' -PassThru; \
+                 $p.Id | Out-File -FilePath '{}' -Encoding ascii",
+                grandchild_pid_file.display()
+            ));
+
+        let (mut child, process_group) =
+            ProcessGroup::spawn(command).expect("failed to spawn process group");
+        assert!(child.wait().unwrap().success());
+
+        let grandchild_pid: u32 = retry(50, Duration::from_millis(200), || {
+            fs::read_to_string(&grandchild_pid_file)
+                .ok()
+                .and_then(|content| content.trim().parse().ok())
+                .ok_or("grandchild pid file not written yet")
+        })
+        .expect("grandchild never wrote its pid file");
+        assert!(is_process_running(grandchild_pid));
+
+        drop(process_group);
+
+        retry(50, Duration::from_millis(100), || {
+            if is_process_running(grandchild_pid) {
+                Err("grandchild still running")
+            } else {
+                Ok::<(), &str>(())
+            }
+        })
+        .expect("grandchild survived the drop of the process group");
+    }
+
     #[cfg(target_family = "windows")]
     fn is_process_running(pid: u32) -> bool {
         use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};

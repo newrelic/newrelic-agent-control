@@ -1,5 +1,6 @@
 //! Dry-run verification of a downloaded Agent Control binary before self-replacing.
 
+use crate::utils::process_group::ProcessGroup;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -83,6 +84,7 @@ impl ProcessVerifyExecutor {
     fn wait_for_exit(
         &self,
         child: &mut Child,
+        process_group: ProcessGroup,
         timeout: Duration,
     ) -> Result<ExitStatus, VerifyError> {
         let deadline = Instant::now() + timeout;
@@ -90,12 +92,22 @@ impl ProcessVerifyExecutor {
             match child.try_wait().map_err(|err| {
                 VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
             })? {
-                Some(status) => return Ok(status),
+                Some(status) => {
+                    // Kill what the verification left running, as it is done. Nothing left to
+                    // kill is expected.
+                    if let Err(err) = process_group.kill() {
+                        debug!(%err, "No process left to kill after the verify process exited");
+                    }
+                    return Ok(status);
+                }
                 None => {
                     if Instant::now() >= deadline {
-                        child.kill().map_err(|err| {
+                        // Kill the whole group, not only the child, so descendants are not orphaned.
+                        process_group.kill().map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
+                        // Reap the child to avoid leaving a zombie.
+                        let _ = child.wait();
                         return Err(VerifyError::Timeout(timeout));
                     }
                     std::thread::sleep(POLL_INTERVAL);
@@ -110,18 +122,18 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         debug!(binary = %binary_path.display(), ?args, "Spawning verify subprocess");
         // The child inherits the parent environment by default; no explicit
         // .envs() call needed.
-        let mut child = Command::new(binary_path)
+        let mut command = Command::new(binary_path);
+        command
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                VerifyError::SubProcessError(format!("spawning verify process: {err}"))
-            })?;
+            .stderr(Stdio::piped());
+        let (mut child, process_group) = ProcessGroup::spawn(command).map_err(|err| {
+            VerifyError::SubProcessError(format!("spawning verify process: {err}"))
+        })?;
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(&mut child, self.timeout.into())?;
+        let exit_status = self.wait_for_exit(&mut child, process_group, self.timeout.into())?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
@@ -217,5 +229,27 @@ mod tests {
             executor.execute(Path::new(bin), &args).unwrap_err(),
             VerifyError::Timeout(_)
         ));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn test_process_executor_timeout_kills_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+
+        let executor = ProcessVerifyExecutor::new(Duration::from_millis(500));
+        let err = executor
+            .execute(Path::new("sh"), &["-c", &script])
+            .unwrap_err();
+        assert_matches!(err, VerifyError::Timeout(_));
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Signal 0 only checks existence: ESRCH means the grandchild is gone.
+        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+        assert!(!alive, "the grandchild outlived the timeout");
     }
 }
