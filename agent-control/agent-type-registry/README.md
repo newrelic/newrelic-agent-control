@@ -37,6 +37,6 @@ agent-type-registry/
 │  ├─ kubernetes-com.newrelic.infrastructure-0.1.0.yaml
 │  ├─ host-linux-com.newrelic.infrastructure-0.1.0.yaml
 │  ├─ host-windows-com.newrelic.infrastructure-0.1.0.yaml
-│  ├─ kubernetes-io.opentelemetry.collector-0.1.0.yaml
-│  ├─ host-linux-io.opentelemetry.collector-0.1.0.yaml
+│  ├─ kubernetes-com.newrelic.opentelemetry.collector-0.1.0.yaml
+│  ├─ host-linux-com.newrelic.opentelemetry.collector-0.1.0.yaml
 ```
