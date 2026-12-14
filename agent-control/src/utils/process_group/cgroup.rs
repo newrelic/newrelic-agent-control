@@ -82,7 +82,7 @@ impl EphemeralCgroups {
 
     /// Kills and removes the ephemeral cgroups that exist, which a previous run of Agent Control
     /// left behind if it stopped while they were in use.
-    fn remove_leftovers(&self) {
+    pub fn remove_leftovers(&self) {
         let names = match self.tracker.list() {
             Ok(names) => names,
             Err(err) => {
@@ -100,13 +100,5 @@ impl EphemeralCgroups {
                 warn!(%err, cgroup = %name, "Failed to remove the cgroup of a short-lived process left behind");
             }
         }
-    }
-}
-
-/// Kills and removes the cgroups of short-lived processes that a previous run left behind. It must
-/// run before Agent Control starts any of them.
-pub fn remove_leftover_cgroups() {
-    if let Some(cgroups) = EphemeralCgroups::detect() {
-        cgroups.remove_leftovers();
     }
 }

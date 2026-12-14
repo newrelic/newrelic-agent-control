@@ -1,6 +1,6 @@
 //! Dry-run verification of a downloaded Agent Control binary before self-replacing.
 
-use crate::utils::process_group::{ProcessGroup, WaitError, wait_with_timeout};
+use crate::utils::process_group::{ProcessGroup, WaitError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -98,18 +98,14 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 
         debug!("Verify subprocess started");
 
-        let exit_status = wait_with_timeout(
-            &mut child,
-            process_group,
-            self.timeout.into(),
-            POLL_INTERVAL,
-        )
-        .map_err(|err| match err {
-            WaitError::Timeout(timeout) => VerifyError::Timeout(timeout),
-            WaitError::Wait(err) => {
-                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
-            }
-        })?;
+        let exit_status = process_group
+            .wait_with_timeout(&mut child, self.timeout.into(), POLL_INTERVAL)
+            .map_err(|err| match err {
+                WaitError::Timeout(timeout) => VerifyError::Timeout(timeout),
+                WaitError::Wait(err) => {
+                    VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
+                }
+            })?;
 
         debug!(%exit_status, "Verify subprocess exited");
 

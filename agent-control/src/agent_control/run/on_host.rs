@@ -49,7 +49,7 @@ use crate::sub_agent::on_host::builder::SupervisorBuilderOnHost;
 use crate::sub_agent::on_host::process_group_tracker::platform_process_group_tracker;
 use crate::sub_agent::remote_config_parser::AgentRemoteConfigParser;
 #[cfg(target_family = "unix")]
-use crate::utils::process_group::remove_leftover_cgroups;
+use crate::utils::process_group::ProcessGroup;
 use crate::utils::time::SystemClock;
 use crate::value_provider::ValueProviders;
 use crate::value_provider::file::FileProvider;
@@ -167,7 +167,7 @@ impl AgentControlRunner {
         );
         // Before anything starts a short-lived process, so only a previous run's are removed.
         #[cfg(target_family = "unix")]
-        remove_leftover_cgroups();
+        ProcessGroup::remove_leftovers();
         debug!("Cleaning up resources of agents removed while Agent Control was stopped");
         resource_cleaner.cleanup_stale_agents(&agent_control_config.dynamic.agents);
 

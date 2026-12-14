@@ -11,8 +11,6 @@ use cgroup::EphemeralCgroups;
 #[cfg(all(target_family = "unix", test))]
 pub(crate) use cgroup::PREFIX as EPHEMERAL_CGROUP_PREFIX;
 #[cfg(target_family = "unix")]
-pub use cgroup::remove_leftover_cgroups;
-#[cfg(target_family = "unix")]
 use cgroup_tracker::CgroupName;
 #[cfg(target_family = "windows")]
 use job_object::TemporaryJobObject;
@@ -106,9 +104,58 @@ impl ProcessGroup {
                 .map_err(|e| ProcessGroupError(e.to_string()))
         }
     }
+
+    /// Waits for `child` to exit, polling every `poll_interval`, and kills the whole group once it
+    /// does or when `timeout` elapses, so nothing it started outlives the call. Killing the group
+    /// also closes any pipe those processes hold, so reading the output of `child` afterwards
+    /// cannot block on them.
+    pub fn wait_with_timeout(
+        self,
+        child: &mut Child,
+        timeout: Duration,
+        poll_interval: Duration,
+    ) -> Result<ExitStatus, WaitError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    // There is usually nothing left to kill.
+                    if let Err(err) = self.kill() {
+                        debug!(%err, "No process left to kill after the process exited");
+                    }
+                    return Ok(status);
+                }
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(poll_interval),
+                Ok(None) => {
+                    if let Err(err) = self.kill() {
+                        warn!(%err, "Failed to kill the process group after the timeout");
+                    }
+                    // Reap the child to avoid leaving a zombie.
+                    let _ = child.wait();
+                    return Err(WaitError::Timeout(timeout));
+                }
+                Err(err) => {
+                    if let Err(kill_err) = self.kill() {
+                        warn!(%kill_err, "Failed to kill the process group after failing to wait for it");
+                    }
+                    return Err(WaitError::Wait(err));
+                }
+            }
+        }
+    }
+
+    /// Kills and removes the cgroups of short-lived processes that a previous run left behind. It
+    /// must run before Agent Control starts any of them. It does nothing when the host does not
+    /// support cgroups, as those processes then run in process groups, which leave nothing behind.
+    #[cfg(target_family = "unix")]
+    pub fn remove_leftovers() {
+        if let Some(cgroups) = EphemeralCgroups::detect() {
+            cgroups.remove_leftovers();
+        }
+    }
 }
 
-/// Error produced by [`wait_with_timeout`].
+/// Error produced by [`ProcessGroup::wait_with_timeout`].
 #[derive(thiserror::Error, Debug)]
 pub enum WaitError {
     /// The process did not exit within the timeout. Its group was killed.
@@ -117,45 +164,6 @@ pub enum WaitError {
     /// The status of the process could not be read. Its group was killed.
     #[error("waiting for the process: {0}")]
     Wait(#[source] std::io::Error),
-}
-
-/// Waits for `child` to exit, polling every `poll_interval`, and kills its whole group once it
-/// does or when `timeout` elapses, so nothing it started outlives the call. Killing the group
-/// also closes any pipe those processes hold, so reading the output of `child` afterwards
-/// cannot block on them.
-pub fn wait_with_timeout(
-    child: &mut Child,
-    process_group: ProcessGroup,
-    timeout: Duration,
-    poll_interval: Duration,
-) -> Result<ExitStatus, WaitError> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                // There is usually nothing left to kill.
-                if let Err(err) = process_group.kill() {
-                    debug!(%err, "No process left to kill after the process exited");
-                }
-                return Ok(status);
-            }
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(poll_interval),
-            Ok(None) => {
-                if let Err(err) = process_group.kill() {
-                    warn!(%err, "Failed to kill the process group after the timeout");
-                }
-                // Reap the child to avoid leaving a zombie.
-                let _ = child.wait();
-                return Err(WaitError::Timeout(timeout));
-            }
-            Err(err) => {
-                if let Err(kill_err) = process_group.kill() {
-                    warn!(%kill_err, "Failed to kill the process group after failing to wait for it");
-                }
-                return Err(WaitError::Wait(err));
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ use cgroup_tracker::{CgroupName, CgroupTracker};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
-use newrelic_agent_control::utils::process_group::{ProcessGroup, remove_leftover_cgroups};
+use newrelic_agent_control::utils::process_group::ProcessGroup;
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -445,7 +445,7 @@ fn the_cgroups_of_short_lived_processes_left_by_a_previous_run_are_removed() {
     // The handle is lost without killing the group, like a crash would.
     std::mem::forget(group);
 
-    remove_leftover_cgroups();
+    ProcessGroup::remove_leftovers();
 
     let _ = child.wait();
     assert!(!is_alive(pid));

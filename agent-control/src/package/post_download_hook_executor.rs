@@ -7,7 +7,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
-use crate::utils::process_group::{ProcessGroup, ProcessGroupError, WaitError, wait_with_timeout};
+use crate::utils::process_group::{ProcessGroup, ProcessGroupError, WaitError};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -86,7 +86,7 @@ impl PostDownloadHookExecutor {
         let stderr_reader = thread::spawn(move || capture_output(stderr_handle));
 
         // Waiting also kills what the hook left running, which closes the pipes the readers hold.
-        let result = wait_with_timeout(&mut child, process_group, self.timeout, POLL_INTERVAL);
+        let result = process_group.wait_with_timeout(&mut child, self.timeout, POLL_INTERVAL);
         let stdout = stdout_reader.join().unwrap_or_default();
         let stderr = stderr_reader.join().unwrap_or_default();
 
