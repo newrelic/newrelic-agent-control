@@ -1,6 +1,8 @@
 //! Cross-platform primitive for killing a spawned process together with any descendants it
 //! spawned, not just the direct child.
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+use tracing::{debug, warn};
 
 #[cfg(target_family = "windows")]
 use job_object::TemporaryJobObject;
@@ -63,6 +65,56 @@ impl ProcessGroup {
             self.job_object
                 .terminate_processes()
                 .map_err(|e| ProcessGroupError(e.to_string()))
+        }
+    }
+}
+
+/// Error produced by [`wait_with_timeout`].
+#[derive(thiserror::Error, Debug)]
+pub enum WaitError {
+    /// The process did not exit within the timeout. Its group was killed.
+    #[error("timed out after {0:?}")]
+    Timeout(Duration),
+    /// The status of the process could not be read. Its group was killed.
+    #[error("waiting for the process: {0}")]
+    Wait(#[source] std::io::Error),
+}
+
+/// Waits for `child` to exit, polling every `poll_interval`, and kills its whole group once it
+/// does or when `timeout` elapses, so nothing it started outlives the call. Killing the group
+/// also closes any pipe those processes hold, so reading the output of `child` afterwards
+/// cannot block on them.
+pub fn wait_with_timeout(
+    child: &mut Child,
+    process_group: ProcessGroup,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> Result<ExitStatus, WaitError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // There is usually nothing left to kill.
+                if let Err(err) = process_group.kill() {
+                    debug!(%err, "No process left to kill after the process exited");
+                }
+                return Ok(status);
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(poll_interval),
+            Ok(None) => {
+                if let Err(err) = process_group.kill() {
+                    warn!(%err, "Failed to kill the process group after the timeout");
+                }
+                // Reap the child to avoid leaving a zombie.
+                let _ = child.wait();
+                return Err(WaitError::Timeout(timeout));
+            }
+            Err(err) => {
+                if let Err(kill_err) = process_group.kill() {
+                    warn!(%kill_err, "Failed to kill the process group after failing to wait for it");
+                }
+                return Err(WaitError::Wait(err));
+            }
         }
     }
 }

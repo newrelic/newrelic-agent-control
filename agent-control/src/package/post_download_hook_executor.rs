@@ -3,11 +3,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
-use crate::utils::process_group::{ProcessGroup, ProcessGroupError};
+use crate::utils::process_group::{ProcessGroup, ProcessGroupError, WaitError, wait_with_timeout};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -26,6 +26,10 @@ pub enum PostDownloadHookExecutionError {
     /// The hook did not complete within the allotted time.
     #[error("post-download hook timed out after {0:?}")]
     Timeout(Duration),
+
+    /// The status of the hook process could not be read.
+    #[error("failed to wait for the post-download hook: {0}")]
+    WaitFailed(#[source] std::io::Error),
 }
 
 /// Reads an optional child output stream (stdout/stderr) to completion.
@@ -81,63 +85,44 @@ impl PostDownloadHookExecutor {
         let stderr_handle = child.stderr.take();
         let stderr_reader = thread::spawn(move || capture_output(stderr_handle));
 
-        // Wait for completion with timeout
-        let deadline = Instant::now() + self.timeout;
+        // Waiting also kills what the hook left running, which closes the pipes the readers hold.
+        let result = wait_with_timeout(&mut child, process_group, self.timeout, POLL_INTERVAL);
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
 
-        loop {
-            match child
-                .try_wait()
-                .expect("failed to check process status - internal OS error")
-            {
-                Some(status) => {
-                    // Kill what the hook left running, as the hook is done. Besides keeping both
-                    // platforms consistent, this closes the pipes those processes hold, which
-                    // would otherwise block the readers below. Nothing left to kill is expected.
-                    if let Err(err) = process_group.kill() {
-                        debug!(path = %post_download_hook.path, %err, "No process left to kill after the post-download hook exited");
-                    }
-                    let stdout = stdout_reader.join().unwrap_or_default();
-                    let stderr = stderr_reader.join().unwrap_or_default();
-
-                    if status.success() {
-                        debug!(
-                            path = %post_download_hook.path,
-                            stdout = %stdout,
-                            stderr = %stderr,
-                            "Post-download hook completed successfully"
-                        );
-                        return Ok(());
-                    } else {
-                        warn!(
-                            path = %post_download_hook.path,
-                            exit_code = ?status.code(),
-                            stdout = %stdout,
-                            stderr = %stderr,
-                            "Post-download hook execution failed"
-                        );
-                        return Err(PostDownloadHookExecutionError::ExecutionFailed(
-                            status.code(),
-                            stderr,
-                        ));
-                    }
-                }
-                None => {
-                    if Instant::now() >= deadline {
-                        let _ = process_group.kill();
-                        let _ = child.wait();
-                        let stdout = stdout_reader.join().unwrap_or_default();
-                        let stderr = stderr_reader.join().unwrap_or_default();
-                        warn!(
-                            path = %post_download_hook.path,
-                            stdout = %stdout,
-                            stderr = %stderr,
-                            "Post-download hook timed out"
-                        );
-                        return Err(PostDownloadHookExecutionError::Timeout(self.timeout));
-                    }
-                    thread::sleep(POLL_INTERVAL);
-                }
+        match result {
+            Ok(status) if status.success() => {
+                debug!(
+                    path = %post_download_hook.path,
+                    stdout = %stdout,
+                    stderr = %stderr,
+                    "Post-download hook completed successfully"
+                );
+                Ok(())
             }
+            Ok(status) => {
+                warn!(
+                    path = %post_download_hook.path,
+                    exit_code = ?status.code(),
+                    stdout = %stdout,
+                    stderr = %stderr,
+                    "Post-download hook execution failed"
+                );
+                Err(PostDownloadHookExecutionError::ExecutionFailed(
+                    status.code(),
+                    stderr,
+                ))
+            }
+            Err(WaitError::Timeout(timeout)) => {
+                warn!(
+                    path = %post_download_hook.path,
+                    stdout = %stdout,
+                    stderr = %stderr,
+                    "Post-download hook timed out"
+                );
+                Err(PostDownloadHookExecutionError::Timeout(timeout))
+            }
+            Err(WaitError::Wait(err)) => Err(PostDownloadHookExecutionError::WaitFailed(err)),
         }
     }
 }

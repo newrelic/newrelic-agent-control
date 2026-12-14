@@ -1,11 +1,11 @@
 //! Dry-run verification of a downloaded Agent Control binary before self-replacing.
 
-use crate::utils::process_group::ProcessGroup;
+use crate::utils::process_group::{ProcessGroup, WaitError, wait_with_timeout};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error};
 use wrapper_with_default::WrapperWithDefault;
@@ -80,41 +80,6 @@ impl ProcessVerifyExecutor {
             timeout: timeout.into(),
         }
     }
-
-    fn wait_for_exit(
-        &self,
-        child: &mut Child,
-        process_group: ProcessGroup,
-        timeout: Duration,
-    ) -> Result<ExitStatus, VerifyError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            match child.try_wait().map_err(|err| {
-                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
-            })? {
-                Some(status) => {
-                    // Kill what the verification left running, as it is done. Nothing left to
-                    // kill is expected.
-                    if let Err(err) = process_group.kill() {
-                        debug!(%err, "No process left to kill after the verify process exited");
-                    }
-                    return Ok(status);
-                }
-                None => {
-                    if Instant::now() >= deadline {
-                        // Kill the whole group, not only the child, so descendants are not orphaned.
-                        process_group.kill().map_err(|err| {
-                            VerifyError::SubProcessError(format!("killing verify process: {err}"))
-                        })?;
-                        // Reap the child to avoid leaving a zombie.
-                        let _ = child.wait();
-                        return Err(VerifyError::Timeout(timeout));
-                    }
-                    std::thread::sleep(POLL_INTERVAL);
-                }
-            }
-        }
-    }
 }
 
 impl VerifyExecutor for ProcessVerifyExecutor {
@@ -133,7 +98,18 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(&mut child, process_group, self.timeout.into())?;
+        let exit_status = wait_with_timeout(
+            &mut child,
+            process_group,
+            self.timeout.into(),
+            POLL_INTERVAL,
+        )
+        .map_err(|err| match err {
+            WaitError::Timeout(timeout) => VerifyError::Timeout(timeout),
+            WaitError::Wait(err) => {
+                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
+            }
+        })?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
