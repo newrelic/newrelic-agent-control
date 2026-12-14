@@ -23,6 +23,7 @@ pub struct OnHostAgentControlConfigBuilder {
     oci_basic_auth: Option<(String, String)>,
     proxy: Option<String>,
     self_update: Option<SelfUpdateConfig>,
+    self_update_disabled: bool,
     agent_types: Option<AgentTypes>,
 }
 
@@ -47,6 +48,7 @@ impl OnHostAgentControlConfigBuilder {
             oci_basic_auth: None,
             proxy: None,
             self_update: None,
+            self_update_disabled: false,
             agent_types: None,
         }
     }
@@ -81,6 +83,11 @@ impl OnHostAgentControlConfigBuilder {
 
     pub fn with_status_server(mut self, port: u16) -> Self {
         self.common.status_server_port = Some(port);
+        self
+    }
+
+    pub fn with_self_update_disabled(mut self) -> Self {
+        self.self_update_disabled = true;
         self
     }
 
@@ -161,7 +168,13 @@ impl OnHostAgentControlConfigBuilder {
                     su.signature_verification_enabled, su.repository, su.public_key_url,
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if self.self_update_disabled {
+                    "self_update:\n  enabled: false".to_string()
+                } else {
+                    String::new()
+                }
+            });
 
         let agent_types_config = self
             .agent_types
