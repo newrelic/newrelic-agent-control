@@ -17,7 +17,7 @@ pub struct HttpConfig {
     pub(crate) conn_timeout: Duration,
     pub(crate) proxy: ProxyConfig,
     pub(crate) tls_info: bool,
-    pub(crate) redirects_disabled: bool,
+    pub(crate) follow_redirects: bool,
 }
 impl Default for HttpConfig {
     fn default() -> Self {
@@ -26,7 +26,7 @@ impl Default for HttpConfig {
             conn_timeout: DEFAULT_CLIENT_TIMEOUT,
             proxy: ProxyConfig::default(),
             tls_info: false,
-            redirects_disabled: false,
+            follow_redirects: true,
         }
     }
 }
@@ -40,7 +40,7 @@ impl HttpConfig {
             conn_timeout,
             proxy,
             tls_info: false,
-            redirects_disabled: false,
+            follow_redirects: true,
         }
     }
     /// Returns a copy of this config with TLS info capture enabled.
@@ -50,10 +50,10 @@ impl HttpConfig {
             ..self
         }
     }
-    /// Returns a copy of this config that does not follow redirects, so a 3xx answer is returned as is.
-    pub fn with_redirects_disabled(self) -> Self {
+    /// Returns a copy of this config that follows redirects or not. When not, a 3xx answer is returned as is.
+    pub fn with_follow_redirects(self, follow_redirects: bool) -> Self {
         Self {
-            redirects_disabled: true,
+            follow_redirects,
             ..self
         }
     }

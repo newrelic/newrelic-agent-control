@@ -4,8 +4,6 @@ use clap::{CommandFactory, Parser, error::ErrorKind};
 use newrelic_agent_control::cli::common::agent_type_validation;
 #[cfg(windows)]
 use newrelic_agent_control::cli::on_host::{data_dir_trust, repair_permissions};
-use newrelic_agent_control::cli::{common::logs, on_host::config_gen};
-use newrelic_agent_control::cli::on_host::data_dir_trust;
 use newrelic_agent_control::cli::{
     common::logs,
     on_host::{check_connectivity, config_gen},

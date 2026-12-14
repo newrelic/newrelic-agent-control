@@ -43,7 +43,7 @@ impl HttpClient {
             builder = builder.tls_info(true);
         }
 
-        if http_config.redirects_disabled {
+        if !http_config.follow_redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }
 
@@ -634,6 +634,36 @@ pub(crate) mod tests {
 
         let result = http_client.send(request);
         assert_matches!(result, Err(HttpResponseError::TimeoutError(_)));
+    }
+
+    #[test]
+    fn test_http_client_follows_redirects_unless_disabled() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/old");
+            then.status(302).header("Location", server.url("/new"));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/new");
+            then.status(200);
+        });
+        let request = || {
+            Request::builder()
+                .uri(server.url("/old").as_str())
+                .method("GET")
+                .body(Vec::new())
+                .unwrap()
+        };
+
+        let following = HttpClient::new(HttpConfig::default()).unwrap();
+        assert_eq!(following.send(request()).unwrap().status(), StatusCode::OK);
+
+        let not_following =
+            HttpClient::new(HttpConfig::default().with_follow_redirects(false)).unwrap();
+        assert_matches!(
+            not_following.send(request()),
+            Err(HttpResponseError::UnsuccessfulResponse { status_code, .. }) if status_code == StatusCode::FOUND
+        );
     }
 
     // This test seems to be testing the reqwest library, but it is useful to detect particular behaviors of the

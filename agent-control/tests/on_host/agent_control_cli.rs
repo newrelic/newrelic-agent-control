@@ -169,7 +169,7 @@ fn test_check_connectivity_unreachable_endpoints() {
         .stderr(predicates::str::contains(
             "system-identity-oauth.service.newrelic.com",
         ))
-        .stderr(predicates::str::contains("the connection was refused"))
+        .stderr(predicates::str::contains("refused"))
         .stderr(predicates::str::contains("3 of 3 endpoints"));
 }
 
@@ -200,7 +200,7 @@ fn test_check_connectivity_uses_the_proxy_from_the_environment() {
 
     cmd.assert()
         .code(75)
-        .stderr(predicates::str::contains("the connection was refused"));
+        .stderr(predicates::str::contains("refused"));
 }
 
 #[test]

@@ -9,7 +9,7 @@ use crate::http::{
     client::{HttpClient, HttpResponseError},
     config::{HttpConfig, ProxyConfig as HttpProxyConfig},
 };
-use http::{Method, Request, StatusCode, Uri};
+use http::{Request, StatusCode, Uri};
 use nr_auth::system_identity::input_data::environment::NewRelicEnvironment;
 use std::{error::Error, time::Duration};
 use tracing::{error, info};
@@ -36,13 +36,21 @@ pub struct Args {
     ignore_system_proxy: bool,
 }
 
-/// Result of probing a single endpoint.
-#[derive(Debug, PartialEq)]
-enum ProbeOutcome {
-    /// The endpoint answered. Any status counts, even 401 or 405.
-    Reachable(StatusCode),
+/// Errors checking a single endpoint.
+#[derive(Debug, thiserror::Error)]
+enum CheckError {
+    /// The request could not be built, which is a bug and not a connectivity problem.
+    #[error("building the request to {endpoint}: {source}")]
+    BuildingRequest { endpoint: Uri, source: http::Error },
     /// The endpoint could not be reached, with the reason.
+    #[error("{0}")]
     Unreachable(String),
+}
+
+impl From<CheckError> for CliError {
+    fn from(err: CheckError) -> Self {
+        CliError::Command(err.to_string())
+    }
 }
 
 /// Fails if any endpoint cannot be reached.
@@ -58,7 +66,7 @@ pub fn check(args: Args) -> Result<(), CliError> {
     // Redirects are not followed: the first answer already proves that the host is reachable and a
     // redirect target is not necessarily an endpoint AC uses (OpAMP redirects to the login page)
     let http_config =
-        HttpConfig::new(PROBE_TIMEOUT, PROBE_TIMEOUT, proxy_config).with_redirects_disabled();
+        HttpConfig::new(PROBE_TIMEOUT, PROBE_TIMEOUT, proxy_config).with_follow_redirects(false);
     let client = HttpClient::new(http_config).map_err(|err| {
         CliError::Command(format!(
             "client error setting up the connectivity check: {err}"
@@ -84,21 +92,20 @@ fn endpoints(region: Region, check_identity_creation: bool) -> Vec<Uri> {
     endpoints
 }
 
-/// Probes every endpoint and logs the result of each one.
+/// Checks every endpoint and logs the result of each one.
 fn check_endpoints(client: &HttpClient, endpoints: &[Uri]) -> Result<(), CliError> {
     info!("Checking the connectivity to the Agent Control endpoints");
 
     let mut unreachable = 0;
     for endpoint in endpoints {
         let host = endpoint.host().unwrap_or_default();
-        match probe(client, endpoint) {
-            ProbeOutcome::Reachable(status) => {
-                info!(host, status = status.as_u16(), "Endpoint is reachable")
-            }
-            ProbeOutcome::Unreachable(reason) => {
+        match check_endpoint(client, endpoint) {
+            Ok(status) => info!(host, status = status.as_u16(), "Endpoint is reachable"),
+            Err(CheckError::Unreachable(reason)) => {
                 unreachable += 1;
                 error!(host, "Endpoint is not reachable: {reason}")
             }
+            Err(err @ CheckError::BuildingRequest { .. }) => return Err(err.into()),
         }
     }
 
@@ -113,30 +120,28 @@ fn check_endpoints(client: &HttpClient, endpoints: &[Uri]) -> Result<(), CliErro
 }
 
 /// A GET request is enough to know if the endpoint can be reached.
-fn probe(client: &HttpClient, endpoint: &Uri) -> ProbeOutcome {
-    let request = match Request::builder()
-        .method(Method::GET)
-        .uri(endpoint)
-        .body(Vec::new())
-    {
-        Ok(request) => request,
-        Err(err) => return ProbeOutcome::Unreachable(format!("building the request: {err}")),
-    };
+/// Any status counts as reachable, even 401 or 405, except the gateway errors.
+fn check_endpoint(client: &HttpClient, endpoint: &Uri) -> Result<StatusCode, CheckError> {
+    let request =
+        Request::get(endpoint)
+            .body(Vec::new())
+            .map_err(|source| CheckError::BuildingRequest {
+                endpoint: endpoint.clone(),
+                source,
+            })?;
 
     match client.send(request) {
-        Ok(response) => ProbeOutcome::Reachable(response.status()),
+        Ok(response) => Ok(response.status()),
         Err(HttpResponseError::UnsuccessfulResponse { status_code, .. })
             if is_gateway_error(status_code) =>
         {
-            ProbeOutcome::Unreachable(format!(
-                "it answered HTTP {}, which usually means that the proxy could not reach the host",
+            Err(CheckError::Unreachable(format!(
+                "it answered HTTP {}, the service or a gateway in front of it cannot serve requests",
                 status_code.as_u16()
-            ))
+            )))
         }
-        Err(HttpResponseError::UnsuccessfulResponse { status_code, .. }) => {
-            ProbeOutcome::Reachable(status_code)
-        }
-        Err(err) => ProbeOutcome::Unreachable(explain(&err)),
+        Err(HttpResponseError::UnsuccessfulResponse { status_code, .. }) => Ok(status_code),
+        Err(err) => Err(CheckError::Unreachable(explain(&error_chain(&err)))),
     }
 }
 
@@ -147,55 +152,69 @@ fn is_gateway_error(status: StatusCode) -> bool {
     )
 }
 
-/// Describes a transport error from its chain of sources, as its own message is not specific.
-fn explain(err: &HttpResponseError) -> String {
-    let mut causes = Vec::new();
+/// The causes of the error, from the outermost to the root cause.
+/// The error itself is left out because its message already contains the first cause.
+fn error_chain(err: &dyn Error) -> Vec<String> {
+    let mut chain = Vec::new();
     let mut source = err.source();
     while let Some(cause) = source {
-        causes.push(cause.to_string().to_lowercase());
+        chain.push(cause.to_string());
         source = cause.source();
     }
-    let timed_out = matches!(err, HttpResponseError::TimeoutError(_));
-
-    describe_causes(&causes, timed_out).unwrap_or_else(|| match causes.last() {
-        Some(cause) => cause.clone(),
-        None => err.to_string(),
-    })
+    chain
 }
 
-/// Maps the (lowercase) chain of causes to a description, if recognised.
-fn describe_causes(causes: &[String], timed_out: bool) -> Option<String> {
-    let chain = causes.join(" | ");
-    let through_proxy = chain.contains("tunnel error");
+/// Describes a transport error with its full chain, preceded by a suggestion when it is a known failure.
+fn explain(chain: &[String]) -> String {
+    let detail = chain.join(": ");
+    match KnownFailure::find(&detail.to_lowercase()) {
+        Some(failure) => format!("{} ({detail})", failure.suggestion()),
+        None => detail,
+    }
+}
 
-    let description = if chain.contains("certificate") {
-        "the TLS certificate is not trusted. If the proxy inspects TLS, its CA must be in the system trust store"
-    } else if chain.contains("proxy authorization required") {
-        "the proxy requires authentication (HTTP 407)"
-    } else if chain.contains("tunnel error: unsuccessful") {
-        "the proxy refused the connection, check that it allows this host"
-    } else if chain.contains("dns error") && through_proxy {
-        "the proxy host name could not be resolved"
-    } else if chain.contains("dns error") {
-        "the host name could not be resolved and no proxy is being used for it"
-    } else if chain.contains("connection refused") || chain.contains("actively refused") {
-        "the connection was refused before reaching the proxy or the host"
-    } else if chain.contains("network unreachable") || chain.contains("unreachable network") {
-        "the network is unreachable, check the network configuration"
-    } else if chain.contains("host is unreachable")
-        || chain.contains("no route to host")
-        || chain.contains("unreachable host")
-    {
-        "there is no route to the proxy or the host, check the network configuration"
-    } else if chain.contains("forbidden by its access permissions") {
-        "the connection was blocked, probably by a firewall"
-    } else if timed_out || chain.contains("timed out") || chain.contains("did not properly respond")
-    {
-        "the connection timed out"
-    } else {
-        return None;
-    };
-    Some(description.to_string())
+/// Known failures whose own message does not say what to check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum KnownFailure {
+    TlsCertificate,
+    ProxyAuthentication,
+    ProxyTunnel,
+}
+
+impl KnownFailure {
+    /// In order of priority.
+    const ALL: [KnownFailure; 3] = [
+        KnownFailure::TlsCertificate,
+        KnownFailure::ProxyAuthentication,
+        KnownFailure::ProxyTunnel,
+    ];
+
+    /// Text that identifies the failure in the lowercase error chain.
+    fn pattern(self) -> &'static str {
+        match self {
+            KnownFailure::TlsCertificate => "certificate",
+            KnownFailure::ProxyAuthentication => "proxy authorization required",
+            KnownFailure::ProxyTunnel => "tunnel error: unsuccessful",
+        }
+    }
+
+    fn suggestion(self) -> &'static str {
+        match self {
+            KnownFailure::TlsCertificate => {
+                "possible TLS certificate problem. If the proxy inspects TLS, its CA must be in the system trust store"
+            }
+            KnownFailure::ProxyAuthentication => "the proxy requires authentication (HTTP 407)",
+            KnownFailure::ProxyTunnel => {
+                "the proxy refused the connection, check that it allows this host"
+            }
+        }
+    }
+
+    fn find(chain: &str) -> Option<KnownFailure> {
+        Self::ALL
+            .into_iter()
+            .find(|failure| chain.contains(failure.pattern()))
+    }
 }
 
 #[cfg(test)]
@@ -210,7 +229,7 @@ mod tests {
     fn client(proxy: HttpProxyConfig) -> HttpClient {
         HttpClient::new(
             HttpConfig::new(Duration::from_secs(5), Duration::from_secs(5), proxy)
-                .with_redirects_disabled(),
+                .with_follow_redirects(false),
         )
         .unwrap()
     }
@@ -223,39 +242,32 @@ mod tests {
         format!("http://{address}")
     }
 
-    fn causes(messages: &[&str]) -> Vec<String> {
-        messages.iter().map(|m| m.to_string()).collect()
+    // The URLs of each region are tested in region.rs
+    #[rstest]
+    #[case::us(Region::US)]
+    #[case::eu(Region::EU)]
+    #[case::jp(Region::JP)]
+    #[case::staging(Region::STAGING)]
+    fn test_endpoints(#[case] region: Region) {
+        let expected = vec![
+            region.opamp_endpoint(),
+            region.public_key_endpoint(),
+            region.token_renewal_endpoint(),
+        ];
+
+        assert_eq!(endpoints(region, false), expected);
     }
 
+    // The identity creation URL comes from nr-auth, so it is not tested in region.rs
     #[rstest]
-    #[case::us_without_identity(Region::US, false, &[
-        "https://opamp.service.newrelic.com/v1/opamp",
-        "https://publickeys.newrelic.com/r/blob-management/global/agentconfiguration/jwks.json",
-        "https://system-identity-oauth.service.newrelic.com/oauth2/token",
-    ])]
-    #[case::eu_with_identity(Region::EU, true, &[
-        "https://opamp.service.eu.newrelic.com/v1/opamp",
-        "https://publickeys.eu.newrelic.com/r/blob-management/global/agentconfiguration/jwks.json",
-        "https://system-identity-oauth.service.newrelic.com/oauth2/token",
-        "https://api.eu.newrelic.com/graphql",
-    ])]
-    #[case::staging_with_identity(Region::STAGING, true, &[
-        "https://opamp.staging-service.newrelic.com/v1/opamp",
-        "https://staging-publickeys.newrelic.com/r/blob-management/global/agentconfiguration/jwks.json",
-        "https://system-identity-oauth.staging-service.newrelic.com/oauth2/token",
-        "https://staging-api.newrelic.com/graphql",
-    ])]
-    fn test_endpoints(
-        #[case] region: Region,
-        #[case] check_identity_creation: bool,
-        #[case] expected: &[&str],
-    ) {
-        let endpoints: Vec<String> = endpoints(region, check_identity_creation)
-            .iter()
-            .map(|uri| uri.to_string())
-            .collect();
+    #[case::us(Region::US, "https://api.newrelic.com/graphql")]
+    #[case::eu(Region::EU, "https://api.eu.newrelic.com/graphql")]
+    #[case::staging(Region::STAGING, "https://staging-api.newrelic.com/graphql")]
+    fn test_endpoints_with_identity_creation(#[case] region: Region, #[case] identity_url: &str) {
+        let mut expected = endpoints(region, false);
+        expected.push(identity_url.parse().unwrap());
 
-        assert_eq!(endpoints, expected);
+        assert_eq!(endpoints(region, true), expected);
     }
 
     #[test]
@@ -309,7 +321,7 @@ mod tests {
     #[rstest]
     #[case::ok(200)]
     #[case::unauthorized(401)]
-    fn test_probe_reachable_with_any_status_but_gateway_errors(#[case] status: u16) {
+    fn test_check_endpoint_reachable_with_any_status_but_gateway_errors(#[case] status: u16) {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.method(GET).path("/endpoint");
@@ -317,16 +329,13 @@ mod tests {
         });
         let endpoint: Uri = server.url("/endpoint").parse().unwrap();
 
-        let outcome = probe(&client(HttpProxyConfig::default()), &endpoint);
+        let status_code = check_endpoint(&client(HttpProxyConfig::default()), &endpoint).unwrap();
 
-        assert_eq!(
-            outcome,
-            ProbeOutcome::Reachable(StatusCode::from_u16(status).unwrap())
-        );
+        assert_eq!(status_code, StatusCode::from_u16(status).unwrap());
     }
 
     #[test]
-    fn test_probe_does_not_follow_redirects() {
+    fn test_check_endpoint_does_not_follow_redirects() {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.method(GET).path("/endpoint");
@@ -338,9 +347,9 @@ mod tests {
         });
         let endpoint: Uri = server.url("/endpoint").parse().unwrap();
 
-        let outcome = probe(&client(HttpProxyConfig::default()), &endpoint);
+        let status_code = check_endpoint(&client(HttpProxyConfig::default()), &endpoint).unwrap();
 
-        assert_eq!(outcome, ProbeOutcome::Reachable(StatusCode::FOUND));
+        assert_eq!(status_code, StatusCode::FOUND);
         login.assert_calls(0);
     }
 
@@ -348,7 +357,7 @@ mod tests {
     #[case::bad_gateway(502)]
     #[case::service_unavailable(503)]
     #[case::gateway_timeout(504)]
-    fn test_probe_gateway_errors_are_unreachable(#[case] status: u16) {
+    fn test_check_endpoint_gateway_errors_are_unreachable(#[case] status: u16) {
         let server = MockServer::start();
         server.mock(|when, then| {
             when.method(GET).path("/endpoint");
@@ -356,9 +365,9 @@ mod tests {
         });
         let endpoint: Uri = server.url("/endpoint").parse().unwrap();
 
-        let outcome = probe(&client(HttpProxyConfig::default()), &endpoint);
+        let result = check_endpoint(&client(HttpProxyConfig::default()), &endpoint);
 
-        assert_matches!(outcome, ProbeOutcome::Unreachable(reason) => {
+        assert_matches!(result, Err(CheckError::Unreachable(reason)) => {
             assert!(reason.contains(&format!("HTTP {status}")), "unexpected reason: {reason}");
         });
     }
@@ -369,106 +378,88 @@ mod tests {
         HttpProxyConfig::from_url(closed_address()),
         "https://opamp.service.newrelic.com/v1/opamp".to_string()
     )]
-    fn test_probe_connection_refused(#[case] proxy: HttpProxyConfig, #[case] endpoint: String) {
+    fn test_check_endpoint_connection_refused(
+        #[case] proxy: HttpProxyConfig,
+        #[case] endpoint: String,
+    ) {
         let endpoint: Uri = endpoint.parse().unwrap();
 
-        let outcome = probe(&client(proxy), &endpoint);
+        let result = check_endpoint(&client(proxy), &endpoint);
 
-        assert_eq!(
-            outcome,
-            ProbeOutcome::Unreachable(
-                "the connection was refused before reaching the proxy or the host".to_string()
-            )
-        );
+        // The OS message differs per platform, but always says that the connection was refused
+        assert_matches!(result, Err(CheckError::Unreachable(reason)) => {
+            assert!(reason.to_lowercase().contains("refused"), "unexpected reason: {reason}");
+        });
     }
 
-    // The messages are the ones reported by the HTTP client for each failure.
+    #[test]
+    fn test_building_request_error_is_a_command_error() {
+        let source = Request::builder().uri("invalid uri").body(()).unwrap_err();
+        let err = CheckError::BuildingRequest {
+            endpoint: "https://host.test/".parse().unwrap(),
+            source,
+        };
+
+        assert_matches!(CliError::from(err), CliError::Command(message) => {
+            assert!(
+                message.starts_with("building the request to https://host.test/"),
+                "unexpected message: {message}"
+            );
+        });
+    }
+
+    // The chains are the ones reported by the HTTP client for each failure.
     #[rstest]
     #[case::untrusted_certificate(
-        &["client error (connect)", "invalid peer certificate: unknownissuer"],
-        false,
-        Some("the TLS certificate is not trusted. If the proxy inspects TLS, its CA must be in the system trust store")
+        "client error (connect): invalid peer certificate: unknownissuer",
+        Some(KnownFailure::TlsCertificate)
     )]
     #[case::proxy_authentication(
-        &["client error (connect)", "tunnel error: proxy authorization required"],
-        false,
-        Some("the proxy requires authentication (HTTP 407)")
+        "client error (connect): tunnel error: proxy authorization required",
+        Some(KnownFailure::ProxyAuthentication)
     )]
     #[case::proxy_refuses_tunnel(
-        &["client error (connect)", "tunnel error: unsuccessful"],
-        false,
-        Some("the proxy refused the connection, check that it allows this host")
+        "client error (connect): tunnel error: unsuccessful",
+        Some(KnownFailure::ProxyTunnel)
     )]
-    #[case::proxy_unresolved(
-        &["client error (connect)", "tunnel error: failed to create underlying connection", "dns error", "failed to lookup address information"],
-        false,
-        Some("the proxy host name could not be resolved")
+    #[case::unknown_failure("client error (connect): tcp connect error: connection refused", None)]
+    fn test_find_known_failure(#[case] chain: &str, #[case] expected: Option<KnownFailure>) {
+        assert_eq!(KnownFailure::find(chain), expected);
+    }
+
+    #[rstest]
+    #[case::known_failure(
+        &["error sending request", "tunnel error: unsuccessful"],
+        format!(
+            "{} (error sending request: tunnel error: unsuccessful)",
+            KnownFailure::ProxyTunnel.suggestion()
+        )
     )]
-    #[case::host_unresolved(
-        &["client error (connect)", "dns error", "failed to lookup address information"],
-        false,
-        Some("the host name could not be resolved and no proxy is being used for it")
+    #[case::unknown_failure(
+        &["error sending request", "tcp connect error", "Connection refused"],
+        "error sending request: tcp connect error: Connection refused".to_string()
     )]
-    #[case::proxy_refused(
-        &["client error (connect)", "tunnel error: failed to create underlying connection", "tcp connect error", "connection refused (os error 111)"],
-        false,
-        Some("the connection was refused before reaching the proxy or the host")
-    )]
-    #[case::proxy_refused_on_windows(
-        &["client error (connect)", "tcp connect error", "no connection could be made because the target machine actively refused it. (os error 10061)"],
-        false,
-        Some("the connection was refused before reaching the proxy or the host")
-    )]
-    #[case::network_unreachable_on_unix(
-        &["client error (connect)", "tcp connect error", "network unreachable (os error 101)"],
-        false,
-        Some("the network is unreachable, check the network configuration")
-    )]
-    #[case::network_unreachable_on_windows(
-        &["client error (connect)", "tcp connect error", "a socket operation was attempted to an unreachable network. (os error 10051)"],
-        false,
-        Some("the network is unreachable, check the network configuration")
-    )]
-    #[case::host_unreachable_on_unix(
-        &["client error (connect)", "tcp connect error", "host is unreachable (os error 113)"],
-        false,
-        Some("there is no route to the proxy or the host, check the network configuration")
-    )]
-    #[case::host_unreachable_on_windows(
-        &["client error (connect)", "tcp connect error", "a socket operation was attempted to an unreachable host. (os error 10065)"],
-        false,
-        Some("there is no route to the proxy or the host, check the network configuration")
-    )]
-    #[case::blocked_by_firewall_on_windows(
-        &["client error (connect)", "tcp connect error", "an attempt was made to access a socket in a way forbidden by its access permissions. (os error 10013)"],
-        false,
-        Some("the connection was blocked, probably by a firewall")
-    )]
-    #[case::timeout(
-        &["operation timed out"],
-        true,
-        Some("the connection timed out")
-    )]
-    #[case::connect_timeout_on_unix(
-        &["client error (connect)", "tcp connect error", "connection timed out (os error 110)"],
-        false,
-        Some("the connection timed out")
-    )]
-    #[case::connect_timeout_on_windows(
-        &["client error (connect)", "tcp connect error", "a connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond. (os error 10060)"],
-        false,
-        Some("the connection timed out")
-    )]
-    #[case::unknown(&["something else"], false, None)]
-    fn test_describe_causes(
-        #[case] messages: &[&str],
-        #[case] timed_out: bool,
-        #[case] expected: Option<&str>,
-    ) {
-        assert_eq!(
-            describe_causes(&causes(messages), timed_out),
-            expected.map(String::from)
-        );
+    fn test_explain(#[case] chain: &[&str], #[case] expected: String) {
+        let chain: Vec<String> = chain.iter().map(ToString::to_string).collect();
+
+        assert_eq!(explain(&chain), expected);
+    }
+
+    #[test]
+    fn test_error_chain_lists_all_the_causes() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("root")]
+        struct Root;
+        #[derive(Debug, thiserror::Error)]
+        #[error("middle")]
+        struct Middle(#[source] Root);
+        #[derive(Debug, thiserror::Error)]
+        #[error("outer")]
+        struct Outer(#[source] Middle);
+
+        let chain = error_chain(&Outer(Middle(Root)));
+
+        assert_eq!(chain, vec!["middle".to_string(), "root".to_string()]);
     }
 
     #[test]
