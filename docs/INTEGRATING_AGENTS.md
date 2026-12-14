@@ -545,6 +545,8 @@ shared_filesystem:
         copy_from_file: ${nr-sub:packages.nri-redis.dir}/nri-redis
 ```
 
+> **Restarting an integration after a binary update.** Replacing a binary does not restart the integration running it. In the case of the infrastructure agent, it restarts an integration when its config file is written, and Agent Control writes every declared file on each apply, even if its content is unchanged. Entries are written in alphabetical order, so to achieve that behavior, we declare the config under a name that sorts after the binary's (e.g. `infra-agent-ohi-binaries` before `infra-agent-ohi-configs`): the config is then rewritten right after the new binary is in place.
+
 > **Cleanup.** When a sub-agent is uninstalled, Agent Control removes the shared paths it declares: `kind: file` entries and whole `dir_content_from_map` directories. A `kind: dir` is treated as a co-owned drop-zone shared with other agents and is never removed. Files left behind by an agent that was removed while Agent Control was stopped are reclaimed at the next startup.
 
 ##### `packages`

@@ -1113,6 +1113,108 @@ infra-agent-ohi-configs:
         );
     }
 
+    /// An OHI-style shared filesystem: the config dir is declared before the binaries dir, and
+    /// must still be written after it because entries are written in sorted key order.
+    const OHI_SHARED_FILESYSTEM: &str = r#"
+ohi-configs:
+  kind: dir
+  entries:
+    docker-config.yml:
+      kind: file
+      text: ${nr-var:config_docker}
+ohi-binaries:
+  kind: dir
+  entries:
+    nri-docker:
+      kind: file
+      copy_from_file: ${nr-sub:packages.ohi.dir}/integrations/nri-docker
+    nri-prometheus:
+      kind: file
+      copy_from_file: ${nr-sub:packages.ohi.dir}/integrations/nri-prometheus
+"#;
+
+    /// The infra-agent restarts an integration when its config is written, and Agent Control
+    /// writes every declared file on each supervisor start. Applying the tree twice, as two
+    /// supervisor starts would, must replace the binaries and then write the unchanged config
+    /// again.
+    #[test]
+    fn shared_filesystem_rewrites_unchanged_config_after_binaries() {
+        use std::time::{Duration, SystemTime};
+
+        let tmp_dir = TempDir::new().unwrap();
+        let remote = tmp_dir.path();
+        let shared = remote.join("shared-filesystem");
+        let package_dir = remote.join("packages/ohi");
+        std::fs::create_dir_all(package_dir.join("integrations")).unwrap();
+        for binary in ["nri-docker", "nri-prometheus"] {
+            std::fs::write(package_dir.join("integrations").join(binary), binary).unwrap();
+        }
+        let mut variables = shared_variables(&shared, remote);
+        variables.insert(
+            VariableName::new(Namespace::SubAgent, "packages.ohi.dir"),
+            VariableValue::String(package_dir.to_string_lossy().into_owned()),
+        );
+        variables.insert(
+            VariableName::new(Namespace::Variable, "config_docker"),
+            VariableValue::String("integrations: []".to_string()),
+        );
+        let shared_fs = serde_saphyr::from_str::<SharedFileSystem>(OHI_SHARED_FILESYSTEM).unwrap();
+        let write = || {
+            shared_fs
+                .clone()
+                .template_with(&variables)
+                .unwrap()
+                .write(&LocalFile, &DirectoryManagerFs)
+                .unwrap()
+        };
+        let mtime = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        let set_mtime = |path: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap()
+        };
+        let binaries: Vec<_> = ["nri-docker", "nri-prometheus"]
+            .map(|b| shared.join("ohi-binaries").join(b))
+            .into();
+        let config = shared.join("ohi-configs/docker-config.yml");
+
+        // First supervisor start: nothing exists yet, so the binaries are copied from the package
+        // dir into `ohi-binaries` and then the config is created in `ohi-configs`.
+        write();
+        // Age every file, so a later write is detectable by a newer mtime.
+        for path in binaries.iter().chain([&config]) {
+            set_mtime(path);
+        }
+        // Second supervisor start (e.g. after a version change), with the same rendered config:
+        // each binary is replaced by a fresh copy (staged next to it and renamed over it), and
+        // only afterwards the config is overwritten with identical content, which is what makes
+        // the infra-agent restart the integration on the new binary.
+        write();
+
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap().trim(),
+            "integrations: []"
+        );
+        assert!(
+            mtime(&config) > long_ago,
+            "the unchanged config must be written again"
+        );
+        for binary in &binaries {
+            assert!(
+                mtime(binary) > long_ago,
+                "{binary:?} must be replaced again"
+            );
+            assert!(
+                mtime(&config) >= mtime(binary),
+                "config written before {binary:?}"
+            );
+        }
+    }
+
     /// An empty (unused) shared filesystem renders even when `shared_filesystem_dir` is absent.
     #[test]
     fn empty_shared_filesystem_renders_without_shared_dir_variable() {
