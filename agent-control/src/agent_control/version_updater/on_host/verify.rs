@@ -151,6 +151,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::retry::retry;
     use assert_matches::assert_matches;
     use rstest::rstest;
     use std::time::Duration;
@@ -224,8 +225,15 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        // Signal 0 only checks existence: ESRCH means the grandchild is gone.
-        let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
-        assert!(!alive, "the grandchild outlived the timeout");
+        // Signal 0 only checks existence, and a killed process still exists until it is reaped.
+        retry(50, Duration::from_millis(100), || {
+            let alive = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok();
+            if alive {
+                Err("the grandchild outlived the timeout")
+            } else {
+                Ok::<(), &str>(())
+            }
+        })
+        .expect("the grandchild was not killed");
     }
 }
