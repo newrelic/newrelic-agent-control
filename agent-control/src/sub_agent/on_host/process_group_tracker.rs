@@ -157,6 +157,19 @@ pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// The startup cleanup of the sub-agent cgroups must never take an ephemeral cgroup, named
+    /// `<prefix>_<pid>`, for the one of an executable, named `<agent_id>_<exec_id>`.
+    #[test]
+    #[cfg(target_family = "unix")]
+    fn ephemeral_cgroups_are_not_taken_for_executable_groups() {
+        use crate::utils::process_group::EPHEMERAL_CGROUP_PREFIX;
+
+        for pid in [1, 4242, u32::MAX] {
+            let name = format!("{EPHEMERAL_CGROUP_PREFIX}_{pid}");
+            assert_eq!(GroupId::from_name(&name), None, "{name}");
+        }
+    }
     use crate::sub_agent::on_host::managed_process::SupervisedProcess;
     use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;

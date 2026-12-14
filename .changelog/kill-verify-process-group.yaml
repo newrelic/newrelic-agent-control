@@ -1,2 +1,2 @@
 type: bugfix
-message: The dry-run verification of a downloaded Agent Control version and the post-download hooks now kill the whole process tree on timeout, and anything they leave running once they finish, on Linux too. A hook that left a background process holding its output no longer blocks Agent Control.
+message: The dry-run verification of a downloaded Agent Control version and the post-download hooks now kill everything they started when they end or time out, and on Linux they run in a cgroup when the host allows it so no process can escape. A hook that left a background process holding its output no longer blocks Agent Control.

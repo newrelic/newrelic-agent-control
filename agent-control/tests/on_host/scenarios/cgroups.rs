@@ -24,6 +24,7 @@ use cgroup_tracker::{CgroupName, CgroupTracker};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
+use newrelic_agent_control::utils::process_group::{ProcessGroup, remove_leftover_cgroups};
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -391,4 +392,62 @@ fn a_sub_agent_removed_right_after_start_leaves_no_process_or_cgroup() {
 
     wait_until("the process to exit", || !is_alive(orphan_pid));
     cgroup.wait_until_removed();
+}
+
+/// Given a command that leaves a process out of its process group, when its group is killed, then
+/// that process is killed too: unlike a process group, nothing can leave a cgroup.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn killing_a_short_lived_process_group_reaches_descendants_that_left_the_process_group() {
+    let dir = TempDir::new().unwrap();
+    let pid_file = dir.path().join("detached.pid");
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!(
+            "setsid sleep 3600 & echo $! > {}; wait",
+            pid_file.display()
+        ))
+        .stdout(Stdio::null());
+
+    let (mut child, group) = ProcessGroup::spawn(command).unwrap();
+    let detached = wait_for_pid_file(&pid_file);
+    assert!(
+        cgroup_of(detached).contains("ac-ephemeral_"),
+        "the process is not in an ephemeral cgroup"
+    );
+
+    group.kill().unwrap();
+    let _ = child.wait();
+
+    wait_until("the detached process to exit", || !is_alive(detached));
+}
+
+/// Given a short-lived process whose group was never killed, as when Agent Control stopped while it
+/// ran, when the leftovers are removed, then the process is killed and its cgroup removed.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn the_cgroups_of_short_lived_processes_left_by_a_previous_run_are_removed() {
+    let mut command = Command::new("sleep");
+    command.arg("3600");
+    let (mut child, group) = ProcessGroup::spawn(command).unwrap();
+    let pid = child.id() as i32;
+    let cgroup_name = format!("ac-ephemeral_{pid}");
+    let tracker = CgroupTracker::detect().unwrap();
+    let exists = || {
+        tracker
+            .list()
+            .unwrap()
+            .iter()
+            .any(|name| name.to_string() == cgroup_name)
+    };
+    assert!(exists(), "the cgroup was not created");
+    // The handle is lost without killing the group, like a crash would.
+    std::mem::forget(group);
+
+    remove_leftover_cgroups();
+
+    let _ = child.wait();
+    assert!(!is_alive(pid));
+    assert!(!exists(), "the cgroup was not removed");
 }

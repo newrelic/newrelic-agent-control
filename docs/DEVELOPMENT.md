@@ -134,6 +134,19 @@ On both Operating Systems, an `environment_variables.yaml` file is created to st
 Control will use when running as a service. This file is created at installation time and it is located at the Agent
 Control configuration directory.
 
+#### Short-lived processes
+
+Agent Control also starts processes that must not outlive the step that needs them: the dry-run verification of a
+downloaded Agent Control version and the post-download hooks. Whatever they leave running is killed when they end or
+time out.
+
+- On Windows they run in a Job Object that kills its processes when it is closed, so they also die with Agent Control.
+- On Linux they run in a cgroup of their own, `_nr-ac/ac-ephemeral_<pid>`, when the host lets Agent Control create
+  cgroups, which is checked once, by starting a process in one. Nothing can leave a cgroup, unlike a process group. If
+  Agent Control stops while they run they are left behind, so at startup it kills and removes the leftovers.
+- On any other host, or if cgroups cannot be created, they lead a process group that is killed instead. A process that
+  calls `setsid` can leave it.
+
 #### Leaving sub-agents running when Agent Control stops (experimental)
 
 When Agent Control stops (termination signal, Windows service stop or self-update restart) it terminates the processes

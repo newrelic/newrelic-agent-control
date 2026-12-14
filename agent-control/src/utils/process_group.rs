@@ -4,6 +4,16 @@ use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
+#[cfg(target_family = "unix")]
+mod cgroup;
+#[cfg(target_family = "unix")]
+use cgroup::EphemeralCgroups;
+#[cfg(all(target_family = "unix", test))]
+pub(crate) use cgroup::PREFIX as EPHEMERAL_CGROUP_PREFIX;
+#[cfg(target_family = "unix")]
+pub use cgroup::remove_leftover_cgroups;
+#[cfg(target_family = "unix")]
+use cgroup_tracker::CgroupName;
 #[cfg(target_family = "windows")]
 use job_object::TemporaryJobObject;
 
@@ -16,25 +26,50 @@ pub struct ProcessGroupError(String);
 /// descendants it spawned) to be killed together.
 pub struct ProcessGroup {
     #[cfg(target_family = "unix")]
-    pgid: i32,
+    unix_group: UnixGroup,
     #[cfg(target_family = "windows")]
     job_object: TemporaryJobObject,
 }
 
+/// What keeps the processes together on Unix.
+#[cfg(target_family = "unix")]
+enum UnixGroup {
+    /// The child leads a process group, which its descendants can leave.
+    Pgid(i32),
+    /// The child runs in a cgroup of its own, which nothing can leave.
+    Cgroup {
+        cgroups: &'static EphemeralCgroups,
+        name: CgroupName,
+    },
+}
+
 impl ProcessGroup {
-    /// Spawns `command` as the leader of a new process group, returning the child together with a
-    /// handle that can kill the whole group.
+    /// Spawns `command` in a new cgroup when the host supports them, and as the leader of a new
+    /// process group otherwise, returning the child together with a handle that can kill the
+    /// whole group.
     #[cfg(target_family = "unix")]
     pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
         use std::os::unix::process::CommandExt;
         const USE_PID_AS_PGID: i32 = 0;
+        if let Some(cgroups) = EphemeralCgroups::detect() {
+            let (child, name) = cgroups
+                .spawn(command)
+                .map_err(|e| ProcessGroupError(format!("failed to spawn process: {e}")))?;
+            let unix_group = UnixGroup::Cgroup { cgroups, name };
+            return Ok((child, Self { unix_group }));
+        }
         command.process_group(USE_PID_AS_PGID);
         let child = command
             .spawn()
             .map_err(|e| ProcessGroupError(format!("failed to spawn process: {e}")))?;
         // The child leads its own process group, so its pid is the pgid.
         let pgid = child.id() as i32;
-        Ok((child, Self { pgid }))
+        Ok((
+            child,
+            Self {
+                unix_group: UnixGroup::Pgid(pgid),
+            },
+        ))
     }
 
     /// Spawns `command` inside a new Job Object, returning the child together with a handle that
@@ -56,9 +91,13 @@ impl ProcessGroup {
             use nix::sys::signal::{Signal, killpg};
             use nix::unistd::Pid;
 
-            killpg(Pid::from_raw(self.pgid), Signal::SIGKILL)
-                .map_err(|e| ProcessGroupError(e.to_string()))?;
-            Ok(())
+            match self.unix_group {
+                UnixGroup::Pgid(pgid) => killpg(Pid::from_raw(pgid), Signal::SIGKILL)
+                    .map_err(|e| ProcessGroupError(e.to_string())),
+                UnixGroup::Cgroup { cgroups, name } => cgroups
+                    .kill_and_remove(&name)
+                    .map_err(|e| ProcessGroupError(e.to_string())),
+            }
         }
         #[cfg(target_family = "windows")]
         {
