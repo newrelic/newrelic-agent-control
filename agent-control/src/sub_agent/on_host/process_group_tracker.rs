@@ -2,6 +2,7 @@
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use crate::sub_agent::on_host::managed_process::ProcessId;
 use std::fmt::{self, Debug};
 use std::process::{Child, Command};
 use tracing::{info, warn};
@@ -124,11 +125,11 @@ pub trait TrackedProcessGroup {
     /// The process a previous Agent Control run started for the executable and that is still
     /// running, to keep supervising it instead of spawning another. `None` if it has to be
     /// spawned. Groups that cannot be found again never adopt.
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
+    fn try_adopt(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError>;
 
     /// Whether `pid` is still the process the executable was started as. Trackers that cannot
     /// answer return an explicit "not supported" error.
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError>;
+    fn is_leader(&self, pid: ProcessId) -> Result<bool, ProcessGroupTrackerError>;
 }
 
 /// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold
@@ -234,7 +235,7 @@ pub mod tests {
         kills: Arc<AtomicUsize>,
         killed_groups: Arc<Mutex<Vec<(AgentID, ExecId)>>>,
         kill_fails: Arc<AtomicBool>,
-        adopted_pid: Option<u32>,
+        adopted_pid: Option<ProcessId>,
         adoption_fails: bool,
         leadership: Leadership,
         tracked_groups: Vec<(AgentID, ExecId)>,
@@ -258,7 +259,7 @@ pub mod tests {
             self.kill_fails.store(true, Ordering::SeqCst);
         }
 
-        pub fn adopting(pid: u32, leadership: Leadership) -> Self {
+        pub fn adopting(pid: ProcessId, leadership: Leadership) -> Self {
             Self {
                 adopted_pid: Some(pid),
                 leadership,
@@ -366,7 +367,7 @@ pub mod tests {
             Ok(())
         }
 
-        fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+        fn try_adopt(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
             if self.tracker.adoption_fails {
                 return Err(tracker_error("adoption failed"));
             }
@@ -374,7 +375,7 @@ pub mod tests {
         }
 
         #[cfg_attr(target_family = "windows", allow(unused_variables))]
-        fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
+        fn is_leader(&self, pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
             match self.tracker.leadership {
                 Leadership::NotSupported => Err(tracker_error(
                     "leader is not supported by the counting groups",
@@ -383,7 +384,7 @@ pub mod tests {
                 Leadership::Is(is_leader) => Ok(is_leader),
                 #[cfg(target_family = "unix")]
                 Leadership::WhileProcessExists => {
-                    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
+                    match nix::sys::signal::kill(pid.as_nix_pid(), None) {
                         Ok(()) => Ok(true),
                         Err(nix::errno::Errno::ESRCH) => Ok(false),
                         Err(err) => Err(tracker_error(&err.to_string())),

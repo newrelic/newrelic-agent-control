@@ -16,7 +16,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// running, including ptrace stops. `ECHILD` (adopted/re-parented processes) is answered by
     /// the process group.
     pub fn try_wait(self) -> ProcessState<G> {
-        let pid = Pid::from_raw(self.pid as i32);
+        let pid = self.pid.as_nix_pid();
         // waitpid(2) with WNOHANG can return ECHILD, EINTR, or EINVAL; see
         // <https://linux.die.net/man/2/waitpid>
         match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
@@ -40,16 +40,16 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             // stopped, incurring in re-spawn, double-handling, resource leaks and other
             // problems that are hard to troubleshoot.
             Err(Errno::EINTR) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "EINTR: WNOHANG is not set when it should and an unblocked signal or a SIGCHLD was caught");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "EINTR: WNOHANG is not set when it should and an unblocked signal or a SIGCHLD was caught");
                 ProcessState::Running(self)
             }
             Err(Errno::EINVAL) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "EINVAL: The options argument was invalid");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "EINVAL: The options argument was invalid");
                 ProcessState::Running(self)
             }
             // other `Errno`s that are not expected to occur according to `waitpid`'s spec
             Err(e) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "Unexpected error on call to waitpid: {e}; treating process as running");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "Unexpected error on call to waitpid: {e}; treating process as running");
                 ProcessState::Running(self)
             }
         }
@@ -62,7 +62,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         match self.group.is_leader(self.pid) {
             Ok(true) => ProcessState::Running(self),
             Err(err) => {
-                debug!(pid = self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
+                debug!(pid = %self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
                 ProcessState::Running(self)
             }
             Ok(false) => {
@@ -79,7 +79,10 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// The sub-agent is spawned as its own process group leader (pgid = pid), so negating the
     /// pid targets every process it has spawned, not just the root process.
     pub(super) fn graceful_signal(&self) -> Result<(), CommandError> {
-        match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGTERM) {
+        match kill(
+            Pid::from_raw(-self.pid.as_nix_pid().as_raw()),
+            Signal::SIGTERM,
+        ) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
             Err(e) => Err(CommandError::IOError(io::Error::from(e))),
         }
@@ -90,7 +93,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// what waits for it to go. The group goes after reaping the process, since a zombie still
     /// counts as a member.
     pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
-        let pid = Pid::from_raw(self.pid as i32);
+        let pid = self.pid.as_nix_pid();
         match kill(pid, Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => {
                 let exit_status = self.wait();
@@ -112,7 +115,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// rather than surfacing an error, matching the POSIX idiom for restartable waits. A process
     /// that is not our child (`ECHILD`) cannot be waited for: its exit is unknown.
     pub(super) fn wait(&self) -> Result<ProcessExit, CommandError> {
-        let pid = Pid::from_raw(self.pid as i32);
+        let pid = self.pid.as_nix_pid();
         loop {
             match waitpid(pid, None) {
                 Ok(status) => break Ok(Self::process_exit(status)),
@@ -144,6 +147,7 @@ mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
+    use crate::sub_agent::on_host::managed_process::ProcessId;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroup, CountingProcessGroupTracker, Leadership,
@@ -174,7 +178,7 @@ mod tests {
     #[test]
     fn spawned_process_leads_its_own_process_group() {
         let process = spawn("sleep", &["5"]);
-        let pid = Pid::from_raw(process.pid as i32);
+        let pid = process.pid.as_nix_pid();
 
         // `graceful_signal` targets `-pid`, which is only the child's group (and not Agent
         // Control's own) if the child is a group leader distinct from this process.
@@ -188,31 +192,32 @@ mod tests {
     fn graceful_signal_succeeds_when_process_group_is_gone() {
         let process = spawn("true", &[]);
         // Reap the child so its process group no longer exists.
-        waitpid(Pid::from_raw(process.pid as i32), None).unwrap();
+        waitpid(process.pid.as_nix_pid(), None).unwrap();
 
         assert!(process.graceful_signal().is_ok());
     }
 
     /// A running process that is not a child of this test: its parent already exited. It stays in
     /// the process group of that parent, so `SIGTERM` to its own group does not reach it.
-    fn start_process_that_is_not_our_child() -> u32 {
+    fn start_process_that_is_not_our_child() -> ProcessId {
         // The `&` backgrounds `sleep`, so the shell prints its pid and exits right away, leaving
         // `sleep` orphaned instead of being the shell's child.
         let output = Command::new("sh")
             .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
             .output()
             .unwrap();
-        String::from_utf8(output.stdout)
+        let pid: u32 = String::from_utf8(output.stdout)
             .unwrap()
             .trim()
             .parse()
-            .unwrap()
+            .unwrap();
+        ProcessId::from(pid)
     }
 
     /// Waits for the process to be gone, which includes being reaped by its new parent.
-    fn wait_until_gone(pid: u32) {
+    fn wait_until_gone(pid: ProcessId) {
         retry(50, Duration::from_millis(100), || {
-            match kill(Pid::from_raw(pid as i32), None) {
+            match kill(pid.as_nix_pid(), None) {
                 Err(Errno::ESRCH) => Ok(()),
                 _ => Err(format!("process {pid} still exists")),
             }
@@ -221,7 +226,7 @@ mod tests {
     }
 
     fn adopt(
-        pid: u32,
+        pid: ProcessId,
         leadership: Leadership,
     ) -> (
         CountingProcessGroupTracker,
@@ -250,7 +255,7 @@ mod tests {
 
         assert!(matches!(state, ProcessState::Running(_)));
         assert_eq!(tracker.kills(), 0);
-        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        kill(pid.as_nix_pid(), Signal::SIGKILL).unwrap();
     }
 
     #[test]
@@ -262,7 +267,7 @@ mod tests {
 
         assert!(matches!(state, ProcessState::Running(_)));
         assert_eq!(tracker.kills(), 0);
-        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        kill(pid.as_nix_pid(), Signal::SIGKILL).unwrap();
     }
 
     #[test]
@@ -274,7 +279,7 @@ mod tests {
 
         assert!(matches!(state, ProcessState::Exited(ProcessExit::Unknown)));
         assert_eq!(tracker.kills(), 1);
-        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        kill(pid.as_nix_pid(), Signal::SIGKILL).unwrap();
     }
 
     #[test]
@@ -285,7 +290,7 @@ mod tests {
         let exit = process.wait().unwrap();
 
         assert_eq!(exit, ProcessExit::Unknown);
-        kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        kill(pid.as_nix_pid(), Signal::SIGKILL).unwrap();
     }
 
     #[test]

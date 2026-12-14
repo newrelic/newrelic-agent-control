@@ -1,4 +1,5 @@
 use super::super::spawned_process::error::CommandError;
+use crate::sub_agent::on_host::managed_process::ProcessId;
 use tracing::warn;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
 use windows::Win32::System::Threading::{
@@ -13,9 +14,9 @@ impl ProcessHandle {
     /// Opens a handle to a running process by PID. The caller must ensure the PID cannot have
     /// been recycled: either it holds the `Child` handle that keeps the kernel object alive, or
     /// the PID was just observed.
-    pub(crate) fn open(pid: u32) -> Result<Self, CommandError> {
+    pub(crate) fn open(pid: ProcessId) -> Result<Self, CommandError> {
         unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid.as_raw())
                 .map(Self)
                 .map_err(std::io::Error::from)
                 .map_err(CommandError::from)

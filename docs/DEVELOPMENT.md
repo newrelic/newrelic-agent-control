@@ -146,12 +146,12 @@ What happens to the processes when Agent Control stops:
 | ----------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Linux, started directly | Terminated: `SIGTERM` to the process group, then `SIGKILL` after the timeout | Left running |
 | Linux, packaged `systemd` unit | Terminated by Agent Control | Left running by Agent Control, but `systemd` (`KillMode=mixed`) kills the rest of the service |
-| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac-<agent_id>_<exec_id>` |
+| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac\<agent_id>_<exec_id>_<pid>` |
 
 Limitations while this is experimental:
 
 - On Windows a new Agent Control instance does not adopt the processes left running: when it starts an executable, it
-  terminates the processes left in its Job Object and starts new ones. On Linux it adopts them, see the cgroups below.
+  terminates the processes left in its Job Objects and starts new ones. On Linux it adopts them, see the cgroups below.
 - On Windows, a Job Object left behind keeps its name until it is removed and no handle to it is left, or the host
   reboots. Agent Control removes it when its executable is started again or its sub-agent is stopped, or when the
   sub-agent no longer declares the executable or is no longer configured, see below.

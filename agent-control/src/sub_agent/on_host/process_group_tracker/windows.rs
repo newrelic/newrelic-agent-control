@@ -1,7 +1,12 @@
 //! Process tracking with Job Objects.
 
 use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
-use job_object::{JobHandle, JobName, PermanentJobObject, TemporaryJobObject, list_job_names};
+use crate::sub_agent::on_host::managed_process::ProcessId;
+use job_object::{
+    JobName, PermanentJobObject, TemporaryJobObject, list_job_names, resume_main_thread,
+    spawn_suspended,
+};
+use std::cell::RefCell;
 use std::process::{Child, Command};
 use std::time::Duration;
 use tracing::warn;
@@ -16,8 +21,8 @@ pub enum WindowsProcessGroupTracker {
     /// Nothing outlives Agent Control: the Job Objects terminate their processes when dropped.
     #[default]
     Temporary,
-    /// The processes of every executable are kept in a named Job Object, so they can outlive Agent
-    /// Control and be found again by name.
+    /// The processes of every executable are kept in a Job Object named after its main process,
+    /// so they can outlive Agent Control and be found again by name.
     Permanent,
 }
 
@@ -29,13 +34,9 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
             Self::Temporary => TemporaryJobObject::new()
                 .map(Job::Temporary)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
-            Self::Permanent => {
-                let name = JobName::try_from(id)?;
-                // The job of a previous start of the executable keeps its name, e.g. after a restart.
-                PermanentJobObject::open_or_create(&name)
-                    .map(Job::Permanent)
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?
-            }
+            // The jobs of previous starts of the executable, e.g. after a restart, keep their
+            // names. The job of the process to start is created by the spawn, once its pid is known.
+            Self::Permanent => Job::Permanent(RefCell::new(jobs_left_behind(id)?)),
         };
         Ok(JobObjectProcessGroup {
             job,
@@ -58,7 +59,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::from_name(name.as_ref()).filter(&filter)?;
+                        let id = parse_job_name(&name).filter(&filter)?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,
@@ -73,7 +74,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                             }
                         };
                         Some(JobObjectProcessGroup {
-                            job: Job::Permanent(job),
+                            job: Job::Permanent(RefCell::new(vec![job])),
                             id,
                         })
                     })
@@ -83,12 +84,101 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     }
 }
 
-impl TryFrom<&GroupId> for JobName {
-    type Error = ProcessGroupTrackerError;
-
-    fn try_from(id: &GroupId) -> Result<Self, Self::Error> {
-        JobName::try_from(id.to_string()).map_err(|err| ProcessGroupTrackerError(err.to_string()))
+/// Opens the jobs of the executable `id` that still exist. It fails if one cannot be opened, e.g.
+/// because it was not created by this account.
+fn jobs_left_behind(id: &GroupId) -> Result<Vec<PermanentJobObject>, ProcessGroupTrackerError> {
+    let names = list_job_names().map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+    let mut jobs = Vec::new();
+    for name in names {
+        if parse_job_name(&name).as_ref() != Some(id) {
+            continue;
+        }
+        let opened = PermanentJobObject::open_with_every_access(&name)
+            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+        // `None` if it was removed after being listed.
+        if let Some(job) = opened {
+            jobs.push(job);
+        }
     }
+    Ok(jobs)
+}
+
+/// Starts `command` in a new permanent job named after its pid, see [`job_name`]. The process is
+/// created suspended, so its pid is known, and only resumed once it is in the job: it runs nothing
+/// outside of it. If any step fails the process is killed and the job removed.
+fn spawn_in_permanent_job(
+    id: &GroupId,
+    mut command: Command,
+) -> Result<(Child, PermanentJobObject), ProcessGroupTrackerError> {
+    let mut child =
+        spawn_suspended(&mut command).map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+    let pid = ProcessId::from(child.id());
+
+    let job = match new_permanent_job(id, pid) {
+        Ok(job) => job,
+        Err(err) => {
+            kill_never_resumed(&mut child);
+            return Err(err);
+        }
+    };
+
+    if let Err(err) = job
+        .assign_process(&child)
+        .and_then(|()| resume_main_thread(&child))
+    {
+        kill_never_resumed(&mut child);
+        if let Err(remove_err) = job.terminate_processes_and_remove(JOB_EMPTY_TIMEOUT) {
+            warn!(
+                %pid,
+                "Failed to remove the Job Object of a process that could not join it: {remove_err}"
+            );
+        }
+        return Err(ProcessGroupTrackerError(err.to_string()));
+    }
+
+    Ok((child, job))
+}
+
+/// Creates the job of the process `pid` of the executable `id`, see [`job_name`].
+fn new_permanent_job(
+    id: &GroupId,
+    pid: ProcessId,
+) -> Result<PermanentJobObject, ProcessGroupTrackerError> {
+    let name = job_name(id, pid)?;
+    PermanentJobObject::new(&name).map_err(|err| ProcessGroupTrackerError(err.to_string()))
+}
+
+/// Kills a process created suspended that could not be resumed in its job, so it never runs.
+fn kill_never_resumed(child: &mut Child) {
+    let pid = ProcessId::from(child.id());
+    if let Err(err) = child.kill() {
+        warn!(
+            %pid,
+            "Failed to kill a process that could not join its Job Object: {err}"
+        );
+    }
+    if let Err(err) = child.wait() {
+        warn!(
+            %pid,
+            "Failed to wait for a process that could not join its Job Object: {err}"
+        );
+    }
+}
+
+/// Name of the job of the process `pid` of the executable `id`: `<agent_id>_<exec_id>_<pid>`.
+fn job_name(id: &GroupId, pid: ProcessId) -> Result<JobName, ProcessGroupTrackerError> {
+    JobName::try_from(format!("{id}_{pid}"))
+        .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+}
+
+/// The executable of a job named by [`job_name`]. `None` if the name is not one of ours: it must
+/// end in `_<pid>`, with the pid in the only form [`ProcessId`] parses.
+fn parse_job_name(job_name: &JobName) -> Option<GroupId> {
+    // A name holds no `\`, so it is what follows the last one of the path of the job.
+    let (_, name) = job_name.as_ref().rsplit_once('\\')?;
+    let (executable_name, pid) = name.rsplit_once('_')?;
+    pid.parse::<ProcessId>().ok()?;
+    GroupId::from_name(executable_name)
 }
 
 /// The Job Object of an executable.
@@ -101,16 +191,9 @@ pub struct JobObjectProcessGroup {
 /// leaves them running, and keeps its name so they can be found again.
 enum Job {
     Temporary(TemporaryJobObject),
-    Permanent(PermanentJobObject),
-}
-
-impl JobObjectProcessGroup {
-    fn job(&self) -> &JobHandle {
-        match &self.job {
-            Job::Temporary(job) => job,
-            Job::Permanent(job) => job,
-        }
-    }
+    /// The jobs of the executable left by previous starts, and the one of the process spawned in
+    /// the group. Each is named after its process.
+    Permanent(RefCell<Vec<PermanentJobObject>>),
 }
 
 impl TrackedProcessGroup for JobObjectProcessGroup {
@@ -119,9 +202,16 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
     }
 
     fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        self.job()
-            .spawn(&mut command)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        match &self.job {
+            Job::Temporary(temporary_job) => temporary_job
+                .spawn(&mut command)
+                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+            Job::Permanent(jobs) => {
+                let (child, job) = spawn_in_permanent_job(&self.id, command)?;
+                jobs.borrow_mut().push(job);
+                Ok(child)
+            }
+        }
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
@@ -129,17 +219,22 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
             Job::Temporary(temporary_job) => temporary_job
                 .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
                 .map_err(|err| ProcessGroupTrackerError(err.to_string())),
-            Job::Permanent(permanent_job) => permanent_job
-                .terminate_processes_and_remove(JOB_EMPTY_TIMEOUT)
-                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+            Job::Permanent(jobs) => {
+                for permanent_job in jobs.into_inner() {
+                    permanent_job
+                        .terminate_processes_and_remove(JOB_EMPTY_TIMEOUT)
+                        .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                }
+                Ok(())
+            }
         }
     }
 
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
         Ok(None)
     }
 
-    fn is_leader(&self, _pid: u32) -> Result<bool, ProcessGroupTrackerError> {
+    fn is_leader(&self, _pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
         Err(ProcessGroupTrackerError(
             "leader is not supported by Job Objects".to_string(),
         ))
@@ -153,7 +248,7 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::utils::retry::retry;
-    use job_object::JobName;
+    use job_object::JobHandle;
     use rstest::rstest;
 
     /// Processes the tree has to reach before it is killed: `powershell` and two more.
@@ -162,6 +257,15 @@ mod tests {
     /// The `-n` count of the `ping` of a tree. `ping` sends one echo per second, so 3600 keeps it
     /// running for an hour: it only ends by being killed.
     const PING_COUNT: u32 = 3600;
+
+    impl JobObjectProcessGroup {
+        fn temporary_job(&self) -> &JobHandle {
+            match &self.job {
+                Job::Temporary(job) => job,
+                Job::Permanent(_) => panic!("the group is not temporary"),
+            }
+        }
+    }
 
     fn group() -> JobObjectProcessGroup {
         WindowsProcessGroupTracker::Temporary
@@ -257,9 +361,11 @@ mod tests {
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn permanent_tracker_lists_the_jobs_it_created() {
         let group = permanent_group_of("gc-listed");
+        let mut root = group.spawn(powershell(static_tree())).unwrap();
 
         let listed = tracked_agent_ids().contains(&"gc-listed".to_string());
         group.kill().unwrap();
+        let _ = root.wait();
 
         assert!(listed);
     }
@@ -272,10 +378,10 @@ mod tests {
             let group = group();
             let mut root = group.spawn(powershell(tree())).unwrap();
             wait_until("the tree to start", || {
-                group.job().accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
+                group.temporary_job().accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
 
-            let pids = group.job().process_ids().unwrap();
+            let pids = group.temporary_job().process_ids().unwrap();
             group.kill().unwrap();
             let _ = root.wait();
 
@@ -289,11 +395,35 @@ mod tests {
     #[case::shortest("a")]
     #[case::longest("a".repeat(ExecId::MAX_LENGTH))]
     #[case::digits_and_dashes("a0-9-z")]
-    fn job_name_accepts_every_executable_id(#[case] exec_id: String) {
+    fn job_name_accepts_every_executable_id_and_pid(#[case] exec_id: String) {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
-        let exec_id = ExecId::try_from(exec_id).unwrap();
+        let id = GroupId::new(&longest_agent_id, &ExecId::try_from(exec_id).unwrap());
 
-        JobName::try_from(&GroupId::new(&longest_agent_id, &exec_id)).unwrap();
+        let name = job_name(&id, ProcessId::from(u32::MAX)).unwrap();
+
+        assert_eq!(parse_job_name(&name), Some(id));
+    }
+
+    #[rstest]
+    #[case::with_pid("agent-a_exec-1_1234", Some(("agent-a", "exec-1")))]
+    #[case::missing_pid("agent-a_exec-1", None)]
+    // Every form `ProcessId` rejects is rejected the same way, see its tests.
+    #[case::invalid_pid("agent-a_exec-1_07", None)]
+    #[case::extra_part("agent-a_exec-1_1_2", None)]
+    #[case::pid_without_executable("agent-a_1234", None)]
+    #[case::unrelated("unrelated", None)]
+    fn parses_the_job_names_of_executables(
+        #[case] name: &str,
+        #[case] expected: Option<(&str, &str)>,
+    ) {
+        let expected = expected.map(|(agent_id, exec_id)| {
+            GroupId::new(
+                &AgentID::try_from(agent_id).unwrap(),
+                &ExecId::try_from(exec_id).unwrap(),
+            )
+        });
+
+        assert_eq!(parse_job_name(&JobName::try_from(name).unwrap()), expected);
     }
 }

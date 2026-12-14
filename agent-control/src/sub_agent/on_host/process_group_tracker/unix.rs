@@ -5,9 +5,10 @@
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
 use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use crate::sub_agent::on_host::managed_process::ProcessId;
 use cgroup_tracker::CgroupName;
 use nix::errno::Errno;
-use nix::unistd::{Pid, getpgid};
+use nix::unistd::getpgid;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 
@@ -127,14 +128,14 @@ impl TrackedProcessGroup for UnixProcessGroup {
         }
     }
 
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
         match &self.kind {
             UnixGroupKind::Passthrough => Ok(None),
             UnixGroupKind::Cgroup(cgroup) => cgroup.try_adopt(),
         }
     }
 
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
+    fn is_leader(&self, pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
         match &self.kind {
             UnixGroupKind::Passthrough => Err(ProcessGroupTrackerError(
                 "leader is not supported by passthrough groups".to_string(),
@@ -166,23 +167,28 @@ impl Cgroup {
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn try_adopt(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
         leader_among(self.members()?)
     }
 
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-        let pid = pid as i32;
+    fn is_leader(&self, pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
         if !self.members()?.contains(&pid) {
             return Ok(false);
         }
         leads_its_process_group(pid)
     }
 
-    fn members(&self) -> Result<Vec<i32>, ProcessGroupTrackerError> {
-        self.tracker
+    fn members(&self) -> Result<Vec<ProcessId>, ProcessGroupTrackerError> {
+        let members = self
+            .tracker
             .cgroup(&self.name)
             .members()
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+        // The kernel never lists a negative id, so none is dropped.
+        Ok(members
+            .into_iter()
+            .filter_map(|member| ProcessId::try_from(member).ok())
+            .collect())
     }
 }
 
@@ -193,17 +199,17 @@ impl Cgroup {
 /// group id equals its pid), and the processes it starts join that group without leading it. So
 /// the main process is the member whose process group id equals its own pid. A descendant that
 /// creates a group of its own would match too.
-fn leader_among(members: Vec<i32>) -> Result<Option<u32>, ProcessGroupTrackerError> {
+fn leader_among(members: Vec<ProcessId>) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
     for member in members {
         if leads_its_process_group(member)? {
-            return Ok(Some(member as u32));
+            return Ok(Some(member));
         }
     }
     Ok(None)
 }
 
-fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
-    let pid = Pid::from_raw(pid);
+fn leads_its_process_group(pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
+    let pid = pid.as_nix_pid();
     match getpgid(Some(pid)) {
         Ok(group_id) => Ok(group_id == pid),
         // It exited after the members were read.
@@ -455,7 +461,10 @@ mod tests {
         let mut child = group.spawn(command).unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert_eq!(group.try_adopt().unwrap(), Some(child.id()));
+        assert_eq!(
+            group.try_adopt().unwrap(),
+            Some(ProcessId::from(child.id()))
+        );
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -510,7 +519,7 @@ mod tests {
         let mut child = group.spawn(command).unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert!(group.is_leader(child.id()).unwrap());
+        assert!(group.is_leader(ProcessId::from(child.id())).unwrap());
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -522,7 +531,7 @@ mod tests {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert!(!group.is_leader(child.id()).unwrap());
+        assert!(!group.is_leader(ProcessId::from(child.id())).unwrap());
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -538,7 +547,7 @@ mod tests {
             .spawn()
             .unwrap();
 
-        assert!(!group.is_leader(child.id()).unwrap());
+        assert!(!group.is_leader(ProcessId::from(child.id())).unwrap());
         child.kill().unwrap();
         child.wait().unwrap();
     }
@@ -551,7 +560,7 @@ mod tests {
         child.wait().unwrap();
         fixture.set_members(&group, &[child.id()]);
 
-        assert!(!group.is_leader(child.id()).unwrap());
+        assert!(!group.is_leader(ProcessId::from(child.id())).unwrap());
     }
 
     #[test]
@@ -561,7 +570,7 @@ mod tests {
 
     #[test]
     fn passthrough_group_cannot_tell_the_leader() {
-        assert!(passthrough_group().is_leader(1).is_err());
+        assert!(passthrough_group().is_leader(ProcessId::from(1)).is_err());
     }
 
     #[test]
