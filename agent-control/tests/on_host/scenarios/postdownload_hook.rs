@@ -155,7 +155,7 @@ fn test_postdownload_hook_command_not_found_with_oci_registry() {
     retry_until_unhealthy_with_error(
         &opamp_server,
         &sleep_instance_id,
-        "failed to spawn process",
+        "failed to run command",
         60,
     );
 }

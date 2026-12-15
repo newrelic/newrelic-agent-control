@@ -218,18 +218,32 @@ mod tests {
     /// A running process that is not a child of this test: its parent already exited. It leads a
     /// process group of its own, as the processes Agent Control starts and adopts do.
     fn start_process_that_is_not_our_child() -> u32 {
-        // The `&` backgrounds `sleep`, so the shell prints its pid and exits right away, leaving
-        // `sleep` orphaned instead of being the shell's child. With job control (`set -m`) the
-        // background job leads a new process group.
+        // The `&` backgrounds the process, so the shell prints its pid and exits right away,
+        // leaving it orphaned instead of being the shell's child. `setsid` makes it the leader of a
+        // new session and process group, and `exec` keeps its pid for `sleep`. Perl is used because
+        // the `setsid` command is not available everywhere and job control (`set -m`) is not
+        // honored by every `sh`.
         let output = Command::new("sh")
-            .args(["-c", "set -m; sleep 30 >/dev/null 2>&1 & echo $!"])
+            .args([
+                "-c",
+                r#"perl -MPOSIX -e 'POSIX::setsid(); exec "sleep", "30"' >/dev/null 2>&1 & echo $!"#,
+            ])
             .output()
             .unwrap();
-        String::from_utf8(output.stdout)
+        let pid: u32 = String::from_utf8(output.stdout)
             .unwrap()
             .trim()
             .parse()
-            .unwrap()
+            .unwrap();
+        // `force_kill` signals the process group, so the fixture must lead its own.
+        retry(50, Duration::from_millis(100), || {
+            match getpgid(Some(Pid::from_raw(pid as i32))) {
+                Ok(group) if group == Pid::from_raw(pid as i32) => Ok(()),
+                other => Err(format!("process {pid} does not lead its group: {other:?}")),
+            }
+        })
+        .unwrap();
+        pid
     }
 
     /// Waits for the process to be gone, which includes being reaped by its new parent.
