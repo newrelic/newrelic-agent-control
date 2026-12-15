@@ -782,6 +782,7 @@ pub mod tests {
     use crate::event::channel::pub_sub;
     use crate::package::manager::tests::MockPackageManager;
     use crate::sub_agent::agent_renderer::RenderedAgent;
+    use crate::sub_agent::config_hash::ConfigHash;
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::BackoffStrategy;
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::{
         Backoff, RestartPolicy,
@@ -2110,7 +2111,8 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent =
+            RenderedAgent::new(agent_identity.clone(), runtime, ConfigHash::test_default());
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2366,7 +2368,8 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent =
+            RenderedAgent::new(agent_identity.clone(), runtime, ConfigHash::test_default());
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2499,7 +2502,8 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent =
+            RenderedAgent::new(agent_identity.clone(), runtime, ConfigHash::test_default());
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2691,7 +2695,8 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent =
+            RenderedAgent::new(agent_identity.clone(), runtime, ConfigHash::test_default());
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
