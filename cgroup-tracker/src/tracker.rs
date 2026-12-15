@@ -102,11 +102,10 @@ impl CgroupTracker {
     ///
     /// Unlike [CgroupHandle::spawn], which keeps its cgroup when the spawn fails, the pid of a
     /// child that fails to spawn is unknown, so there is no name to keep or report. Instead, every
-    /// empty `<prefix>_<pid>` cgroup is removed, populated ones are kept. The `path` of the
-    /// returned [CgroupTrackerError::Spawn] is the directory holding these cgroups.
-    ///
-    /// That cleanup can also remove the empty cgroup of a concurrent spawn with the same prefix
-    /// that has not joined it yet, so don't spawn with the same prefix concurrently.
+    /// empty `<prefix>_<pid>` cgroup of a pid that is no longer a process is removed. Populated
+    /// ones are kept, and so are those of a live process, such as a concurrent spawn that has
+    /// created its cgroup but not joined it yet. The `path` of the returned
+    /// [CgroupTrackerError::Spawn] is the directory holding these cgroups.
     pub fn spawn_named_after_pid(
         &self,
         prefix: &PidCgroupPrefix,
@@ -147,8 +146,10 @@ impl CgroupTracker {
         }
     }
 
-    /// Removes the empty `<prefix>_<pid>` cgroups, such as the one of a child that failed to
-    /// exec. Best effort: the kernel refuses to remove populated ones, so those are kept.
+    /// Removes the empty `<prefix>_<pid>` cgroups of a pid that is no longer a process, such as
+    /// the one of a child that failed to exec, which std has already reaped. Best effort: the
+    /// kernel refuses to remove populated ones, so those are kept. A pid reused by an unrelated
+    /// process keeps its stale cgroup until the next cleanup, which is harmless.
     fn remove_empty_pid_cgroups(&self, prefix: &PidCgroupPrefix) {
         let names = match self.list() {
             Ok(names) => names,
@@ -157,10 +158,10 @@ impl CgroupTracker {
                 return;
             }
         };
-        for name in names
-            .iter()
-            .filter(|name| name.split_pid().is_some_and(|(p, _)| p == prefix.as_ref()))
-        {
+        for name in names.iter().filter(|name| {
+            name.split_pid()
+                .is_some_and(|(p, pid)| p == prefix.as_ref() && !is_process_alive(pid))
+        }) {
             let path = self.cgroup(name).path();
             if let Err(err) = fs::remove_dir(&path) {
                 debug!(path = %path.display(), "Kept a cgroup after a failed spawn: {err}");
@@ -386,6 +387,15 @@ struct SystemSignaller;
 impl Signaller for SystemSignaller {
     fn sigkill(&self, pid: i32) -> Result<(), Errno> {
         kill(Pid::from_raw(pid), Signal::SIGKILL)
+    }
+}
+
+/// Whether a process with this pid exists. A pid that cannot be one is not alive.
+fn is_process_alive(pid: u32) -> bool {
+    match i32::try_from(pid) {
+        // Signal 0 only checks that the process exists. `EPERM` means it does, but isn't ours.
+        Ok(pid) if pid > 0 => !matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH)),
+        _ => false,
     }
 }
 
@@ -858,7 +868,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_named_after_pid_failure_removes_only_empty_pid_cgroups_of_the_prefix() {
+    fn spawn_named_after_pid_failure_removes_only_empty_cgroups_of_dead_pids_of_the_prefix() {
         let (_dir, tracker) = tracker();
         let prefix = pid_prefix("agent_exec");
         // Populated (a tempdir stand-in), of another prefix, and not named after a pid.
@@ -869,7 +879,11 @@ mod tests {
         tracker.cgroup(&other_prefix).create().unwrap();
         let not_a_pid = name("agent_exec");
         tracker.cgroup(&not_a_pid).create().unwrap();
-        let stale = prefix.with_pid(3);
+        // Empty, but of a process that is alive, like the cgroup of a concurrent spawn.
+        let alive = prefix.with_pid(std::process::id());
+        tracker.cgroup(&alive).create().unwrap();
+        // No process has this pid, the highest a kernel allows is lower.
+        let stale = prefix.with_pid(i32::MAX as u32);
         tracker.cgroup(&stale).create().unwrap();
 
         // The child creates its cgroup, then fails to attach to it, as a tempdir has no
@@ -884,7 +898,9 @@ mod tests {
         });
         let mut names = tracker.list().unwrap();
         names.sort_by_key(|name| name.to_string());
-        assert_eq!(names, vec![not_a_pid, populated, other_prefix]);
+        let mut expected = vec![alive, not_a_pid, populated, other_prefix];
+        expected.sort_by_key(|name| name.to_string());
+        assert_eq!(names, expected);
     }
 
     #[test]
