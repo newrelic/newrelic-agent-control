@@ -9,6 +9,8 @@ use thiserror::Error;
 use tracing::{debug, error};
 use wrapper_with_default::WrapperWithDefault;
 
+use crate::utils::process_group::ProcessGroup;
+
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
 // avoiding excessively long waits in case of hangs or crashes.
@@ -80,9 +82,12 @@ impl ProcessVerifyExecutor {
         }
     }
 
+    /// Waits for the child to exit. On timeout the whole process group is killed, so no
+    /// descendant of the verify process outlives it.
     fn wait_for_exit(
         &self,
         child: &mut Child,
+        process_group: ProcessGroup,
         timeout: Duration,
     ) -> Result<ExitStatus, VerifyError> {
         let deadline = Instant::now() + timeout;
@@ -93,9 +98,11 @@ impl ProcessVerifyExecutor {
                 Some(status) => return Ok(status),
                 None => {
                     if Instant::now() >= deadline {
-                        child.kill().map_err(|err| {
+                        process_group.kill().map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
+                        // Reaps the killed child so it does not linger as a zombie.
+                        let _ = child.wait();
                         return Err(VerifyError::Timeout(timeout));
                     }
                     std::thread::sleep(POLL_INTERVAL);
@@ -110,18 +117,18 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         debug!(binary = %binary_path.display(), ?args, "Spawning verify subprocess");
         // The child inherits the parent environment by default; no explicit
         // .envs() call needed.
-        let mut child = Command::new(binary_path)
+        let mut command = Command::new(binary_path);
+        command
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                VerifyError::SubProcessError(format!("spawning verify process: {err}"))
-            })?;
+            .stderr(Stdio::piped());
+        let (mut child, process_group) = ProcessGroup::spawn(command).map_err(|err| {
+            VerifyError::SubProcessError(format!("spawning verify process: {err}"))
+        })?;
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(&mut child, self.timeout.into())?;
+        let exit_status = self.wait_for_exit(&mut child, process_group, self.timeout.into())?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
@@ -206,6 +213,31 @@ mod tests {
         let executor = ProcessVerifyExecutor::new(Duration::from_secs(60));
         let err = executor.execute(Path::new(bin), &args).unwrap_err();
         assert_matches!(err, VerifyError::VerificationFailed(msg) if msg == "pre-flight check failed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_process_executor_timeout_kills_descendants() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let executor = ProcessVerifyExecutor::new(Duration::from_millis(500));
+        let err = executor
+            .execute(Path::new("sh"), &["-c", &script])
+            .unwrap_err();
+        assert_matches!(err, VerifyError::Timeout(_));
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Signal 0 only checks existence; the killed grandchild is reparented and reaped by init.
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
+        });
+        assert!(gone, "the grandchild process survived the timeout");
     }
 
     #[rstest]
