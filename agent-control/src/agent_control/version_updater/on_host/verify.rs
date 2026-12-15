@@ -1,8 +1,12 @@
 //! Dry-run verification of a downloaded Agent Control binary before self-replacing.
 
+#[cfg(debug_assertions)]
+use crate::command::{LOCAL_DIR_ENV_VAR, REMOTE_DIR_ENV_VAR};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
+#[cfg(debug_assertions)]
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -70,6 +74,14 @@ pub struct VerifyTimeout(Duration);
 #[derive(Debug, Default)]
 pub struct ProcessVerifyExecutor {
     timeout: VerifyTimeout,
+    /// Override to the configured local dir of the running Agent Control, forwarded to the verify process so it
+    /// checks the same configuration. Only debug builds honor it.
+    #[cfg(debug_assertions)]
+    local_dir: Option<PathBuf>,
+    /// Override to the configured remote dir of the running Agent Control, forwarded to the verify process so it
+    /// checks the same configuration. Only debug builds honor it.
+    #[cfg(debug_assertions)]
+    remote_dir: Option<PathBuf>,
 }
 
 impl ProcessVerifyExecutor {
@@ -77,7 +89,27 @@ impl ProcessVerifyExecutor {
     pub fn new(timeout: impl Into<VerifyTimeout>) -> Self {
         Self {
             timeout: timeout.into(),
+            #[cfg(debug_assertions)]
+            local_dir: None,
+            #[cfg(debug_assertions)]
+            remote_dir: None,
         }
+    }
+
+    /// Makes the verify process use the given local directory instead of the OS
+    /// defaults. It is a no-op in release builds, where the directories cannot be overridden.
+    #[cfg(debug_assertions)]
+    pub fn with_local_dir(self, local_dir: &Path) -> Self {
+        let local_dir = local_dir.to_path_buf().into();
+        Self { local_dir, ..self }
+    }
+
+    /// Makes the verify process use the given remote directory instead of the OS
+    /// defaults. It is a no-op in release builds, where the directories cannot be overridden.
+    #[cfg(debug_assertions)]
+    pub fn with_remote_dir(self, remote_dir: &Path) -> Self {
+        let remote_dir = remote_dir.to_path_buf().into();
+        Self { remote_dir, ..self }
     }
 
     fn wait_for_exit(
@@ -108,9 +140,21 @@ impl ProcessVerifyExecutor {
 impl VerifyExecutor for ProcessVerifyExecutor {
     fn execute(&self, binary_path: &Path, args: &[&str]) -> Result<(), VerifyError> {
         debug!(binary = %binary_path.display(), ?args, "Spawning verify subprocess");
-        // The child inherits the parent environment by default; no explicit
-        // .envs() call needed.
-        let mut child = Command::new(binary_path)
+        // The child inherits the parent environment by default. The directory overrides travel as
+        // environment variables, not flags, so binaries without debug assertions ignore them.
+        let mut command = Command::new(binary_path);
+
+        #[cfg(debug_assertions)]
+        {
+            if let Some(local_dir) = &self.local_dir {
+                command.env(LOCAL_DIR_ENV_VAR, local_dir);
+            }
+            if let Some(remote_dir) = &self.remote_dir {
+                command.env(REMOTE_DIR_ENV_VAR, remote_dir);
+            }
+        }
+
+        let mut child = command
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

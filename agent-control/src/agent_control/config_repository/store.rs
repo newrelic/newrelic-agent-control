@@ -313,6 +313,46 @@ pub(crate) mod tests {
         assert_eq!(actual, expected);
     }
 
+    /// The directory overrides share the `NR_AC` prefix with the config env vars, so the loader
+    /// sees them as extra config keys. They must be ignored, not rejected.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[serial]
+    fn load_config_ignores_dir_override_env_vars() {
+        use crate::command::{LOCAL_DIR_ENV_VAR, REMOTE_DIR_ENV_VAR};
+
+        let config_repository = InMemoryConfigRepository::default();
+        let local_config = r#"
+        agents: {}
+        host_id: some
+        "#
+        .try_into()
+        .unwrap();
+        config_repository
+            .store_local(&AgentID::AgentControl, &local_config)
+            .unwrap();
+
+        unsafe {
+            env::set_var(LOCAL_DIR_ENV_VAR, "/some/local");
+            env::set_var(REMOTE_DIR_ENV_VAR, "/some/remote");
+        }
+
+        let store = AgentControlConfigStore::new(Arc::new(config_repository));
+        let actual = AgentControlConfigLoader::load(&store);
+
+        // Env cleanup
+        unsafe {
+            env::remove_var(LOCAL_DIR_ENV_VAR);
+            env::remove_var(REMOTE_DIR_ENV_VAR);
+        }
+
+        let expected = AgentControlConfig {
+            host_id: "some".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(actual.unwrap(), expected);
+    }
+
     #[test]
     #[serial]
     fn load_config_env_vars_have_precedence() {
