@@ -426,7 +426,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - name: Run workspace tests excluding the agent control pkg (includes -winAdmin- ignored because it doesn't apply)
         run: cargo nextest run --workspace --exclude 'newrelic_agent_control' --exclude 'cgroup-tracker' --exclude 'job-object' --all-targets --run-ignored all
@@ -447,7 +447,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - if: ${{ matrix.os == 'ubuntu-latest' }}
         name: Run tests agent control integration_test excluding root-required tests (on-host)
@@ -499,7 +499,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       # SYSTEM holds SeCreatePermanentPrivilege by default, which Agent Control requires and the `runneradmin` account lacks.
       # A single gsudo call runs both targets: one call per run races on starting gsudo's service.
@@ -536,7 +536,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - name: Install gsudo
         shell: pwsh
@@ -673,7 +673,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - name: Run cgroupfs tests
         run: cargo nextest run --locked -p cgroup-tracker --test cgroupfs --run-ignored only
@@ -703,7 +703,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - name: Run onHost oci-registry integration-tests
         shell: bash
@@ -768,7 +768,7 @@ jobs:
 
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-nextest@0.9.152
+          tool: cargo-nextest@0.9.154
 
       - name: Fetch cargo dependencies
         run: |
