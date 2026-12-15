@@ -41,16 +41,10 @@ pub struct JobAccounting {
 impl JobHandle {
     /// Assigns `child`, created by [spawn_suspended], to this JobObject and resumes it, so it runs
     /// nothing before being in the job: it cannot start a process that escapes the job. If the
-    /// assignment or the resume fails, the process is killed.
-    pub(crate) fn join_and_resume(&self, child: &mut Child) -> Result<(), JobObjectError> {
-        if let Err(err) = self
-            .assign_process(child)
-            .and_then(|()| resume_main_thread(child))
-        {
-            kill_unresumed(child);
-            return Err(err);
-        }
-        Ok(())
+    /// assignment or the resume fails, the process is left suspended, see [kill_unresumed].
+    pub(crate) fn join_and_resume(&self, child: &Child) -> Result<(), JobObjectError> {
+        self.assign_process(child)?;
+        resume_main_thread(child)
     }
 
     /// Assigns the given process to this JobObject. Processes it creates join the job too, but
@@ -247,13 +241,13 @@ pub(crate) fn kill_unresumed(child: &mut Child) {
     if let Err(kill_err) = child.kill() {
         warn!(
             pid = child.id(),
-            "Failed to kill process that could not join the job: {kill_err}"
+            "Failed to kill a suspended process that will not be resumed: {kill_err}"
         );
     }
     if let Err(wait_err) = child.wait() {
         warn!(
             pid = child.id(),
-            "Failed to wait for process that could not join the job: {wait_err}"
+            "Failed to wait for a suspended process that will not be resumed: {wait_err}"
         );
     }
 }
@@ -405,7 +399,7 @@ mod tests {
         let job = TemporaryJobObject::new().unwrap();
         let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
 
-        job.join_and_resume(&mut child).unwrap();
+        job.join_and_resume(&child).unwrap();
 
         // It only exits if it was resumed.
         assert_eq!(child.wait().unwrap().code(), Some(7));
@@ -413,17 +407,28 @@ mod tests {
     }
 
     #[test]
-    fn test_join_and_resume_kills_a_process_that_cannot_join_instead_of_leaving_it_suspended() {
+    fn test_join_and_resume_leaves_a_process_that_cannot_join_suspended() {
         let job = TemporaryJobObject::new().unwrap();
         job.block_new_processes().unwrap();
         let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
 
-        let err = job.join_and_resume(&mut child).unwrap_err();
+        let err = job.join_and_resume(&child).unwrap_err();
 
         assert!(err.to_string().contains("assigning process"), "{err}");
-        // Killed, so it did not exit with its own code.
-        assert_ne!(child.try_wait().unwrap().unwrap().code(), Some(7));
+        assert_eq!(suspend_count(&child), 1);
+        assert!(child.try_wait().unwrap().is_none());
         assert_eq!(job.accounting().unwrap().total_processes, 0);
+        kill_unresumed(&mut child);
+    }
+
+    #[test]
+    fn test_kill_unresumed_ends_a_suspended_process_without_running_it() {
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+
+        kill_unresumed(&mut child);
+
+        // Killed and waited for, so it is gone and did not exit with its own code.
+        assert_ne!(child.try_wait().unwrap().unwrap().code(), Some(7));
     }
 
     /// Suspend count of the main thread of `child`: 0 if it can run. It suspends the thread to read

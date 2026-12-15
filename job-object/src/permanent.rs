@@ -86,7 +86,8 @@ impl PermanentJobObject {
                 return Err(err);
             }
         };
-        if let Err(err) = job.join_and_resume(&mut child) {
+        if let Err(err) = job.join_and_resume(&child) {
+            kill_unresumed(&mut child);
             // The process is gone, so the job only keeps the name taken.
             if let Err(remove_err) = job.terminate_processes_and_remove(REMOVE_TIMEOUT) {
                 warn!(job_name = %name, "Failed to remove a JobObject the process could not join: {remove_err}");

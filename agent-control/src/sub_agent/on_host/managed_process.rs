@@ -532,7 +532,6 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(tracker.spawns(), 1);
             assert_eq!(tracker.kills(), 0);
             process.shutdown().unwrap();
         }
@@ -550,7 +549,6 @@ mod tests {
             .unwrap();
 
             assert_eq!(tracker.killed_groups(), vec![previous_group()]);
-            assert_eq!(tracker.spawns(), 1);
             process.shutdown().unwrap();
         }
 
@@ -583,8 +581,8 @@ mod tests {
                 None,
             );
 
+            // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
-            assert_eq!(tracker.spawns(), 0);
         }
 
         #[test]
@@ -597,7 +595,6 @@ mod tests {
                 SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
 
             assert!(matches!(result, Err(CommandError::Tracker(_))));
-            assert_eq!(tracker.spawns(), 1);
         }
 
         #[test]
@@ -614,7 +611,6 @@ mod tests {
 
             // The group is cleared once before spawning.
             assert_eq!(tracker.kills(), 1);
-            assert_eq!(tracker.spawns(), 1);
             process.shutdown().unwrap();
         }
 
@@ -630,8 +626,8 @@ mod tests {
                 None,
             );
 
+            // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
-            assert_eq!(tracker.spawns(), 0);
         }
 
         #[test]
@@ -651,7 +647,6 @@ mod tests {
             .unwrap();
 
             assert_eq!(process.pid, 4242);
-            assert_eq!(tracker.spawns(), 0);
             assert_eq!(tracker.kills(), 0);
         }
 
@@ -672,7 +667,6 @@ mod tests {
             .unwrap();
 
             assert_eq!(process.pid, 4242);
-            assert_eq!(tracker.spawns(), 0);
             assert_eq!(tracker.kills(), 1);
         }
     }

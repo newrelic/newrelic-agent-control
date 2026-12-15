@@ -38,7 +38,10 @@ impl TemporaryJobObject {
                 return Err(err);
             }
         };
-        job.join_and_resume(&mut child)?;
+        if let Err(err) = job.join_and_resume(&child) {
+            kill_unresumed(&mut child);
+            return Err(err);
+        }
         Ok((job, child))
     }
 

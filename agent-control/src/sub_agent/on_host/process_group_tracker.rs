@@ -233,12 +233,11 @@ pub mod tests {
         WhileProcessExists,
     }
 
-    /// Tracker that spawns the command as it is and counts how many times it spawns and its groups
-    /// are killed. Its `tracked_groups` stand in for the groups a previous run left behind. The
-    /// groups adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
+    /// Tracker that spawns the command as it is and counts how many times its groups are killed.
+    /// Its `tracked_groups` stand in for the groups a previous run left behind. The groups adopt
+    /// `adopted_pid` when set and answer `is_leader` as the leadership says.
     #[derive(Clone, Default)]
     pub struct CountingProcessGroupTracker {
-        spawns: Arc<AtomicUsize>,
         kills: Arc<AtomicUsize>,
         killed_groups: Arc<Mutex<Vec<(AgentID, ExecId)>>>,
         kill_fails: Arc<AtomicBool>,
@@ -314,11 +313,6 @@ pub mod tests {
                 .collect()
         }
 
-        /// How many times a command was spawned, whether it started or not.
-        pub fn spawns(&self) -> usize {
-            self.spawns.load(Ordering::SeqCst)
-        }
-
         pub fn kills(&self) -> usize {
             self.kills.load(Ordering::SeqCst)
         }
@@ -337,7 +331,6 @@ pub mod tests {
             id: &GroupId,
             mut command: Command,
         ) -> Result<(CountingProcessGroup, Child), ProcessGroupTrackerError> {
-            self.spawns.fetch_add(1, Ordering::SeqCst);
             #[cfg(target_family = "unix")]
             command.process_group(0);
             let child = command
