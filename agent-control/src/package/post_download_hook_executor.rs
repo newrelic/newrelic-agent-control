@@ -1,5 +1,6 @@
 //! Executes a package's post-download hook command after extraction, enforcing a timeout.
 use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -9,11 +10,9 @@ use tracing::{debug, warn};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
+use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
 use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
-use crate::sub_agent::on_host::managed_process::{ProcessState, SupervisedProcess};
-use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, PlatformProcessGroupTracker, ProcessGroupTracker,
-};
+use crate::sub_agent::on_host::process_group_tracker::{GroupId, PlatformProcessGroupTracker};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -81,7 +80,7 @@ impl PostDownloadHookExecutor {
             PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e)
         };
         // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
-        let (process, output) = SupervisedProcess::spawn_piped(
+        let (process, output) = ShortLivedProcess::spawn(
             &PlatformProcessGroupTracker::default(),
             &GroupId::new(&self.agent_id, &ExecId::post_download_hook()),
             &self.agent_id,
@@ -101,7 +100,7 @@ impl PostDownloadHookExecutor {
         let mut process = process;
         loop {
             match process.try_wait() {
-                ProcessState::Exited(exit) => {
+                ControlFlow::Break(exit) => {
                     let stdout = stdout_reader.join().unwrap_or_default();
                     let stderr = stderr_reader.join().unwrap_or_default();
 
@@ -127,7 +126,7 @@ impl PostDownloadHookExecutor {
                         ));
                     }
                 }
-                ProcessState::Running(running) => {
+                ControlFlow::Continue(running) => {
                     if Instant::now() >= deadline {
                         let _ = running.force_kill();
                         let stdout = stdout_reader.join().unwrap_or_default();

@@ -21,7 +21,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     }
 
     /// Forcefully terminates the entire process tree via the group and waits for exit.
-    pub fn force_kill(self) -> Result<ProcessExit, CommandError> {
+    pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
         self.group.kill().map_err(CommandError::Tracker)?;
         let deadline = Instant::now() + EXIT_TIMEOUT;
         loop {

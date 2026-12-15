@@ -93,7 +93,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     ///
     /// The process leads its own process group (pgid = pid), so the signal reaches it and every
     /// process it has spawned, also when its group holds nothing.
-    pub fn force_kill(self) -> Result<ProcessExit, CommandError> {
+    pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
         match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => {
                 let exit_status = self.wait();

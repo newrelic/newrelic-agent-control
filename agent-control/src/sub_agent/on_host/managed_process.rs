@@ -1,5 +1,6 @@
 //! A process supervised by Agent Control, exposing the operations the supervisor needs.
 
+pub mod short_lived;
 pub mod spawned_process;
 
 #[cfg(target_family = "unix")]
@@ -16,7 +17,7 @@ use spawned_process::{
 };
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus};
 #[cfg(target_family = "unix")]
 use std::thread;
 use std::time::Duration;
@@ -44,12 +45,6 @@ pub struct SupervisedProcess<G> {
     /// process exits quickly and before we get a chance to query it.
     #[cfg(target_family = "windows")]
     process_handle: ProcessHandle,
-}
-
-/// The piped output streams of a process started with [`SupervisedProcess::spawn_piped`].
-pub struct PipedOutput {
-    pub stdout: Option<ChildStdout>,
-    pub stderr: Option<ChildStderr>,
 }
 
 /// How a process ended.
@@ -213,30 +208,6 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             command,
         )
         .map(|(process, _)| process)
-    }
-
-    /// Supervises a short-lived `command` Agent Control waits for, such as a hook, with its output
-    /// piped to the returned streams. It is meant for [`Self::try_wait`] and [`Self::force_kill`],
-    /// there is no graceful shutdown for it.
-    pub fn spawn_piped<T: ProcessGroupTracker<Group = G>>(
-        process_group_tracker: &T,
-        group_id: &GroupId,
-        agent_id: &AgentID,
-        mut command: Command,
-    ) -> Result<(Self, PipedOutput), CommandError> {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let (process, mut child) = Self::spawn_command(
-            process_group_tracker,
-            group_id,
-            agent_id,
-            Duration::ZERO,
-            command,
-        )?;
-        let output = PipedOutput {
-            stdout: child.stdout.take(),
-            stderr: child.stderr.take(),
-        };
-        Ok((process, output))
     }
 
     /// Starts `command` in a new group and supervises it. The `Child` is returned to let the
