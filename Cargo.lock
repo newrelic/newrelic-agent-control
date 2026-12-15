@@ -3172,8 +3172,8 @@ checksum = "61807f77802ff30975e01f4f071c8ba10c022052f98b3294119f3e615d13e5be"
 
 [[package]]
 name = "nr-auth"
-version = "0.7.1"
-source = "git+https://github.com/newrelic/newrelic-auth-rs.git?tag=0.7.1#338d601017007c04f6d6d3c901f40aa726d447cd"
+version = "0.8.0"
+source = "git+https://github.com/newrelic/newrelic-auth-rs.git?tag=0.8.0#2c15cc2f836dfbe62e8defbccaec6e240e813782"
 dependencies = [
  "base64 0.23.1",
  "clap",
