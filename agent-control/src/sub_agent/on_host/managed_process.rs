@@ -16,7 +16,7 @@ use spawned_process::{
 };
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 #[cfg(target_family = "unix")]
 use std::thread;
 use std::time::Duration;
@@ -44,6 +44,12 @@ pub struct SupervisedProcess<G> {
     /// process exits quickly and before we get a chance to query it.
     #[cfg(target_family = "windows")]
     process_handle: ProcessHandle,
+}
+
+/// The piped output streams of a process started with [`SupervisedProcess::spawn_piped`].
+pub struct PipedOutput {
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
 }
 
 /// How a process ended.
@@ -199,11 +205,54 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             .envs(&executable.env)
             .stdout(stdout)
             .stderr(stderr);
+        Self::spawn_command(
+            process_group_tracker,
+            group_id,
+            agent_id,
+            executable.shutdown_timeout,
+            command,
+        )
+        .map(|(process, _)| process)
+    }
+
+    /// Supervises a short-lived `command` Agent Control waits for, such as a hook, with its output
+    /// piped to the returned streams. It is meant for [`Self::try_wait`] and [`Self::force_kill`],
+    /// there is no graceful shutdown for it.
+    pub fn spawn_piped<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
+        agent_id: &AgentID,
+        mut command: Command,
+    ) -> Result<(Self, PipedOutput), CommandError> {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (process, mut child) = Self::spawn_command(
+            process_group_tracker,
+            group_id,
+            agent_id,
+            Duration::ZERO,
+            command,
+        )?;
+        let output = PipedOutput {
+            stdout: child.stdout.take(),
+            stderr: child.stderr.take(),
+        };
+        Ok((process, output))
+    }
+
+    /// Starts `command` in a new group and supervises it. The `Child` is returned to let the
+    /// caller take what it needs from it, as its streams, before dropping it.
+    fn spawn_command<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
+        agent_id: &AgentID,
+        shutdown_timeout: Duration,
+        command: Command,
+    ) -> Result<(Self, Child), CommandError> {
         // The tracker removes the new group itself when the spawn fails.
         let (group, child) = process_group_tracker
             .spawn_process_in_new_group(group_id, command)
             .map_err(CommandError::Tracker)?;
-        Self::new(child.id(), agent_id, executable.shutdown_timeout, group)
+        Self::new(child.id(), agent_id, shutdown_timeout, group).map(|process| (process, child))
     }
 
     pub fn shutdown(self) -> Result<ProcessExit, CommandError> {

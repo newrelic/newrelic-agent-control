@@ -3,8 +3,7 @@
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use std::fmt::{self, Debug};
-use std::io;
-use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
+use std::process::{Child, Command};
 use tracing::{info, warn};
 
 #[cfg(target_family = "unix")]
@@ -124,21 +123,6 @@ pub trait TrackedProcessGroup {
     /// Kills every member and removes the group.
     fn kill(self) -> Result<(), ProcessGroupTrackerError>;
 
-    /// Starts the command as a member of the group, keeping the group together with the process
-    /// to stop the whole tree it spawns later. For the processes Agent Control runs and waits for
-    /// itself, as opposed to [`Self::spawn`], whose group outlives the `Child`.
-    fn spawn_tree(self, command: Command) -> Result<SpawnedProcess<Self>, ProcessGroupTrackerError>
-    where
-        Self: Sized,
-    {
-        let child = self.spawn(command)?;
-        Ok(SpawnedProcess {
-            child,
-            group: Some(self),
-            reaped: false,
-        })
-    }
-
     /// The process a previous Agent Control run started for the executable and that is still
     /// running, to keep supervising it instead of spawning another. `None` if it has to be
     /// spawned. Groups that cannot be found again never adopt.
@@ -147,55 +131,6 @@ pub trait TrackedProcessGroup {
     /// Whether `pid` is still the process the executable was started as. Trackers that cannot
     /// answer return an explicit "not supported" error.
     fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError>;
-}
-
-/// A process started in its group that Agent Control waits for. It owns both, so killing the tree
-/// is only possible while the pid still is the process's: a reaped pid may have been recycled.
-pub struct SpawnedProcess<G: TrackedProcessGroup> {
-    child: Child,
-    group: Option<G>,
-    reaped: bool,
-}
-
-impl<G: TrackedProcessGroup> SpawnedProcess<G> {
-    /// The output stream of the process, once: `None` if it was not piped or was already taken.
-    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    /// The error stream of the process, once: `None` if it was not piped or was already taken.
-    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
-        self.child.stderr.take()
-    }
-
-    /// Whether the process has exited, without blocking.
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        self.reaped |= status.is_some();
-        Ok(status)
-    }
-
-    /// Kills the process and everything it spawned, and reaps it. Nothing is signaled by pid once
-    /// the process was reaped, only its group is killed.
-    pub fn kill_tree(&mut self) -> Result<(), ProcessGroupTrackerError> {
-        #[cfg(target_family = "unix")]
-        if !self.reaped {
-            use nix::errno::Errno;
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-
-            // The group holds nothing when it is not tracked, so the process group the process
-            // leads is signaled. It leads its own, so its pid is the pgid.
-            match killpg(Pid::from_raw(self.child.id() as i32), Signal::SIGKILL) {
-                Ok(()) | Err(Errno::ESRCH) => {}
-                Err(err) => return Err(ProcessGroupTrackerError(err.to_string())),
-            }
-        }
-        let killed = self.group.take().map_or(Ok(()), TrackedProcessGroup::kill);
-        // Reaps it so it does not linger as a zombie.
-        self.reaped |= self.child.wait().is_ok();
-        killed
-    }
 }
 
 /// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold

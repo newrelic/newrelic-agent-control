@@ -85,14 +85,24 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Sends SIGKILL, waits for the process if it is our child, then kills what is left in its group.
+    /// Sends SIGKILL to the process and to the process group it leads, waits for the process if it
+    /// is our child, then kills what is left in its group.
     /// An adopted process is not our child, so the wait returns right away and the group kill is
     /// what waits for it to go. The group goes after reaping the process, since a zombie still
     /// counts as a member.
-    pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
+    pub fn force_kill(self) -> Result<ProcessExit, CommandError> {
         let pid = Pid::from_raw(self.pid as i32);
         match kill(pid, Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => {
+                // A process that leads its own process group takes its descendants with it, also
+                // when the group holds nothing. An adopted process may not lead one, so a missing
+                // group (`ESRCH`) is expected.
+                match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGKILL) {
+                    Ok(()) | Err(Errno::ESRCH) => {}
+                    Err(err) => {
+                        warn!(agent_id = %self.agent_id, "Failed to kill the process group of the executable: {err}");
+                    }
+                }
                 let exit_status = self.wait();
                 if let Err(err) = self.group.kill() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
@@ -182,6 +192,25 @@ mod tests {
         assert_ne!(getpgid(Some(pid)).unwrap(), getpgid(None).unwrap());
 
         process.force_kill().unwrap();
+    }
+
+    #[test]
+    fn force_kill_kills_the_descendants_of_the_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("descendant.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let process = spawn("sh", &["-c", &script]);
+        let descendant: u32 = retry(50, Duration::from_millis(100), || {
+            std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid| pid.trim().parse().ok())
+                .ok_or("the descendant did not start")
+        })
+        .unwrap();
+
+        process.force_kill().unwrap();
+
+        wait_until_gone(descendant);
     }
 
     #[test]

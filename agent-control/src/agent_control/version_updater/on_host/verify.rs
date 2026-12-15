@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::{debug, error};
@@ -11,8 +11,9 @@ use wrapper_with_default::WrapperWithDefault;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, PlatformProcessGroupTracker, ProcessGroupTracker, SpawnedProcess, TrackedProcessGroup,
+    GroupId, PlatformProcessGroupTracker, TrackedProcessGroup,
 };
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
@@ -86,27 +87,26 @@ impl ProcessVerifyExecutor {
         }
     }
 
-    /// Waits for the child to exit. On timeout the whole process group is killed, so no
+    /// Waits for the process to exit. On timeout the whole process tree is killed, so no
     /// descendant of the verify process outlives it.
     fn wait_for_exit(
         &self,
-        process: &mut SpawnedProcess<impl TrackedProcessGroup>,
+        mut process: SupervisedProcess<impl TrackedProcessGroup>,
         timeout: Duration,
-    ) -> Result<ExitStatus, VerifyError> {
+    ) -> Result<ProcessExit, VerifyError> {
         let deadline = Instant::now() + timeout;
         loop {
-            match process.try_wait().map_err(|err| {
-                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
-            })? {
-                Some(status) => return Ok(status),
-                None => {
+            match process.try_wait() {
+                ProcessState::Exited(exit) => return Ok(exit),
+                ProcessState::Running(running) => {
                     if Instant::now() >= deadline {
-                        process.kill_tree().map_err(|err| {
+                        running.force_kill().map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
                         return Err(VerifyError::Timeout(timeout));
                     }
                     std::thread::sleep(POLL_INTERVAL);
+                    process = running;
                 }
             }
         }
@@ -119,23 +119,19 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         // The child inherits the parent environment by default; no explicit
         // .envs() call needed.
         let mut command = Command::new(binary_path);
-        command
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(args);
         // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
-        let process_group = PlatformProcessGroupTracker::default()
-            .group(&GroupId::new(&AgentID::AgentControl, &ExecId::verify()))
-            .map_err(|err| {
-                VerifyError::SubProcessError(format!("creating process group: {err}"))
-            })?;
-        let mut process = process_group.spawn_tree(command).map_err(|err| {
-            VerifyError::SubProcessError(format!("spawning verify process: {err}"))
-        })?;
+        let (process, output) = SupervisedProcess::spawn_piped(
+            &PlatformProcessGroupTracker::default(),
+            &GroupId::new(&AgentID::AgentControl, &ExecId::verify()),
+            &AgentID::AgentControl,
+            command,
+        )
+        .map_err(|err| VerifyError::SubProcessError(format!("spawning verify process: {err}")))?;
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(&mut process, self.timeout.into())?;
+        let exit_status = self.wait_for_exit(process, self.timeout.into())?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
@@ -146,12 +142,12 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         }
 
         let mut stdout_buf = String::new();
-        if let Some(mut stdout) = process.take_stdout() {
+        if let Some(mut stdout) = output.stdout {
             let _ = stdout.read_to_string(&mut stdout_buf);
         }
 
         let mut stderr_buf = String::new();
-        if let Some(mut stderr) = process.take_stderr() {
+        if let Some(mut stderr) = output.stderr {
             let _ = stderr.read_to_string(&mut stderr_buf);
         }
 
