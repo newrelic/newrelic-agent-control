@@ -170,6 +170,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::retry::retry;
     use assert_matches::assert_matches;
     use rstest::rstest;
     use std::time::Duration;
@@ -233,11 +234,15 @@ mod tests {
             .parse()
             .unwrap();
         // Signal 0 only checks existence; the killed grandchild is reparented and reaped by init.
-        let gone = (0..50).any(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err()
-        });
-        assert!(gone, "the grandchild process survived the timeout");
+        let gone = retry(
+            50,
+            Duration::from_millis(100),
+            || match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
+                Err(_) => Ok(()),
+                Ok(()) => Err("the grandchild process survived the timeout"),
+            },
+        );
+        gone.unwrap();
     }
 
     #[rstest]
