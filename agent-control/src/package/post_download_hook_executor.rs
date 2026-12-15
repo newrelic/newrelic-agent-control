@@ -84,19 +84,19 @@ impl PostDownloadHookExecutor {
         let process_group = PlatformProcessGroupTracker::default()
             .group(&GroupId::new(&self.agent_id, &ExecId::post_download_hook()))
             .map_err(spawn_failed)?;
-        let mut child = process_group.spawn(cmd).map_err(spawn_failed)?;
+        let mut process = process_group.spawn_tree(cmd).map_err(spawn_failed)?;
 
         // Drain stdout/stderr on dedicated threads avoiding deadlocks due to full pipe buffer.
-        let stdout_handle = child.stdout.take();
+        let stdout_handle = process.take_stdout();
         let stdout_reader = thread::spawn(move || capture_output(stdout_handle));
-        let stderr_handle = child.stderr.take();
+        let stderr_handle = process.take_stderr();
         let stderr_reader = thread::spawn(move || capture_output(stderr_handle));
 
         // Wait for completion with timeout
         let deadline = Instant::now() + self.timeout;
 
         loop {
-            match child
+            match process
                 .try_wait()
                 .expect("failed to check process status - internal OS error")
             {
@@ -128,8 +128,7 @@ impl PostDownloadHookExecutor {
                 }
                 None => {
                     if Instant::now() >= deadline {
-                        let _ = process_group.kill_with_child(&child);
-                        let _ = child.wait();
+                        let _ = process.kill_tree();
                         let stdout = stdout_reader.join().unwrap_or_default();
                         let stderr = stderr_reader.join().unwrap_or_default();
                         warn!(

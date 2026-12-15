@@ -144,17 +144,6 @@ impl TrackedProcessGroup for UnixProcessGroup {
         }
     }
 
-    /// A passthrough group holds nothing, so the process group the child leads is signaled
-    /// directly. A reaped child could leave a recycled pid behind, hence the unreaped requirement.
-    fn kill_with_child(self, child: &Child) -> Result<(), ProcessGroupTrackerError> {
-        use nix::sys::signal::{Signal, killpg};
-
-        // The child leads its own process group, so its pid is the pgid.
-        killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-        self.kill()
-    }
-
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         match &self.kind {
             UnixGroupKind::Passthrough => Ok(None),
