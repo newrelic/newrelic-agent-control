@@ -41,7 +41,8 @@ pub struct InvalidJobName {
     pub(super) reason: &'static str,
 }
 
-/// Name of a named Job Object, located at `\BaseNamedObjects\_nr-ac\<name>`.
+/// Name of a named Job Object, located at `\BaseNamedObjects\_nr-ac\<name>`. It displays as the
+/// name alone, without that location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName(String);
 
@@ -59,7 +60,7 @@ impl TryFrom<String> for JobName {
             _ => None,
         };
         match maybe_error {
-            None => Ok(Self(format!(r"{NAMESPACE}\{JOB_DIRECTORY}\{name}"))),
+            None => Ok(Self(name)),
             Some(reason) => Err(InvalidJobName { name, reason }),
         }
     }
@@ -73,7 +74,13 @@ impl TryFrom<&str> for JobName {
     }
 }
 
-/// The full NT path of the object, e.g. `\BaseNamedObjects\_nr-ac\<name>`.
+impl JobName {
+    /// The full NT path of the object, e.g. `\BaseNamedObjects\_nr-ac\<name>`.
+    pub(crate) fn nt_path(&self) -> String {
+        format!(r"{NAMESPACE}\{JOB_DIRECTORY}\{}", self.0)
+    }
+}
+
 impl AsRef<str> for JobName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -99,10 +106,11 @@ mod tests {
     #[rstest]
     #[case::plain("agent", r"\BaseNamedObjects\_nr-ac\agent")]
     #[case::composed("my-agent_1_exec", r"\BaseNamedObjects\_nr-ac\my-agent_1_exec")]
-    fn valid_names(#[case] name: &str, #[case] expected: &str) {
-        let name = JobName::try_from(name).unwrap();
-        assert_eq!(name.as_ref(), expected);
-        assert_eq!(name.to_string(), expected);
+    fn valid_names(#[case] name: &str, #[case] expected_nt_path: &str) {
+        let job_name = JobName::try_from(name).unwrap();
+        assert_eq!(job_name.as_ref(), name);
+        assert_eq!(job_name.to_string(), name);
+        assert_eq!(job_name.nt_path(), expected_nt_path);
     }
 
     #[rstest]

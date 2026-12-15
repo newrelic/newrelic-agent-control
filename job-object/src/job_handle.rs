@@ -39,37 +39,18 @@ pub struct JobAccounting {
 }
 
 impl JobHandle {
-    /// Starts `command` as a member of this JobObject. Processes it creates join the job too.
-    ///
-    /// The process is created suspended, assigned to the job and only then resumed, so it runs
+    /// Assigns `child`, created by [spawn_suspended], to this JobObject and resumes it, so it runs
     /// nothing before being in the job: it cannot start a process that escapes the job. If the
     /// assignment or the resume fails, the process is killed.
-    ///
-    /// If this process is killed between the creation and the assignment, the child stays
-    /// suspended and untracked: it never runs, and nothing else is affected.
-    ///
-    /// This sets the creation flags of `command`, replacing any set before.
-    pub fn spawn(&self, command: &mut Command) -> Result<Child, JobObjectError> {
-        let mut child = spawn_suspended(command)?;
+    pub(crate) fn join_and_resume(&self, child: &mut Child) -> Result<(), JobObjectError> {
         if let Err(err) = self
-            .assign_process(&child)
-            .and_then(|()| resume_main_thread(&child))
+            .assign_process(child)
+            .and_then(|()| resume_main_thread(child))
         {
-            if let Err(kill_err) = child.kill() {
-                warn!(
-                    pid = child.id(),
-                    "Failed to kill process that could not join the job: {kill_err}"
-                );
-            }
-            if let Err(wait_err) = child.wait() {
-                warn!(
-                    pid = child.id(),
-                    "Failed to wait for process that could not join the job: {wait_err}"
-                );
-            }
+            kill_unresumed(child);
             return Err(err);
         }
-        Ok(child)
+        Ok(())
     }
 
     /// Assigns the given process to this JobObject. Processes it creates join the job too, but
@@ -78,8 +59,9 @@ impl JobHandle {
     /// A process that is already running may have created processes, or may create them before
     /// this call returns, and those stay outside the job. Create the process suspended with
     /// [spawn_suspended] and resume it with [resume_main_thread] once it is in the job, as
-    /// [Self::spawn] does. A suspended process is not resumed here: the caller must resume it, or
-    /// it never runs.
+    /// [crate::TemporaryJobObject::new_with_spawned_process] and
+    /// [crate::PermanentJobObject::new_with_spawned_process] do. A suspended process is not
+    /// resumed here: the caller must resume it, or it never runs.
     pub fn assign_process(&self, process: &Child) -> Result<(), JobObjectError> {
         unsafe {
             let process_handle = HANDLE(process.as_raw_handle());
@@ -232,7 +214,8 @@ impl JobHandle {
 
 /// Starts `command` with `CREATE_SUSPENDED`: the process exists, so its pid is known, but it runs
 /// nothing until [resume_main_thread] is called. Useful to assign it to a job, e.g. one named
-/// after its pid, before it runs. [JobHandle::spawn] does the whole sequence for a given job.
+/// after its pid, before it runs. [crate::TemporaryJobObject::new_with_spawned_process] and
+/// [crate::PermanentJobObject::new_with_spawned_process] do the whole sequence.
 ///
 /// Dropping the returned [Child] does not kill the process: a suspended process nobody resumes
 /// stays suspended, so kill it if it will not be resumed.
@@ -256,6 +239,23 @@ pub fn resume_main_thread(child: &Child) -> Result<(), JobObjectError> {
         )));
     }
     Ok(())
+}
+
+/// Kills `child`, created by [spawn_suspended], when it will not be resumed: it would otherwise
+/// stay suspended forever.
+pub(crate) fn kill_unresumed(child: &mut Child) {
+    if let Err(kill_err) = child.kill() {
+        warn!(
+            pid = child.id(),
+            "Failed to kill process that could not join the job: {kill_err}"
+        );
+    }
+    if let Err(wait_err) = child.wait() {
+        warn!(
+            pid = child.id(),
+            "Failed to wait for process that could not join the job: {wait_err}"
+        );
+    }
 }
 
 /// How often the active process count is checked while waiting for a JobObject to empty.
@@ -398,6 +398,32 @@ mod tests {
         // Windows keeps the thread object while the `Child` holds its handle, and resuming it is
         // harmless.
         resume_main_thread(&child).unwrap();
+    }
+
+    #[test]
+    fn test_join_and_resume_runs_the_process_in_the_job() {
+        let job = TemporaryJobObject::new().unwrap();
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+
+        job.join_and_resume(&mut child).unwrap();
+
+        // It only exits if it was resumed.
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+        assert_eq!(job.accounting().unwrap().total_processes, 1);
+    }
+
+    #[test]
+    fn test_join_and_resume_kills_a_process_that_cannot_join_instead_of_leaving_it_suspended() {
+        let job = TemporaryJobObject::new().unwrap();
+        job.block_new_processes().unwrap();
+        let mut child = spawn_suspended(&mut exit_with_7()).unwrap();
+
+        let err = job.join_and_resume(&mut child).unwrap_err();
+
+        assert!(err.to_string().contains("assigning process"), "{err}");
+        // Killed, so it did not exit with its own code.
+        assert_ne!(child.try_wait().unwrap().unwrap().code(), Some(7));
+        assert_eq!(job.accounting().unwrap().total_processes, 0);
     }
 
     /// Suspend count of the main thread of `child`: 0 if it can run. It suspends the thread to read

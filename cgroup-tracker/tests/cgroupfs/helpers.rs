@@ -57,7 +57,8 @@ impl TestBase {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        self.tracker.cgroup(name).spawn(command).unwrap()
+        let (_cgroup, child) = self.tracker.spawn_in_new_cgroup(name, command).unwrap();
+        child
     }
 
     /// Waits until the cgroup has exactly `count` members and returns them sorted.

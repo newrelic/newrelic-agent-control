@@ -72,7 +72,7 @@ fn child_execs_inside_cgroup() {
     let name = base.cgroup("cat");
     let mut command = Command::new("cat");
     command.arg("/proc/self/cgroup").stdout(Stdio::piped());
-    let child = base.tracker().cgroup(&name).spawn(command).unwrap();
+    let (_cgroup, child) = base.tracker().spawn_in_new_cgroup(&name, command).unwrap();
 
     let output = child.wait_with_output().unwrap();
 
@@ -317,8 +317,8 @@ fn trackers_pointing_to_the_same_cgroup_share_it() {
     assert_eq!(first.cgroup(&name).path(), second.cgroup(&name).path());
 
     // Each tracker spawns its own child into the same cgroup.
-    let mut first_child = first.cgroup(&name).spawn(sh(PAIR_SCRIPT)).unwrap();
-    let mut second_child = second.cgroup(&name).spawn(sh(PAIR_SCRIPT)).unwrap();
+    let (_, mut first_child) = first.spawn_in_new_cgroup(&name, sh(PAIR_SCRIPT)).unwrap();
+    let (_, mut second_child) = second.spawn_in_new_cgroup(&name, sh(PAIR_SCRIPT)).unwrap();
     let members = base.wait_for_members(&name, 4);
 
     // Both trackers observe the same members.

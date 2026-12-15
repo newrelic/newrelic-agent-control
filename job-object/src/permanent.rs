@@ -8,15 +8,16 @@ mod nt;
 mod security;
 mod trust;
 
-use crate::job_handle::{JobHandle, JobObjectError};
+use crate::job_handle::{JobHandle, JobObjectError, kill_unresumed, spawn_suspended};
 use nt::{
     JOB_OBJECT_ALL_ACCESS, NtCreateJobObject, NtOpenJobObject, with_create_permanent_attributes,
     with_open_attributes,
 };
 use security::{LocalMemory, READ_CONTROL, permanent_object_descriptor};
 use std::ops::Deref;
+use std::process::{Child, Command};
 use std::time::Duration;
-use tracing::debug;
+use tracing::{debug, warn};
 use trust::{Trust, check_trust};
 use windows::Wdk::System::SystemServices::NtMakeTemporaryObject;
 use windows::Win32::Foundation::{
@@ -35,6 +36,10 @@ pub use job_name::{InvalidJobName, JobName};
 /// `FILE_ACCESS_RIGHTS`. It is redefined here as a plain `u32` to avoid enabling that large
 /// feature just for this value, and to match the `u32` access masks of the `Nt*` functions.
 pub const DELETE: u32 = 0x0001_0000;
+
+/// How long [PermanentJobObject::new_with_spawned_process] waits for a job its process could not
+/// join to empty before removing it. The process is already killed and waited for, so it is empty right away.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Opens the job directory (see [JobName]), creating it if it does not exist, and makes it
 /// permanent, so it is kept until the host reboots.
@@ -58,6 +63,39 @@ pub struct PermanentJobObject {
 }
 
 impl PermanentJobObject {
+    /// Starts `command` and opens or creates the JobObject `name` it runs in, see
+    /// [PermanentJobObject::open_or_create]. Processes it creates join the job too.
+    ///
+    /// The process is created suspended, the job only after it, and the process is resumed once
+    /// it is in the job, see [spawn_suspended]. If anything fails, the process is killed, and the
+    /// job is removed if the process could not join it.
+    ///
+    /// If this process is killed before the assignment, the child stays suspended and untracked:
+    /// it never runs, and nothing else is affected.
+    ///
+    /// This sets the creation flags of `command`, replacing any set before.
+    pub fn new_with_spawned_process(
+        name: &JobName,
+        command: &mut Command,
+    ) -> Result<(Self, Child), JobObjectError> {
+        let mut child = spawn_suspended(command)?;
+        let job = match Self::open_or_create(name) {
+            Ok(job) => job,
+            Err(err) => {
+                kill_unresumed(&mut child);
+                return Err(err);
+            }
+        };
+        if let Err(err) = job.join_and_resume(&mut child) {
+            // The process is gone, so the job only keeps the name taken.
+            if let Err(remove_err) = job.terminate_processes_and_remove(REMOVE_TIMEOUT) {
+                warn!(job_name = %name, "Failed to remove a JobObject the process could not join: {remove_err}");
+            }
+            return Err(err);
+        }
+        Ok((job, child))
+    }
+
     /// Creates the permanent JobObject `name`, which keeps its name until
     /// [PermanentJobObject::terminate_processes_and_remove] is called or the host reboots. Only the
     /// account running this process and `SYSTEM` can access it.
@@ -81,7 +119,7 @@ impl PermanentJobObject {
             ))
         })?;
 
-        let handle = create_new_permanent_job_object(name.as_ref(), &descriptor)
+        let handle = create_new_permanent_job_object(&name.nt_path(), &descriptor)
             .map_err(|e| JobObjectError(format!("creating permanent JobObject {name}: {e}")))?;
 
         debug!(job_name = %name, "Permanent JobObject created");
@@ -141,7 +179,7 @@ impl PermanentJobObject {
     /// account is never adopted.
     pub fn open(name: &JobName, access: u32) -> Result<Option<Self>, JobObjectError> {
         let mut handle = Owned::<HANDLE>::default();
-        let status = with_open_attributes(name.as_ref(), |attributes| unsafe {
+        let status = with_open_attributes(&name.nt_path(), |attributes| unsafe {
             NtOpenJobObject(&mut *handle, access | READ_CONTROL, attributes)
         });
         match status {
@@ -373,7 +411,7 @@ mod tests {
     fn create_with_sddl(name: &JobName, sddl: &str) -> Owned<HANDLE> {
         open_or_create_job_directory().unwrap();
         let descriptor = descriptor_from_sddl(sddl).expect("parse SDDL");
-        create_new_named_temporary_job_object(name.as_ref(), &descriptor)
+        create_new_named_temporary_job_object(&name.nt_path(), &descriptor)
             .expect("create job with SDDL")
     }
 
@@ -404,7 +442,7 @@ mod tests {
         /// failing a later run that reuses the process id.
         fn make_temporary(&self) -> windows::core::Result<()> {
             let mut job = Owned::<HANDLE>::default();
-            let status = with_open_attributes(self.0.as_ref(), |attributes| unsafe {
+            let status = with_open_attributes(&self.0.nt_path(), |attributes| unsafe {
                 NtOpenJobObject(&mut *job, DELETE, attributes)
             });
             match status {

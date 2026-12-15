@@ -29,24 +29,23 @@ A comment on an abstraction (trait, generic function or type) states what the it
 ```rust
 // 👍 Good:
 pub trait ProcessGroupTracker {
-    /// Gets all groups ever created with [`Self::group`] that still exist.
-    fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
-}
+    /// Creates a new group and starts the command as its first member.
+    fn spawn_process_in_new_group(&self, id: &GroupId, command: Command)
+        -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
 
-pub trait TrackedProcessGroup {
-    /// Starts the command as a member of the group.
-    fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
+    /// Gets all groups ever created with [`Self::spawn_process_in_new_group`] that still exist.
+    fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
 }
 
 // 👎 Bad:
 pub trait ProcessGroupTracker {
+    /// Creates a new group and starts the command as its first member. On Unix the process leads
+    /// a new process group.
+    fn spawn_process_in_new_group(&self, id: &GroupId, command: Command)
+        -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
+
     /// The groups that exist now, including those a previous Agent Control run left behind, so
     /// the ones of agents that are gone can be killed.
     fn tracked_groups(&self) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
-}
-
-pub trait TrackedProcessGroup {
-    /// Starts the command as a member of the group. On Unix the process leads a new process group.
-    fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
 }
 ```

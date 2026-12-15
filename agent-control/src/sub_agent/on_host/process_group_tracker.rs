@@ -98,12 +98,17 @@ impl fmt::Display for GroupId {
 pub trait ProcessGroupTracker: Clone + Send + 'static {
     type Group: TrackedProcessGroup;
 
-    /// Group of the processes of one executable of an agent, so trackers with named groups get
-    /// the same group on every run.
-    fn group(&self, id: &GroupId) -> Result<Self::Group, ProcessGroupTrackerError>;
+    /// Creates a new group for the executable and starts the command as its first member. If the
+    /// command fails to start, the group is removed before returning the error.
+    fn spawn_process_in_new_group(
+        &self,
+        id: &GroupId,
+        command: Command,
+    ) -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
 
-    /// Gets the groups ever created with [`Self::group`] that still exist and whose id `filter`
-    /// accepts. The groups the filter rejects are never opened.
+    /// Gets the groups ever created with [`Self::spawn_process_in_new_group`] that still exist
+    /// and whose id `filter` accepts. Trackers whose groups cannot be found again return none. The
+    /// groups the filter rejects are never opened.
     fn filter_tracked_groups(
         &self,
         filter: impl Fn(&GroupId) -> bool,
@@ -114,9 +119,6 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
 pub trait TrackedProcessGroup {
     /// The agent and executable the group was created for.
     fn id(&self) -> &GroupId;
-
-    /// Starts the command as a member of the group.
-    fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError>;
 
     /// Kills every member and removes the group.
     fn kill(self) -> Result<(), ProcessGroupTrackerError>;
@@ -199,7 +201,11 @@ pub mod tests {
     impl ProcessGroupTracker for FailingProcessGroupTracker {
         type Group = TestProcessGroup;
 
-        fn group(&self, _id: &GroupId) -> Result<Self::Group, ProcessGroupTrackerError> {
+        fn spawn_process_in_new_group(
+            &self,
+            _id: &GroupId,
+            _command: Command,
+        ) -> Result<(Self::Group, Child), ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
         }
 
@@ -227,10 +233,12 @@ pub mod tests {
         WhileProcessExists,
     }
 
-    /// Tracker whose groups spawn the command as it is and count how many times they are killed.
-    /// They adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
+    /// Tracker that spawns the command as it is and counts how many times it spawns and its groups
+    /// are killed. Its `tracked_groups` stand in for the groups a previous run left behind. The
+    /// groups adopt `adopted_pid` when set and answer `is_leader` as the leadership says.
     #[derive(Clone, Default)]
     pub struct CountingProcessGroupTracker {
+        spawns: Arc<AtomicUsize>,
         kills: Arc<AtomicUsize>,
         killed_groups: Arc<Mutex<Vec<(AgentID, ExecId)>>>,
         kill_fails: Arc<AtomicBool>,
@@ -247,9 +255,11 @@ pub mod tests {
             tracker
         }
 
-        pub fn with_failing_adoption() -> Self {
+        /// A tracker with the group a previous run left for an executable, which fails to adopt.
+        pub fn with_failing_adoption(previous_group: (AgentID, ExecId)) -> Self {
             Self {
                 adoption_fails: true,
+                tracked_groups: vec![previous_group],
                 ..Self::default()
             }
         }
@@ -258,10 +268,16 @@ pub mod tests {
             self.kill_fails.store(true, Ordering::SeqCst);
         }
 
-        pub fn adopting(pid: u32, leadership: Leadership) -> Self {
+        /// A tracker with the groups a previous run left, each of them still running `pid`.
+        pub fn adopting(
+            previous_groups: Vec<(AgentID, ExecId)>,
+            pid: u32,
+            leadership: Leadership,
+        ) -> Self {
             Self {
                 adopted_pid: Some(pid),
                 leadership,
+                tracked_groups: previous_groups,
                 ..Self::default()
             }
         }
@@ -298,6 +314,11 @@ pub mod tests {
                 .collect()
         }
 
+        /// How many times a command was spawned, whether it started or not.
+        pub fn spawns(&self) -> usize {
+            self.spawns.load(Ordering::SeqCst)
+        }
+
         pub fn kills(&self) -> usize {
             self.kills.load(Ordering::SeqCst)
         }
@@ -311,11 +332,22 @@ pub mod tests {
     impl ProcessGroupTracker for CountingProcessGroupTracker {
         type Group = CountingProcessGroup;
 
-        fn group(&self, id: &GroupId) -> Result<CountingProcessGroup, ProcessGroupTrackerError> {
-            Ok(CountingProcessGroup {
+        fn spawn_process_in_new_group(
+            &self,
+            id: &GroupId,
+            mut command: Command,
+        ) -> Result<(CountingProcessGroup, Child), ProcessGroupTrackerError> {
+            self.spawns.fetch_add(1, Ordering::SeqCst);
+            #[cfg(target_family = "unix")]
+            command.process_group(0);
+            let child = command
+                .spawn()
+                .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+            let group = CountingProcessGroup {
                 tracker: self.clone(),
                 id: id.clone(),
-            })
+            };
+            Ok((group, child))
         }
 
         fn filter_tracked_groups(
@@ -343,14 +375,6 @@ pub mod tests {
     impl TrackedProcessGroup for CountingProcessGroup {
         fn id(&self) -> &GroupId {
             &self.id
-        }
-
-        fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-            #[cfg(target_family = "unix")]
-            command.process_group(0);
-            command
-                .spawn()
-                .map_err(|err| ProcessGroupTrackerError(err.to_string()))
         }
 
         fn kill(self) -> Result<(), ProcessGroupTrackerError> {

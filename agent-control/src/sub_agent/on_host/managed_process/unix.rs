@@ -227,7 +227,11 @@ mod tests {
         CountingProcessGroupTracker,
         SupervisedProcess<CountingProcessGroup>,
     ) {
-        let tracker = CountingProcessGroupTracker::adopting(pid, leadership);
+        let tracker = CountingProcessGroupTracker::adopting(
+            vec![(AgentID::AgentControl, exec_id("test"))],
+            pid,
+            leadership,
+        );
         let process = SupervisedProcess::start(
             &tracker,
             &AgentID::AgentControl,

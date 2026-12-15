@@ -10,6 +10,7 @@ use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
+use tracing::warn;
 
 /// Tracker chosen at startup: cgroups when the sub-agents are detached on stop, no tracking otherwise.
 #[derive(Debug, Clone, Default)]
@@ -34,21 +35,47 @@ impl UnixProcessGroupTracker {
 impl ProcessGroupTracker for UnixProcessGroupTracker {
     type Group = UnixProcessGroup;
 
-    fn group(&self, id: &GroupId) -> Result<UnixProcessGroup, ProcessGroupTrackerError> {
-        let kind = match self {
-            Self::Passthrough => UnixGroupKind::Passthrough,
+    /// The cgroup is created before the process: the child joins it before `exec`, so nothing it
+    /// starts escapes it.
+    fn spawn_process_in_new_group(
+        &self,
+        id: &GroupId,
+        mut command: Command,
+    ) -> Result<(UnixProcessGroup, Child), ProcessGroupTrackerError> {
+        match self {
+            Self::Passthrough => {
+                let child = command
+                    .process_group(0)
+                    .spawn()
+                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                let group = UnixProcessGroup {
+                    id: id.clone(),
+                    kind: UnixGroupKind::Passthrough,
+                };
+                Ok((group, child))
+            }
             Self::Cgroup(cgroup_tracker) => {
                 let name = CgroupName::try_from(id)?;
-                UnixGroupKind::Cgroup(Cgroup {
-                    tracker: cgroup_tracker.clone(),
-                    name,
-                })
+                let child = match cgroup_tracker.spawn_in_new_cgroup(&name, command) {
+                    Ok((_cgroup, child)) => child,
+                    Err(err) => {
+                        // A failed spawn can leave the cgroup behind.
+                        if let Err(kill_err) = cgroup_tracker.cgroup(&name).kill_and_remove() {
+                            warn!(agent_id = %id.agent_id(), exec_id = %id.exec_id(), "Failed to remove the cgroup after the executable failed to spawn: {kill_err}");
+                        }
+                        return Err(ProcessGroupTrackerError(err.to_string()));
+                    }
+                };
+                let group = UnixProcessGroup {
+                    id: id.clone(),
+                    kind: UnixGroupKind::Cgroup(Cgroup {
+                        tracker: cgroup_tracker.clone(),
+                        name,
+                    }),
+                };
+                Ok((group, child))
             }
-        };
-        Ok(UnixProcessGroup {
-            id: id.clone(),
-            kind,
-        })
+        }
     }
 
     fn filter_tracked_groups(
@@ -110,16 +137,6 @@ impl TrackedProcessGroup for UnixProcessGroup {
         &self.id
     }
 
-    fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        match &self.kind {
-            UnixGroupKind::Passthrough => command
-                .process_group(0)
-                .spawn()
-                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.spawn(command),
-        }
-    }
-
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         match self.kind {
             UnixGroupKind::Passthrough => Ok(()),
@@ -144,6 +161,7 @@ impl TrackedProcessGroup for UnixProcessGroup {
     }
 }
 
+// TODO why this exists? can we remove it?
 /// The cgroup of an executable.
 #[derive(Debug)]
 struct Cgroup {
@@ -152,13 +170,6 @@ struct Cgroup {
 }
 
 impl Cgroup {
-    fn spawn(&self, command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        self.tracker
-            .cgroup(&self.name)
-            .spawn(command)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
-    }
-
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
         self.tracker
             .cgroup(&self.name)
@@ -189,10 +200,10 @@ impl Cgroup {
 /// The main process of the executable among the members of its cgroup.
 ///
 /// The cgroup also holds every process the executable started. To tell the main one apart, this
-/// relies on `spawn`: it makes the executable the leader of a new process group (its process
-/// group id equals its pid), and the processes it starts join that group without leading it. So
-/// the main process is the member whose process group id equals its own pid. A descendant that
-/// creates a group of its own would match too.
+/// relies on `spawn_process_in_new_group`: it makes the executable the leader of a new process
+/// group (its process group id equals its pid), and the processes it starts join that group
+/// without leading it. So the main process is the member whose process group id equals its own
+/// pid. A descendant that creates a group of its own would match too.
 fn leader_among(members: Vec<i32>) -> Result<Option<u32>, ProcessGroupTrackerError> {
     for member in members {
         if leads_its_process_group(member)? {
@@ -246,25 +257,6 @@ mod tests {
             UnixProcessGroupTracker::default(),
             UnixProcessGroupTracker::Passthrough
         ));
-    }
-
-    #[test]
-    fn passthrough_tracker_gives_passthrough_groups() {
-        let tracker = UnixProcessGroupTracker::default();
-
-        let group = tracker.group(&group_id("exec-b")).unwrap();
-
-        assert!(matches!(group.kind, UnixGroupKind::Passthrough));
-    }
-
-    #[test]
-    fn cgroup_tracker_gives_cgroup_groups() {
-        let dir = TempDir::new().unwrap();
-        let tracker = cgroup_tracker_in(&dir);
-
-        let group = tracker.group(&group_id("exec-b")).unwrap();
-
-        assert!(matches!(group.kind, UnixGroupKind::Cgroup(_)));
     }
 
     fn cgroup_tracker_in(dir: &TempDir) -> UnixProcessGroupTracker {
@@ -349,15 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn group_knows_its_agent() {
-        let dir = TempDir::new().unwrap();
-
-        let group = cgroup_tracker_in(&dir).group(&group_id("exec")).unwrap();
-
-        assert_eq!(group.id().agent_id(), &agent_id());
-    }
-
-    #[test]
     fn passthrough_tracker_tracks_nothing() {
         let tracker = UnixProcessGroupTracker::default();
 
@@ -394,12 +377,9 @@ mod tests {
 
     #[test]
     fn cgroup_name_joins_agent_and_executable() {
-        let dir = TempDir::new().unwrap();
-        let tracker = cgroup_tracker_in(&dir);
+        let name = CgroupName::try_from(&group_id("exec-b")).unwrap();
 
-        let group = tracker.group(&group_id("exec-b")).unwrap();
-
-        assert_eq!(cgroup_group_of(group).name.to_string(), "agent-a_exec-b");
+        assert_eq!(name.to_string(), "agent-a_exec-b");
     }
 
     #[rstest]
@@ -428,11 +408,24 @@ mod tests {
             }
         }
 
+        /// The cgroup of the executable, which may not exist yet.
         fn group(&self) -> Cgroup {
-            let group = cgroup_tracker_in(&self.dir)
-                .group(&group_id("exec-b"))
+            Cgroup {
+                tracker: cgroup_tracker::CgroupTracker::from_parts(
+                    self.dir.path(),
+                    CgroupVersion::V1,
+                ),
+                name: CgroupName::try_from(&group_id("exec-b")).unwrap(),
+            }
+        }
+
+        /// Spawns the command in a new group through the tracker. The `cgroup.procs` file the
+        /// child joins must exist, see [Self::set_members].
+        fn spawn(&self, command: Command) -> (Cgroup, Child) {
+            let (group, child) = cgroup_tracker_in(&self.dir)
+                .spawn_process_in_new_group(&group_id("exec-b"), command)
                 .unwrap();
-            cgroup_group_of(group)
+            (cgroup_group_of(group), child)
         }
 
         /// Stands in for the kernel keeping `cgroup.procs` of the group.
@@ -447,12 +440,11 @@ mod tests {
     #[test]
     fn adopt_returns_the_member_that_leads_its_process_group() {
         let fixture = CgroupFixture::new();
-        let group = fixture.group();
-        fixture.set_members(&group, &[]);
+        fixture.set_members(&fixture.group(), &[]);
         let mut command = Command::new("sleep");
         command.arg("5");
 
-        let mut child = group.spawn(command).unwrap();
+        let (group, mut child) = fixture.spawn(command);
         fixture.set_members(&group, &[child.id()]);
 
         assert_eq!(group.try_adopt().unwrap(), Some(child.id()));
@@ -503,11 +495,10 @@ mod tests {
     #[test]
     fn is_leader_is_true_for_the_member_that_leads_its_process_group() {
         let fixture = CgroupFixture::new();
-        let group = fixture.group();
-        fixture.set_members(&group, &[]);
+        fixture.set_members(&fixture.group(), &[]);
         let mut command = Command::new("sleep");
         command.arg("5");
-        let mut child = group.spawn(command).unwrap();
+        let (group, mut child) = fixture.spawn(command);
         fixture.set_members(&group, &[child.id()]);
 
         assert!(group.is_leader(child.id()).unwrap());
@@ -565,12 +556,55 @@ mod tests {
     }
 
     #[test]
-    fn passthrough_group_spawns_the_command_and_kill_succeeds() {
-        let group = passthrough_group();
+    fn passthrough_tracker_spawns_the_command_and_kill_succeeds() {
+        let tracker = UnixProcessGroupTracker::default();
 
-        let mut child = group.spawn(Command::new("true")).unwrap();
+        let (group, mut child) = tracker
+            .spawn_process_in_new_group(&group_id("exec-b"), Command::new("true"))
+            .unwrap();
         child.wait().unwrap();
 
+        assert!(matches!(group.kind, UnixGroupKind::Passthrough));
         assert!(group.kill().is_ok());
+    }
+
+    #[test]
+    fn passthrough_tracker_spawns_the_command_as_a_process_group_leader() {
+        let tracker = UnixProcessGroupTracker::default();
+        let mut command = Command::new("sleep");
+        command.arg("5");
+
+        let (_group, mut child) = tracker
+            .spawn_process_in_new_group(&group_id("exec-b"), command)
+            .unwrap();
+
+        assert!(leads_its_process_group(child.id() as i32).unwrap());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn cgroup_tracker_finds_again_the_group_it_spawned_into() {
+        let fixture = CgroupFixture::new();
+        fixture.set_members(&fixture.group(), &[]);
+        let (_group, mut child) = fixture.spawn(Command::new("true"));
+        child.wait().unwrap();
+
+        let groups = cgroup_tracker_in(&fixture.dir)
+            .filter_tracked_groups(|id| id == &group_id("exec-b"))
+            .unwrap();
+
+        assert_eq!(groups.len(), 1);
+    }
+
+    #[test]
+    fn cgroup_tracker_removes_the_cgroup_when_the_spawn_fails() {
+        let dir = TempDir::new().unwrap();
+
+        let result = cgroup_tracker_in(&dir)
+            .spawn_process_in_new_group(&group_id("exec-b"), Command::new("/nonexistent/binary"));
+
+        assert!(result.is_err());
+        assert!(!dir.path().join("_nr-ac/agent-a_exec-b").exists());
     }
 }
