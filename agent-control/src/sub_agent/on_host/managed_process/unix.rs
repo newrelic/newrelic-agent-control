@@ -85,24 +85,17 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Sends SIGKILL to the process and to the process group it leads, waits for the process if it
-    /// is our child, then kills what is left in its group.
+    /// Sends SIGKILL to the process group, waits for the process if it is our child, then kills
+    /// what is left in its group.
     /// An adopted process is not our child, so the wait returns right away and the group kill is
     /// what waits for it to go. The group goes after reaping the process, since a zombie still
     /// counts as a member.
+    ///
+    /// The process leads its own process group (pgid = pid), so the signal reaches it and every
+    /// process it has spawned, also when its group holds nothing.
     pub fn force_kill(self) -> Result<ProcessExit, CommandError> {
-        let pid = Pid::from_raw(self.pid as i32);
-        match kill(pid, Signal::SIGKILL) {
+        match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGKILL) {
             Ok(()) | Err(Errno::ESRCH) => {
-                // A process that leads its own process group takes its descendants with it, also
-                // when the group holds nothing. An adopted process may not lead one, so a missing
-                // group (`ESRCH`) is expected.
-                match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGKILL) {
-                    Ok(()) | Err(Errno::ESRCH) => {}
-                    Err(err) => {
-                        warn!(agent_id = %self.agent_id, "Failed to kill the process group of the executable: {err}");
-                    }
-                }
                 let exit_status = self.wait();
                 if let Err(err) = self.group.kill() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
@@ -222,13 +215,14 @@ mod tests {
         assert!(process.graceful_signal().is_ok());
     }
 
-    /// A running process that is not a child of this test: its parent already exited. It stays in
-    /// the process group of that parent, so `SIGTERM` to its own group does not reach it.
+    /// A running process that is not a child of this test: its parent already exited. It leads a
+    /// process group of its own, as the processes Agent Control starts and adopts do.
     fn start_process_that_is_not_our_child() -> u32 {
         // The `&` backgrounds `sleep`, so the shell prints its pid and exits right away, leaving
-        // `sleep` orphaned instead of being the shell's child.
+        // `sleep` orphaned instead of being the shell's child. With job control (`set -m`) the
+        // background job leads a new process group.
         let output = Command::new("sh")
-            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .args(["-c", "set -m; sleep 30 >/dev/null 2>&1 & echo $!"])
             .output()
             .unwrap();
         String::from_utf8(output.stdout)
