@@ -42,33 +42,6 @@ pub fn platform_process_group_tracker(
     }
 }
 
-/// The tracker for the processes Agent Control runs for itself, which must never outlive it or be
-/// found by a later run: nothing is left behind in cgroups or named Job Objects.
-pub fn ephemeral_process_group_tracker() -> PlatformProcessGroupTracker {
-    PlatformProcessGroupTracker::default()
-}
-
-/// Kills the process `child` started and everything it spawned, for a `child` that has not been
-/// reaped yet. The group of an ephemeral tracker holds nothing on Unix, so there the process
-/// group `child` leads is signaled directly; a reaped child could leave a recycled pid behind.
-pub fn kill_process_tree(
-    group: impl TrackedProcessGroup,
-    child: &Child,
-) -> Result<(), ProcessGroupTrackerError> {
-    #[cfg(target_family = "unix")]
-    {
-        use nix::sys::signal::{Signal, killpg};
-        use nix::unistd::Pid;
-
-        // The child leads its own process group, so its pid is the pgid.
-        killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-    }
-    #[cfg(not(target_family = "unix"))]
-    let _ = child;
-    group.kill()
-}
-
 /// Error of an operation of a process tracker, whatever mechanism it uses.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -149,6 +122,16 @@ pub trait TrackedProcessGroup {
 
     /// Kills every member and removes the group.
     fn kill(self) -> Result<(), ProcessGroupTrackerError>;
+
+    /// Kills the process `child` started in the group and everything it spawned, for a `child` that
+    /// has not been reaped yet. A tracker whose [`Self::kill`] cannot reach the descendants of the
+    /// process, as when it holds no group, signals them through `child`.
+    fn kill_with_child(self, _child: &Child) -> Result<(), ProcessGroupTrackerError>
+    where
+        Self: Sized,
+    {
+        self.kill()
+    }
 
     /// The process a previous Agent Control run started for the executable and that is still
     /// running, to keep supervising it instead of spawning another. `None` if it has to be

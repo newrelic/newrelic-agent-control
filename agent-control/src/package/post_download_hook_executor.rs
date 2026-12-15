@@ -10,8 +10,8 @@ use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup,
-    ephemeral_process_group_tracker, kill_process_tree,
+    GroupId, PlatformProcessGroupTracker, ProcessGroupTracker, ProcessGroupTrackerError,
+    TrackedProcessGroup,
 };
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -80,7 +80,8 @@ impl PostDownloadHookExecutor {
 
         let spawn_failed =
             |e| PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e);
-        let process_group = ephemeral_process_group_tracker()
+        // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
+        let process_group = PlatformProcessGroupTracker::default()
             .group(&GroupId::new(&self.agent_id, &ExecId::post_download_hook()))
             .map_err(spawn_failed)?;
         let mut child = process_group.spawn(cmd).map_err(spawn_failed)?;
@@ -127,7 +128,7 @@ impl PostDownloadHookExecutor {
                 }
                 None => {
                     if Instant::now() >= deadline {
-                        let _ = kill_process_tree(process_group, &child);
+                        let _ = process_group.kill_with_child(&child);
                         let _ = child.wait();
                         let stdout = stdout_reader.join().unwrap_or_default();
                         let stderr = stderr_reader.join().unwrap_or_default();

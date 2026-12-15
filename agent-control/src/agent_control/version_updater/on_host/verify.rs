@@ -12,8 +12,7 @@ use wrapper_with_default::WrapperWithDefault;
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, ProcessGroupTracker, TrackedProcessGroup, ephemeral_process_group_tracker,
-    kill_process_tree,
+    GroupId, PlatformProcessGroupTracker, ProcessGroupTracker, TrackedProcessGroup,
 };
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
@@ -103,7 +102,7 @@ impl ProcessVerifyExecutor {
                 Some(status) => return Ok(status),
                 None => {
                     if Instant::now() >= deadline {
-                        kill_process_tree(process_group, child).map_err(|err| {
+                        process_group.kill_with_child(child).map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
                         // Reaps the killed child so it does not linger as a zombie.
@@ -127,7 +126,8 @@ impl VerifyExecutor for ProcessVerifyExecutor {
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let process_group = ephemeral_process_group_tracker()
+        // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
+        let process_group = PlatformProcessGroupTracker::default()
             .group(&GroupId::new(&AgentID::AgentControl, &ExecId::verify()))
             .map_err(|err| {
                 VerifyError::SubProcessError(format!("creating process group: {err}"))
