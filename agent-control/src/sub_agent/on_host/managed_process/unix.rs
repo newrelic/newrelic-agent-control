@@ -15,7 +15,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// immediately; any status that isn't a clean exit or signal termination is treated as still
     /// running, including ptrace stops. `ECHILD` (adopted/re-parented processes) is answered by
     /// the process group.
-    pub fn try_wait(self) -> ProcessState<G> {
+    pub fn try_wait(self) -> ProcessState<Self> {
         let pid = Pid::from_raw(self.pid as i32);
         // waitpid(2) with WNOHANG can return ECHILD, EINTR, or EINVAL; see
         // <https://linux.die.net/man/2/waitpid>
@@ -58,7 +58,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// Liveness of a process that is not our child, whose exit `waitpid` cannot observe: it runs
     /// while its group still reports it as the main process. A failed lookup keeps it running,
     /// the safer outcome, as for the `waitpid` errors above.
-    fn try_wait_not_child(self) -> ProcessState<G> {
+    fn try_wait_not_child(self) -> ProcessState<Self> {
         match self.group.is_leader(self.pid) {
             Ok(true) => ProcessState::Running(self),
             Err(err) => {

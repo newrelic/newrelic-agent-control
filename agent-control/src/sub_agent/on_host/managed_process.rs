@@ -79,10 +79,11 @@ impl Display for ProcessExit {
     }
 }
 
-/// Result of a non-blocking liveness check.
-pub enum ProcessState<G> {
-    /// The process is still running; ownership of the [`SupervisedProcess`] is returned.
-    Running(SupervisedProcess<G>),
+/// Result of a non-blocking liveness check of a process of type `P`, such as a
+/// [`SupervisedProcess`] or a [`short_lived::ShortLivedProcess`].
+pub enum ProcessState<P> {
+    /// The process is still running; ownership of it is returned.
+    Running(P),
     /// The process has exited.
     Exited(ProcessExit),
 }

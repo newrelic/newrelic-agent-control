@@ -1,6 +1,5 @@
 //! Executes a package's post-download hook command after extraction, enforcing a timeout.
 use std::io::Read;
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -10,6 +9,7 @@ use tracing::{debug, warn};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
+use crate::sub_agent::on_host::managed_process::ProcessState;
 use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
 use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
 use crate::sub_agent::on_host::process_group_tracker::{GroupId, PlatformProcessGroupTracker};
@@ -100,7 +100,7 @@ impl PostDownloadHookExecutor {
         let mut process = process;
         loop {
             match process.try_wait() {
-                ControlFlow::Break(exit) => {
+                ProcessState::Exited(exit) => {
                     let stdout = stdout_reader.join().unwrap_or_default();
                     let stderr = stderr_reader.join().unwrap_or_default();
 
@@ -126,7 +126,7 @@ impl PostDownloadHookExecutor {
                         ));
                     }
                 }
-                ControlFlow::Continue(running) => {
+                ProcessState::Running(running) => {
                     if Instant::now() >= deadline {
                         let _ = running.force_kill();
                         let stdout = stdout_reader.join().unwrap_or_default();

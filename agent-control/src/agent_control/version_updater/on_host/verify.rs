@@ -2,7 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -12,8 +11,8 @@ use wrapper_with_default::WrapperWithDefault;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
-use crate::sub_agent::on_host::managed_process::ProcessExit;
 use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
+use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState};
 use crate::sub_agent::on_host::process_group_tracker::{
     GroupId, PlatformProcessGroupTracker, TrackedProcessGroup,
 };
@@ -99,8 +98,8 @@ impl ProcessVerifyExecutor {
         let deadline = Instant::now() + timeout;
         loop {
             match process.try_wait() {
-                ControlFlow::Break(exit) => return Ok(exit),
-                ControlFlow::Continue(running) => {
+                ProcessState::Exited(exit) => return Ok(exit),
+                ProcessState::Running(running) => {
                     if Instant::now() >= deadline {
                         running.force_kill().map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))

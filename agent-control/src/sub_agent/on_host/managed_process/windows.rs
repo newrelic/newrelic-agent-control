@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl<G: TrackedProcessGroup> SupervisedProcess<G> {
-    pub fn try_wait(self) -> ProcessState<G> {
+    pub fn try_wait(self) -> ProcessState<Self> {
         match self.process_handle.exit_code() {
             None => ProcessState::Running(self),
             Some(code) => ProcessState::Exited(ProcessExit::Status(ExitStatus::from_raw(code))),

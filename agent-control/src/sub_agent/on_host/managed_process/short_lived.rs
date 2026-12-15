@@ -6,7 +6,6 @@ use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
     GroupId, ProcessGroupTracker, TrackedProcessGroup,
 };
-use std::ops::ControlFlow;
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
@@ -46,12 +45,12 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         Ok((Self(process), output))
     }
 
-    /// Whether the process has exited, without blocking: [`ControlFlow::Break`] with how it ended,
-    /// or [`ControlFlow::Continue`] with the process, which keeps running.
-    pub fn try_wait(self) -> ControlFlow<ProcessExit, Self> {
+    /// Whether the process has exited, without blocking. A process that is still running is
+    /// returned to keep waiting for it.
+    pub fn try_wait(self) -> ProcessState<Self> {
         match self.0.try_wait() {
-            ProcessState::Exited(exit) => ControlFlow::Break(exit),
-            ProcessState::Running(process) => ControlFlow::Continue(Self(process)),
+            ProcessState::Exited(exit) => ProcessState::Exited(exit),
+            ProcessState::Running(process) => ProcessState::Running(Self(process)),
         }
     }
 
