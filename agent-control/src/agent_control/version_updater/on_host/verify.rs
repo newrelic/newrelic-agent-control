@@ -170,7 +170,6 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::retry::retry;
     use assert_matches::assert_matches;
     use rstest::rstest;
     use std::time::Duration;
