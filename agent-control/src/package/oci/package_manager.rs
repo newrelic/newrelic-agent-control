@@ -152,6 +152,7 @@ where
     // agent is not started.
     fn run_post_download_hook(
         &self,
+        agent_id: &AgentID,
         package_data: &PackageData,
         install_path: &Path,
     ) -> Result<(), OCIPackageManagerError> {
@@ -162,7 +163,7 @@ where
             "Executing post-download hook for package {}",
             package_data.id
         );
-        let executor = PostDownloadHookExecutor::new(install_path.to_path_buf());
+        let executor = PostDownloadHookExecutor::new(agent_id.clone(), install_path.to_path_buf());
         executor.execute(hook)?;
         Ok(())
     }
@@ -412,7 +413,7 @@ where
             installed_package
         };
 
-        self.run_post_download_hook(&package_data, &package_path)?;
+        self.run_post_download_hook(agent_id, &package_data, &package_path)?;
 
         self.retain_packages(agent_id, installed_package.clone())?;
 

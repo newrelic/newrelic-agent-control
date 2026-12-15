@@ -7,7 +7,6 @@ pub mod binary_metadata;
 pub mod env_var;
 pub mod extract;
 pub mod is_elevated;
-pub mod process_group;
 pub mod retry;
 pub mod sensitive_string;
 pub mod thread_context;

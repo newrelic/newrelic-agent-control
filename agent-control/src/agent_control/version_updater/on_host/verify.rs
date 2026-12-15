@@ -9,7 +9,12 @@ use thiserror::Error;
 use tracing::{debug, error};
 use wrapper_with_default::WrapperWithDefault;
 
-use crate::utils::process_group::ProcessGroup;
+use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use crate::sub_agent::on_host::process_group_tracker::{
+    GroupId, ProcessGroupTracker, TrackedProcessGroup, ephemeral_process_group_tracker,
+    kill_process_tree,
+};
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
@@ -87,7 +92,7 @@ impl ProcessVerifyExecutor {
     fn wait_for_exit(
         &self,
         child: &mut Child,
-        process_group: ProcessGroup,
+        process_group: impl TrackedProcessGroup,
         timeout: Duration,
     ) -> Result<ExitStatus, VerifyError> {
         let deadline = Instant::now() + timeout;
@@ -98,7 +103,7 @@ impl ProcessVerifyExecutor {
                 Some(status) => return Ok(status),
                 None => {
                     if Instant::now() >= deadline {
-                        process_group.kill().map_err(|err| {
+                        kill_process_tree(process_group, child).map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
                         // Reaps the killed child so it does not linger as a zombie.
@@ -122,7 +127,12 @@ impl VerifyExecutor for ProcessVerifyExecutor {
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (mut child, process_group) = ProcessGroup::spawn(command).map_err(|err| {
+        let process_group = ephemeral_process_group_tracker()
+            .group(&GroupId::new(&AgentID::AgentControl, &ExecId::verify()))
+            .map_err(|err| {
+                VerifyError::SubProcessError(format!("creating process group: {err}"))
+            })?;
+        let mut child = process_group.spawn(command).map_err(|err| {
             VerifyError::SubProcessError(format!("spawning verify process: {err}"))
         })?;
 

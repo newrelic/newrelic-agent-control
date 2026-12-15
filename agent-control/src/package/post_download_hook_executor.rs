@@ -6,8 +6,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
+use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
-use crate::utils::process_group::{ProcessGroup, ProcessGroupError};
+use crate::sub_agent::on_host::process_group_tracker::{
+    GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup,
+    ephemeral_process_group_tracker, kill_process_tree,
+};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -17,7 +22,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub enum PostDownloadHookExecutionError {
     /// The hook command could not be spawned or its process group could not be established.
     #[error("failed to run command '{0}': {1}")]
-    SpawnFailed(String, #[source] ProcessGroupError),
+    SpawnFailed(String, #[source] ProcessGroupTrackerError),
 
     /// The hook ran but exited with a non-zero status.
     #[error("script execution failed with exit code {0:?}\nstderr: {1}")]
@@ -39,14 +44,16 @@ fn capture_output(stream: Option<impl Read>) -> String {
 
 /// Runs a package's post-download hook within its installation directory.
 pub struct PostDownloadHookExecutor {
+    agent_id: AgentID,
     package_dir: PathBuf,
     timeout: Duration,
 }
 
 impl PostDownloadHookExecutor {
-    /// Creates an executor that runs hooks inside `package_dir`.
-    pub fn new(package_dir: PathBuf) -> Self {
+    /// Creates an executor that runs the hooks of `agent_id` inside `package_dir`.
+    pub fn new(agent_id: AgentID, package_dir: PathBuf) -> Self {
         Self {
+            agent_id,
             package_dir,
             timeout: DEFAULT_TIMEOUT,
         }
@@ -71,9 +78,12 @@ impl PostDownloadHookExecutor {
             .stderr(Stdio::piped())
             .envs(&post_download_hook.env.0);
 
-        let (mut child, process_group) = ProcessGroup::spawn(cmd).map_err(|e| {
-            PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e)
-        })?;
+        let spawn_failed =
+            |e| PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e);
+        let process_group = ephemeral_process_group_tracker()
+            .group(&GroupId::new(&self.agent_id, &ExecId::post_download_hook()))
+            .map_err(spawn_failed)?;
+        let mut child = process_group.spawn(cmd).map_err(spawn_failed)?;
 
         // Drain stdout/stderr on dedicated threads avoiding deadlocks due to full pipe buffer.
         let stdout_handle = child.stdout.take();
@@ -117,7 +127,7 @@ impl PostDownloadHookExecutor {
                 }
                 None => {
                     if Instant::now() >= deadline {
-                        let _ = process_group.kill();
+                        let _ = kill_process_tree(process_group, &child);
                         let _ = child.wait();
                         let stdout = stdout_reader.join().unwrap_or_default();
                         let stderr = stderr_reader.join().unwrap_or_default();
@@ -254,7 +264,10 @@ mod tests {
         let script_path = temp_dir
             .path()
             .join(format!("{}.{}", script_name, script_extension()));
-        let executor = PostDownloadHookExecutor::new(temp_dir.path().to_path_buf());
+        let executor = PostDownloadHookExecutor::new(
+            AgentID::try_from("test-agent").unwrap(),
+            temp_dir.path().to_path_buf(),
+        );
         (temp_dir, script_path, executor)
     }
 
@@ -356,6 +369,7 @@ mod tests {
 
         let post_download_hook = create_script_hook(script_path, vec![]);
         let executor = PostDownloadHookExecutor {
+            agent_id: AgentID::try_from("test-agent").unwrap(),
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_secs(1),
         };
@@ -404,6 +418,7 @@ mod tests {
 
         let post_download_hook = create_script_hook(script_path, vec![]);
         let executor = PostDownloadHookExecutor {
+            agent_id: AgentID::try_from("test-agent").unwrap(),
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_millis(500),
         };
@@ -452,7 +467,10 @@ mod tests {
 
         let post_download_hook = create_script_hook(script_path, vec![]);
 
-        let executor = PostDownloadHookExecutor::new(temp_dir.path().to_path_buf());
+        let executor = PostDownloadHookExecutor::new(
+            AgentID::try_from("test-agent").unwrap(),
+            temp_dir.path().to_path_buf(),
+        );
         assert!(executor.execute(&post_download_hook).is_ok());
     }
 
