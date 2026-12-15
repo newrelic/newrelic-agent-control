@@ -2,16 +2,17 @@
 use crate::agent_type::runtime_config::restart_policy::{
     BackoffDelay, BackoffLastRetryInterval, BackoffStrategyType, MaxRetries,
 };
+use serde::Serialize;
 
 /// Rendered restart policy configuration.
-#[derive(Debug, PartialEq, Clone, Default)]
+#[derive(Serialize, Debug, PartialEq, Clone, Default)]
 pub struct RestartPolicyConfig {
     /// Strategy configuration to retry in case of failure.
     pub backoff_strategy: BackoffStrategyConfig,
 }
 
 /// Rendered backoff strategy configuration.
-#[derive(Debug, Default, PartialEq, Clone)]
+#[derive(Serialize, Debug, Default, PartialEq, Clone)]
 pub struct BackoffStrategyConfig {
     /// The kind of backoff applied between retries.
     pub backoff_type: BackoffStrategyType,

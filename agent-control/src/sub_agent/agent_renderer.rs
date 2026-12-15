@@ -11,6 +11,7 @@ use crate::agent_type::runtime_config::{Runtime, rendered};
 use crate::agent_type::templates::Templateable;
 use crate::agent_type::variable::dynamic_variables::{DynamicVariables, DynamicVariablesError};
 use crate::agent_type::variable::value::VariableValues;
+use crate::sub_agent::config_hash::ConfigHash;
 use crate::sub_agent::identity::AgentIdentity;
 use crate::sub_agent::on_host::managed_process::spawned_process::log_files::agent_log_dir;
 use crate::value_provider::{Registry, ValueProvider, ValueProviderType};
@@ -49,6 +50,7 @@ pub enum AgentRendererError {
 pub struct RenderedAgent {
     agent_identity: AgentIdentity,
     runtime_config: rendered::Runtime,
+    config_hash: ConfigHash,
 }
 
 impl Display for RenderedAgent {
@@ -58,11 +60,31 @@ impl Display for RenderedAgent {
 }
 
 impl RenderedAgent {
-    pub(crate) fn new(agent_identity: AgentIdentity, runtime_config: rendered::Runtime) -> Self {
-        Self {
+    /// Builds the agent, with the hash of its rendered runtime.
+    ///
+    /// Returns an error if the runtime configuration cannot be hashed.
+    pub(crate) fn try_new(
+        agent_identity: AgentIdentity,
+        runtime_config: rendered::Runtime,
+    ) -> Result<Self, AgentRendererError> {
+        let config_hash = ConfigHash::from_runtime(&runtime_config)
+            .map_err(|e| AgentRendererError::Generic(format!("hashing the runtime: {e}")))?;
+        Ok(Self {
             agent_identity,
             runtime_config,
-        }
+            config_hash,
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used once the hash is part of the process group names"
+        )
+    )]
+    pub(crate) fn config_hash(&self) -> &ConfigHash {
+        &self.config_hash
     }
 
     pub(crate) fn get_onhost_config(&self) -> Result<&OnHost, AgentRendererError> {
@@ -225,10 +247,7 @@ where
 
         let rendered_runtime_config = runtime_config.template_with(&ns_variables)?;
 
-        Ok(RenderedAgent::new(
-            agent_identity.clone(),
-            rendered_runtime_config,
-        ))
+        RenderedAgent::try_new(agent_identity.clone(), rendered_runtime_config)
     }
 }
 
@@ -248,6 +267,8 @@ fn get_expanded_user_values(
 #[allow(missing_docs)]
 pub(crate) mod tests {
 
+    use std::collections::HashSet;
+
     use super::*;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::agent_type_id::AgentTypeID;
@@ -264,6 +285,7 @@ pub(crate) mod tests {
     use fs::directory_manager::DirectoryManagerFs;
     use fs::file::LocalFile;
     use mockall::mock;
+    use rstest::rstest;
     use tempfile::TempDir;
 
     mock! {
@@ -481,6 +503,84 @@ deployment:
                 "bar".to_string(),
             ]),
             on_host.executables.first().unwrap().args.clone()
+        );
+    }
+
+    /// Renders [`HASHED_AGENT_TYPE`] with a new renderer, as every run of Agent Control does, with
+    /// the given `values` and environment variables, and returns the hash of the result. The agent
+    /// type needs `SOME_VARIABLE`, so it is `default` unless `env_vars` gives it another value.
+    fn rendered_hash(values: &str, env_vars: &[(&str, &str)]) -> ConfigHash {
+        let (registry, agent_identity) = registry_for_testing(HASHED_AGENT_TYPE);
+        let mut renderer = AgentRenderer::new_for_testing(registry);
+        renderer.ac_variables = [("SOME_VARIABLE", "default")]
+            .iter()
+            .chain(env_vars)
+            .map(|(name, value)| {
+                (
+                    VariableName::new(Namespace::EnvironmentVariable, *name),
+                    VariableValue::String(value.to_string()),
+                )
+            })
+            .collect();
+        renderer
+            .render_agent(&agent_identity, testing_values(values))
+            .unwrap()
+            .config_hash()
+            .clone()
+    }
+
+    #[test]
+    fn config_hash_is_the_same_on_every_render() {
+        let hashes: HashSet<String> = (0..50)
+            .map(|_| rendered_hash("used: a", &[]).to_string())
+            .collect();
+
+        assert_eq!(hashes.len(), 1);
+    }
+
+    #[rstest]
+    #[case::same_values_and_env_vars(
+        "used: a", &[],
+        "used: a", &[]
+    )]
+    #[case::different_ignored_values(
+        "used: a\nunused: a", &[],
+        "used: a\nunused: b", &[]
+    )]
+    #[case::different_ignored_env_vars(
+        "used: a", &[("IGNORED", "a")],
+        "used: a", &[("IGNORED", "b")]
+    )]
+    fn config_hash_stays_the_same(
+        #[case] values: &str,
+        #[case] env_vars: &[(&str, &str)],
+        #[case] other_values: &str,
+        #[case] other_env_vars: &[(&str, &str)],
+    ) {
+        assert_eq!(
+            rendered_hash(values, env_vars),
+            rendered_hash(other_values, other_env_vars)
+        );
+    }
+
+    #[rstest]
+    #[case::different_values(
+        "used: a", &[],
+        "used: b", &[]
+    )]
+    #[case::different_env_vars(
+        "used: a\nunused: a", &[("SOME_VARIABLE", "x")],
+        "used: a\nunused: b", &[("SOME_VARIABLE", "y")]
+    )]
+    fn config_hash_changes(
+        #[case] values: &str,
+        #[case] env_vars: &[(&str, &str)],
+        #[case] other_values: &str,
+        #[case] other_env_vars: &[(&str, &str)],
+    ) {
+        assert_ne!(
+            rendered_hash(values, env_vars),
+            rendered_hash(other_values, other_env_vars)
         );
     }
 
@@ -1111,6 +1211,37 @@ backoff:
   retries: 30
   interval: -300
   type: fafafa
+"#;
+
+    const HASHED_AGENT_TYPE: &str = r#"
+namespace: newrelic
+name: hashed
+version: 0.1.0
+platform: host
+operating_system: linux
+variables:
+  used:
+    type: string
+    required: true
+  unused:
+    type: string
+    required: false
+    default: none
+deployment:
+  filesystem:
+    some.yaml:
+      kind: file
+      text: other
+  executables:
+    - id: first
+      path: /opt/first
+      args:
+        - ${nr-var:used}
+      env:
+        FIRST: ${nr-var:used}-1
+        SECOND: ${nr-var:used}-2
+        THIRD: ${nr-var:used}-3
+        env_field: "${nr-env:SOME_VARIABLE}"
 "#;
 
     const K8S_AGENT_TYPE_YAML_VARIABLES: &str = r#"

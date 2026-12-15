@@ -1,16 +1,17 @@
 //! The rendered runtime configuration produced after templating an agent type.
 use crate::agent_type::runtime_config::{k8s::K8s, on_host::rendered::OnHost};
+use serde::Serialize;
 
 /// The runtime definition of an agent type after it has been completely rendered by the
 /// templating process.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Runtime {
     /// The rendered deployment instructions.
     pub deployment: Deployment,
 }
 
 /// Deployment definition for an agent type after templating.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum Deployment {
     /// An on-host deployment.

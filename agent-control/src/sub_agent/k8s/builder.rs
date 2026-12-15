@@ -311,12 +311,13 @@ pub mod tests {
             AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
         ));
 
-        let rendered_agent = RenderedAgent::new(
+        let rendered_agent = RenderedAgent::try_new(
             agent_identity,
             Runtime {
                 deployment: Deployment::K8s(k8s_sample_runtime_config(true)),
             },
-        );
+        )
+        .unwrap();
 
         let supervisor_builder = testing_supervisor_builder();
 
@@ -330,12 +331,13 @@ pub mod tests {
             AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
         ));
 
-        let rendered_agent = RenderedAgent::new(
+        let rendered_agent = RenderedAgent::try_new(
             agent_identity,
             Runtime {
                 deployment: Deployment::K8s(k8s_sample_runtime_config(false)),
             },
-        );
+        )
+        .unwrap();
 
         let supervisor_builder = testing_supervisor_builder();
 

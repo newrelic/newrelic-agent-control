@@ -2,6 +2,7 @@
 use fs::file::copier::FileCopier;
 use fs::file::deleter::FileDeleter;
 use fs::{directory_manager::DirectoryManager, file::writer::FileWriter};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -15,13 +16,13 @@ use tracing::trace;
 ///
 /// `BTreeMap`, not `HashMap`: entries always write in sorted key order, so one entry can depend
 /// on another (e.g. a config expecting a sibling binary to exist first).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct FileSystem {
     pub(super) entries: BTreeMap<PathBuf, RenderedEntry>,
 }
 
 /// The source of a rendered file's bytes.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub enum FileContent {
     /// Literal (rendered) content written verbatim.
     Text(String),
@@ -30,7 +31,7 @@ pub enum FileContent {
 }
 
 /// A single rendered filesystem entry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub enum RenderedEntry {
     /// A file whose bytes come either from inline content or from a copied source file.
     File {
@@ -157,7 +158,7 @@ impl FileSystem {
 }
 
 /// Rendered shared filesystem tree, materialized under the base shared across sub-agents.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct SharedFileSystem {
     entries: BTreeMap<PathBuf, RenderedEntry>,
 }

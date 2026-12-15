@@ -11,7 +11,7 @@ const REPOSITORY_TOTAL_LENGTH_MAX: usize = 255;
 const TAG_TOTAL_LENGTH_MAX: usize = 128;
 
 /// A rendered package with its download source and optional post-download hook.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Package {
     /// Download defines the supported repository sources for the packages.
     pub download: Download,
@@ -20,14 +20,14 @@ pub struct Package {
 }
 
 /// Rendered download source for a package.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Download {
     /// OCI repository definition
     pub oci: Oci,
 }
 
 /// Rendered, validated OCI source for a package.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Oci {
     /// The repository name.
     pub repository: Repository,
@@ -38,7 +38,7 @@ pub struct Oci {
 }
 
 /// Rendered post-download hook.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct PostDownloadHook {
     /// Absolute path to the command/executable (e.g., "/bin/bash", "/usr/bin/python3")
     pub path: String,
@@ -83,7 +83,7 @@ impl Oci {
 pub struct InvalidRepository(String);
 
 /// A validated OCI repository name.
-#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Debug, Deserialize, Clone, PartialEq)]
 pub struct Repository(String);
 
 impl Display for Repository {

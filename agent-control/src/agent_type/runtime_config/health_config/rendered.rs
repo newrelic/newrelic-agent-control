@@ -1,4 +1,5 @@
 //! Health-check configuration for on-host agents after templating.
+use serde::Serialize;
 use std::collections::HashMap;
 
 use crate::agent_type::runtime_config::health_config::{
@@ -7,7 +8,7 @@ use crate::agent_type::runtime_config::health_config::{
 use crate::checkers::health::health_checker::{HealthCheckInterval, InitialDelay};
 
 /// Rendered on-host health-check configuration.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct OnHostHealthConfig {
     /// The duration to wait between health checks.
     pub(crate) interval: HealthCheckInterval,
@@ -20,7 +21,7 @@ pub struct OnHostHealthConfig {
 }
 
 /// A single rendered on-host health check.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub(crate) enum OnHostHealthCheckDefinition {
     /// Process probe.
     Process,
@@ -30,7 +31,7 @@ pub(crate) enum OnHostHealthCheckDefinition {
     File(FileHealth),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub(crate) struct HttpHealth {
     pub(crate) host: HttpHost,
     /// The HTTP path to check for the health check.

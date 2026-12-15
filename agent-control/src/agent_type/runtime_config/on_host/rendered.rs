@@ -8,10 +8,11 @@ use crate::agent_type::runtime_config::{
         filesystem::rendered::{FileSystem, SharedFileSystem},
     },
 };
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// On-host deployment configuration after templating.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct OnHost {
     /// The executables to supervise.
     pub executables: Vec<Executable>,

@@ -1,11 +1,11 @@
 //! On-host executable definition after templating.
 use super::ExecId;
 use crate::agent_type::runtime_config::restart_policy::rendered::RestartPolicyConfig;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Rendered on-host executable.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Executable {
     /// Executable identifier, unique within the agent.
     pub id: ExecId,
@@ -20,14 +20,14 @@ pub struct Executable {
 }
 
 /// Rendered environment variables.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Serialize, Debug, Default, Clone, PartialEq)]
 pub struct Env(
     /// The environment variable map.
     pub HashMap<String, String>,
 );
 
 /// Rendered command-line arguments.
-#[derive(Debug, Default, Deserialize, Clone, PartialEq)]
+#[derive(Serialize, Debug, Default, Deserialize, Clone, PartialEq)]
 pub struct Args(
     /// The argument list.
     pub Vec<String>,

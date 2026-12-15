@@ -2110,7 +2110,7 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent = RenderedAgent::try_new(agent_identity.clone(), runtime).unwrap();
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2366,7 +2366,7 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent = RenderedAgent::try_new(agent_identity.clone(), runtime).unwrap();
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2499,7 +2499,7 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent = RenderedAgent::try_new(agent_identity.clone(), runtime).unwrap();
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)
@@ -2691,7 +2691,7 @@ declared-dir:
             deployment: Deployment::Host(on_host_config.clone()),
         };
 
-        let rendered_agent = RenderedAgent::new(agent_identity.clone(), runtime);
+        let rendered_agent = RenderedAgent::try_new(agent_identity.clone(), runtime).unwrap();
 
         let started_supervisor = started_supervisor
             .apply(rendered_agent)

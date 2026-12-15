@@ -672,7 +672,7 @@ pub mod tests {
             .expect("supervisor started");
 
         // Apply new config
-        let rendered_agent = RenderedAgent::new(
+        let rendered_agent = RenderedAgent::try_new(
             AgentIdentity::from((
                 AgentID::try_from(TEST_AGENT_ID).unwrap(),
                 AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
@@ -680,7 +680,8 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(config),
             },
-        );
+        )
+        .unwrap();
 
         let Ok(started) = started.apply(rendered_agent) else {
             // We need to do this because the started supervisor does not implement `Debug`!
@@ -744,7 +745,7 @@ pub mod tests {
         let started = SupervisorStarter::start(not_started, sub_agent_internal_publisher)
             .expect("supervisor started");
 
-        let rendered_agent = RenderedAgent::new(
+        let rendered_agent = RenderedAgent::try_new(
             AgentIdentity::from((
                 AgentID::try_from(TEST_AGENT_ID).unwrap(),
                 AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
@@ -752,7 +753,8 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(new_config),
             },
-        );
+        )
+        .unwrap();
 
         let Ok(started) = started.apply(rendered_agent) else {
             panic!("supervisor applied");
@@ -800,7 +802,7 @@ pub mod tests {
         let started = SupervisorStarter::start(not_started, sub_agent_internal_publisher)
             .expect("supervisor started");
 
-        let rendered_agent = RenderedAgent::new(
+        let rendered_agent = RenderedAgent::try_new(
             AgentIdentity::from((
                 AgentID::try_from(TEST_AGENT_ID).unwrap(),
                 AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
@@ -808,7 +810,8 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(new_config),
             },
-        );
+        )
+        .unwrap();
 
         let Ok(started) = started.apply(rendered_agent) else {
             panic!("supervisor applied");
