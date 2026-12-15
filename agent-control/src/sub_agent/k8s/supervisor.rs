@@ -460,6 +460,7 @@ pub mod tests {
     use crate::k8s::error::K8sError;
     use crate::k8s::labels::AGENT_ID_LABEL_KEY;
     use crate::k8s::labels::Labels;
+    use crate::sub_agent::config_hash::ConfigHash;
     use crate::sub_agent::identity::AgentIdentity;
     use crate::sub_agent::supervisor::Supervisor;
     use crate::sub_agent::supervisor::SupervisorStarter;
@@ -680,6 +681,7 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(config),
             },
+            ConfigHash::test_default(),
         );
 
         let Ok(started) = started.apply(rendered_agent) else {
@@ -752,6 +754,7 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(new_config),
             },
+            ConfigHash::test_default(),
         );
 
         let Ok(started) = started.apply(rendered_agent) else {
@@ -808,6 +811,7 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(new_config),
             },
+            ConfigHash::test_default(),
         );
 
         let Ok(started) = started.apply(rendered_agent) else {

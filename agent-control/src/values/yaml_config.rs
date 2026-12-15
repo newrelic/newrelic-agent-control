@@ -10,7 +10,7 @@ use opamp_client::opamp::proto::AgentCapabilities;
 use opamp_client::operation::capabilities::Capabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use thiserror::Error;
 
 /// The YAMLConfig represent any YAML config that the AgentControl can read and store.
@@ -222,6 +222,12 @@ impl Templateable for HashMap<String, serde_json::Value> {
 impl From<YAMLConfig> for HashMap<String, serde_json::Value> {
     fn from(values: YAMLConfig) -> Self {
         values.0
+    }
+}
+
+impl From<YAMLConfig> for BTreeMap<String, serde_json::Value> {
+    fn from(values: YAMLConfig) -> Self {
+        BTreeMap::from_iter(values.0)
     }
 }
 

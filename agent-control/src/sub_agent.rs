@@ -7,6 +7,7 @@
 
 pub mod agent_renderer;
 pub mod collection;
+pub mod config_hash;
 pub mod error;
 pub mod health_checker;
 pub mod identity;
