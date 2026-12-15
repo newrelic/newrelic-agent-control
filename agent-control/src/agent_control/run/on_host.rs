@@ -48,8 +48,7 @@ use crate::sub_agent::on_host::builder::OnHostSubAgentBuilder;
 use crate::sub_agent::on_host::builder::SupervisorBuilderOnHost;
 use crate::sub_agent::on_host::process_group_tracker::platform_process_group_tracker;
 use crate::sub_agent::remote_config_parser::AgentRemoteConfigParser;
-#[cfg(target_family = "unix")]
-use crate::utils::process_group::ProcessGroup;
+use crate::utils::process_group::ProcessGroupSpawner;
 use crate::utils::time::SystemClock;
 use crate::value_provider::ValueProviders;
 use crate::value_provider::file::FileProvider;
@@ -133,19 +132,24 @@ impl AgentControlRunner {
         let instance_id_getter =
             InstanceIDWithIdentifiersGetter::new(instance_id_storer.clone(), identifiers.clone());
 
-        let agents_package_manager = Arc::new(OCIPackageManager::new(
-            OCIPackageArtifactDownloader::new(
-                self.oci_client.clone(),
-                self.bootstrap_config.oci.registry.clone(),
-                self.bootstrap_config.oci.auth.clone(),
-                agent_control_config
-                    .agent_packages
-                    .signature_verification_enabled
-                    .into(),
-            ),
-            DirectoryManagerFs,
-            remote_dir.clone(),
-        ));
+        let process_groups = ProcessGroupSpawner::detect();
+
+        let agents_package_manager = Arc::new(
+            OCIPackageManager::new(
+                OCIPackageArtifactDownloader::new(
+                    self.oci_client.clone(),
+                    self.bootstrap_config.oci.registry.clone(),
+                    self.bootstrap_config.oci.auth.clone(),
+                    agent_control_config
+                        .agent_packages
+                        .signature_verification_enabled
+                        .into(),
+                ),
+                DirectoryManagerFs,
+                remote_dir.clone(),
+            )
+            .with_process_groups(process_groups.clone()),
+        );
 
         let agent_filesystem_base = remote_dir.join(AGENT_FILESYSTEM_FOLDER_NAME);
         let fleet_data_base = remote_dir.join(FOLDER_NAME_FLEET_DATA);
@@ -167,7 +171,7 @@ impl AgentControlRunner {
         );
         // Before anything starts a short-lived process, so only a previous run's are removed.
         #[cfg(target_family = "unix")]
-        ProcessGroup::remove_leftovers();
+        process_groups.remove_leftovers();
         debug!("Cleaning up resources of agents removed while Agent Control was stopped");
         resource_cleaner.cleanup_stale_agents(&agent_control_config.dynamic.agents);
 
@@ -275,7 +279,8 @@ impl AgentControlRunner {
             .with_retry_policy((&agent_control_config.self_update.download_retry).into()),
             DirectoryManagerFs,
             remote_dir.clone(),
-        );
+        )
+        .with_process_groups(process_groups.clone());
 
         let self_replacer = match self.self_replace_target {
             Some(target) => BinaryReplacer::with_target(target),
@@ -287,7 +292,7 @@ impl AgentControlRunner {
             agent_control_config.self_update.enabled.into(),
             agent_control_internal_publisher.clone(),
             agent_control_package_manager,
-            ProcessVerifyExecutor::default(),
+            ProcessVerifyExecutor::default().with_process_groups(process_groups),
             self_replacer,
             agent_control_config.self_update.package.clone(),
             agent_control_config.self_update.upgrade_backoff.clone(),

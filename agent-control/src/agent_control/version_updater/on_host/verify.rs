@@ -1,6 +1,6 @@
 //! Dry-run verification of a downloaded Agent Control binary before self-replacing.
 
-use crate::utils::process_group::{ProcessGroup, WaitError};
+use crate::utils::process_group::{ProcessGroupSpawner, WaitError};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
@@ -71,6 +71,7 @@ pub struct VerifyTimeout(Duration);
 #[derive(Debug, Default)]
 pub struct ProcessVerifyExecutor {
     timeout: VerifyTimeout,
+    process_groups: ProcessGroupSpawner,
 }
 
 impl ProcessVerifyExecutor {
@@ -78,7 +79,14 @@ impl ProcessVerifyExecutor {
     pub fn new(timeout: impl Into<VerifyTimeout>) -> Self {
         Self {
             timeout: timeout.into(),
+            process_groups: ProcessGroupSpawner::default(),
         }
+    }
+
+    /// Starts the verify subprocess with the given spawner instead of the default one.
+    pub fn with_process_groups(mut self, process_groups: ProcessGroupSpawner) -> Self {
+        self.process_groups = process_groups;
+        self
     }
 }
 
@@ -92,7 +100,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (mut child, process_group) = ProcessGroup::spawn(command).map_err(|err| {
+        let (mut child, process_group) = self.process_groups.spawn(command).map_err(|err| {
             VerifyError::SubProcessError(format!("spawning verify process: {err}"))
         })?;
 

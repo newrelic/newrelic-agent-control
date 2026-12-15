@@ -1,6 +1,8 @@
 //! Cross-platform primitive for killing a spawned process together with any descendants it
 //! spawned, not just the direct child.
 use std::process::{Child, Command, ExitStatus};
+#[cfg(target_family = "unix")]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
@@ -36,26 +38,72 @@ enum UnixGroup {
     Pgid(i32),
     /// The child runs in a cgroup of its own, which nothing can leave.
     Cgroup {
-        cgroups: &'static EphemeralCgroups,
+        cgroups: Arc<EphemeralCgroups>,
         name: CgroupName,
     },
 }
 
-impl ProcessGroup {
-    /// Spawns `command` in a new cgroup when the host supports them, and as the leader of a new
-    /// process group otherwise, returning the child together with a handle that can kill the
-    /// whole group.
+/// Starts processes together with the [`ProcessGroup`] that kills their whole tree.
+///
+/// On Linux hosts that can create cgroups they run in one, which no descendant can leave. Anywhere
+/// else they lead a process group on Unix, or run in a Job Object on Windows. The default does
+/// not use cgroups.
+#[derive(Debug, Clone, Default)]
+pub struct ProcessGroupSpawner {
     #[cfg(target_family = "unix")]
-    pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
-        use std::os::unix::process::CommandExt;
-        const USE_PID_AS_PGID: i32 = 0;
-        if let Some(cgroups) = EphemeralCgroups::detect() {
+    cgroups: Option<Arc<EphemeralCgroups>>,
+}
+
+impl ProcessGroupSpawner {
+    /// Checks what this host supports. On Unix it starts a process in a cgroup to find out, so
+    /// call it once and share the result.
+    pub fn detect() -> Self {
+        #[cfg(target_family = "unix")]
+        {
+            Self {
+                cgroups: EphemeralCgroups::detect().map(Arc::new),
+            }
+        }
+        #[cfg(target_family = "windows")]
+        {
+            Self::default()
+        }
+    }
+
+    /// Spawns `command`, returning the child together with a handle that can kill its whole group.
+    pub fn spawn(&self, command: Command) -> Result<(Child, ProcessGroup), ProcessGroupError> {
+        #[cfg(target_family = "unix")]
+        if let Some(cgroups) = &self.cgroups {
             let (child, name) = cgroups
                 .spawn(command)
                 .map_err(|e| ProcessGroupError(format!("failed to spawn process: {e}")))?;
-            let unix_group = UnixGroup::Cgroup { cgroups, name };
-            return Ok((child, Self { unix_group }));
+            let unix_group = UnixGroup::Cgroup {
+                cgroups: Arc::clone(cgroups),
+                name,
+            };
+            return Ok((child, ProcessGroup { unix_group }));
         }
+        ProcessGroup::spawn_in_new_group(command)
+    }
+
+    /// Kills and removes the cgroups of processes that a previous run left behind. It must run
+    /// before Agent Control starts any. It does nothing when the host does not support cgroups,
+    /// as those processes then run in process groups, which leave nothing behind.
+    #[cfg(target_family = "unix")]
+    pub fn remove_leftovers(&self) {
+        if let Some(cgroups) = &self.cgroups {
+            cgroups.remove_leftovers();
+        }
+    }
+}
+
+impl ProcessGroup {
+    /// Spawns `command` as the leader of a new process group, returning the child together with
+    /// a handle that can kill the whole group.
+    #[cfg(target_family = "unix")]
+    fn spawn_in_new_group(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
+        use std::os::unix::process::CommandExt;
+        const USE_PID_AS_PGID: i32 = 0;
         command.process_group(USE_PID_AS_PGID);
         let child = command
             .spawn()
@@ -74,7 +122,7 @@ impl ProcessGroup {
     /// can kill the whole group. The process is created suspended and resumed once it is in the
     /// job, so it runs nothing outside the group. If that fails, the child is killed.
     #[cfg(target_family = "windows")]
-    pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
+    fn spawn_in_new_group(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
         let job_object = TemporaryJobObject::new().map_err(|e| ProcessGroupError(e.to_string()))?;
         let child = job_object
             .spawn(&mut command)
@@ -143,16 +191,6 @@ impl ProcessGroup {
             }
         }
     }
-
-    /// Kills and removes the cgroups of short-lived processes that a previous run left behind. It
-    /// must run before Agent Control starts any of them. It does nothing when the host does not
-    /// support cgroups, as those processes then run in process groups, which leave nothing behind.
-    #[cfg(target_family = "unix")]
-    pub fn remove_leftovers() {
-        if let Some(cgroups) = EphemeralCgroups::detect() {
-            cgroups.remove_leftovers();
-        }
-    }
 }
 
 /// Error produced by [`ProcessGroup::wait_with_timeout`].
@@ -187,8 +225,9 @@ mod tests {
             grandchild_pid_file.display()
         ));
 
-        let (mut child, process_group) =
-            ProcessGroup::spawn(command).expect("failed to spawn process group");
+        let (mut child, process_group) = ProcessGroupSpawner::default()
+            .spawn(command)
+            .expect("failed to spawn process group");
 
         let grandchild_pid: i32 = retry(50, Duration::from_millis(100), || {
             fs::read_to_string(&grandchild_pid_file)
@@ -238,8 +277,9 @@ mod tests {
                 grandchild_pid_file.display()
             ));
 
-        let (mut child, process_group) =
-            ProcessGroup::spawn(command).expect("failed to spawn process group");
+        let (mut child, process_group) = ProcessGroupSpawner::default()
+            .spawn(command)
+            .expect("failed to spawn process group");
 
         let grandchild_pid: u32 = retry(50, Duration::from_millis(200), || {
             fs::read_to_string(&grandchild_pid_file)
@@ -279,8 +319,9 @@ mod tests {
                 grandchild_pid_file.display()
             ));
 
-        let (mut child, process_group) =
-            ProcessGroup::spawn(command).expect("failed to spawn process group");
+        let (mut child, process_group) = ProcessGroupSpawner::default()
+            .spawn(command)
+            .expect("failed to spawn process group");
         assert!(child.wait().unwrap().success());
 
         let grandchild_pid: u32 = retry(50, Duration::from_millis(200), || {

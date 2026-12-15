@@ -7,7 +7,7 @@ use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
-use crate::utils::process_group::{ProcessGroup, ProcessGroupError, WaitError};
+use crate::utils::process_group::{ProcessGroupError, ProcessGroupSpawner, WaitError};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -45,6 +45,7 @@ fn capture_output(stream: Option<impl Read>) -> String {
 pub struct PostDownloadHookExecutor {
     package_dir: PathBuf,
     timeout: Duration,
+    process_groups: ProcessGroupSpawner,
 }
 
 impl PostDownloadHookExecutor {
@@ -53,7 +54,14 @@ impl PostDownloadHookExecutor {
         Self {
             package_dir,
             timeout: DEFAULT_TIMEOUT,
+            process_groups: ProcessGroupSpawner::default(),
         }
+    }
+
+    /// Starts the hooks with the given spawner instead of the default one.
+    pub fn with_process_groups(mut self, process_groups: ProcessGroupSpawner) -> Self {
+        self.process_groups = process_groups;
+        self
     }
 
     /// Executes the given post-download hook, returning an error on failure or timeout.
@@ -75,7 +83,7 @@ impl PostDownloadHookExecutor {
             .stderr(Stdio::piped())
             .envs(&post_download_hook.env.0);
 
-        let (mut child, process_group) = ProcessGroup::spawn(cmd).map_err(|e| {
+        let (mut child, process_group) = self.process_groups.spawn(cmd).map_err(|e| {
             PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e)
         })?;
 
@@ -349,6 +357,7 @@ mod tests {
         let executor = PostDownloadHookExecutor {
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_secs(1),
+            process_groups: ProcessGroupSpawner::default(),
         };
 
         let result = executor.execute(&post_download_hook);
@@ -397,6 +406,7 @@ mod tests {
         let executor = PostDownloadHookExecutor {
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_millis(500),
+            process_groups: ProcessGroupSpawner::default(),
         };
 
         let start = std::time::Instant::now();

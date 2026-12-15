@@ -10,18 +10,11 @@
 
 use cgroup_tracker::{CgroupName, CgroupTracker, CgroupTrackerError, PidCgroupPrefix};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock, PoisonError};
 use tracing::{debug, info, warn};
 
 /// Prefix of the cgroups, which are named `<prefix>_<pid>`. The pid is only digits, so the name
 /// never parses as the `<agent_id>_<exec_id>` of the cgroup of a sub-agent executable.
 pub(crate) const PREFIX: &str = "ac-ephemeral";
-
-static EPHEMERAL_CGROUPS: OnceLock<Option<EphemeralCgroups>> = OnceLock::new();
-
-/// A failed spawn removes the empty cgroups of the prefix, including the one of a concurrent spawn
-/// that has not joined it yet. Spawning one at a time avoids that.
-static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
 /// The cgroups of the processes started for a short time.
 #[derive(Debug)]
@@ -31,13 +24,9 @@ pub(super) struct EphemeralCgroups {
 }
 
 impl EphemeralCgroups {
-    /// The ephemeral cgroups of this host, `None` if it cannot create them. It is decided on the
-    /// first call, by starting a process in one.
-    pub(super) fn detect() -> Option<&'static Self> {
-        EPHEMERAL_CGROUPS.get_or_init(Self::probe).as_ref()
-    }
-
-    fn probe() -> Option<Self> {
+    /// The ephemeral cgroups of this host, `None` if it cannot create them. It starts a process in
+    /// one to find out, so call it once.
+    pub(super) fn detect() -> Option<Self> {
         if !cfg!(target_os = "linux") {
             return None;
         }
@@ -71,7 +60,6 @@ impl EphemeralCgroups {
         &self,
         command: Command,
     ) -> Result<(Child, CgroupName), CgroupTrackerError> {
-        let _one_at_a_time = SPAWN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         self.tracker.spawn_named_after_pid(&self.prefix, command)
     }
 

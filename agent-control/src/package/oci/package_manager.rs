@@ -11,6 +11,7 @@ use crate::package::oci::downloader::OCIPackageArtifactDownloader;
 use crate::package::post_download_hook_executor::{
     PostDownloadHookExecutionError, PostDownloadHookExecutor,
 };
+use crate::utils::process_group::ProcessGroupSpawner;
 use fs::directory_manager::{DirectoryManager, DirectoryManagerFs};
 use fs::file::LocalFile;
 use fs::file::reader::FileReader;
@@ -37,6 +38,7 @@ where
     directory_manager: DM,
     remote_dir: PathBuf,
     latest_installed_packages: Mutex<HashMap<AgentID, InstalledPackageData>>,
+    process_groups: ProcessGroupSpawner,
 }
 
 /// Errors returned by the OCI package manager.
@@ -114,7 +116,14 @@ where
             directory_manager,
             remote_dir,
             latest_installed_packages: Mutex::new(HashMap::new()),
+            process_groups: ProcessGroupSpawner::default(),
         }
+    }
+
+    /// Runs the post-download hooks with the given spawner instead of the default one.
+    pub fn with_process_groups(mut self, process_groups: ProcessGroupSpawner) -> Self {
+        self.process_groups = process_groups;
+        self
     }
 
     /// Downloads and installs the OCI package specified in `package_data`.
@@ -162,7 +171,8 @@ where
             "Executing post-download hook for package {}",
             package_data.id
         );
-        let executor = PostDownloadHookExecutor::new(install_path.to_path_buf());
+        let executor = PostDownloadHookExecutor::new(install_path.to_path_buf())
+            .with_process_groups(self.process_groups.clone());
         executor.execute(hook)?;
         Ok(())
     }

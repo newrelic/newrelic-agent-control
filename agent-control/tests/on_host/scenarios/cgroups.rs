@@ -24,7 +24,7 @@ use cgroup_tracker::{CgroupName, CgroupTracker};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
-use newrelic_agent_control::utils::process_group::ProcessGroup;
+use newrelic_agent_control::utils::process_group::ProcessGroupSpawner;
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -410,7 +410,7 @@ fn killing_a_short_lived_process_group_reaches_descendants_that_left_the_process
         ))
         .stdout(Stdio::null());
 
-    let (mut child, group) = ProcessGroup::spawn(command).unwrap();
+    let (mut child, group) = ProcessGroupSpawner::detect().spawn(command).unwrap();
     let detached = wait_for_pid_file(&pid_file);
     assert!(
         cgroup_of(detached).contains("ac-ephemeral_"),
@@ -430,7 +430,7 @@ fn killing_a_short_lived_process_group_reaches_descendants_that_left_the_process
 fn the_cgroups_of_short_lived_processes_left_by_a_previous_run_are_removed() {
     let mut command = Command::new("sleep");
     command.arg("3600");
-    let (mut child, group) = ProcessGroup::spawn(command).unwrap();
+    let (mut child, group) = ProcessGroupSpawner::detect().spawn(command).unwrap();
     let pid = child.id() as i32;
     let cgroup_name = format!("ac-ephemeral_{pid}");
     let tracker = CgroupTracker::detect().unwrap();
@@ -445,7 +445,7 @@ fn the_cgroups_of_short_lived_processes_left_by_a_previous_run_are_removed() {
     // The handle is lost without killing the group, like a crash would.
     std::mem::forget(group);
 
-    ProcessGroup::remove_leftovers();
+    ProcessGroupSpawner::detect().remove_leftovers();
 
     let _ = child.wait();
     assert!(!is_alive(pid));
