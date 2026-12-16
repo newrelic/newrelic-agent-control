@@ -20,8 +20,9 @@ impl TemporaryJobObject {
     /// Starts `command` and creates the JobObject it runs in. Processes it creates join the job
     /// too.
     ///
-    /// The process is created suspended, the job only after it, and the process is resumed once
-    /// it is in the job, see [spawn_suspended]. If anything fails, the process is killed.
+    /// The process is created suspended, the job is created, the process is assigned to the job,
+    /// and once has joined it is resumed, see [spawn_suspended].
+    /// If anything fails, the process is killed.
     ///
     /// If this process is killed before the assignment, the child stays suspended and untracked:
     /// it never runs, and nothing else is affected.
