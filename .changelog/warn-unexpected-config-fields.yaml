@@ -1,0 +1,2 @@
+type: enhancement
+message: "Agent Control now logs a warning for each unexpected field in its local and remote configuration, instead of silently ignoring it."
