@@ -287,7 +287,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]
-    fn permanent_tracker_lists_the_job_it_spawned_into() {
+    fn permanent_tracker_lists_the_job_it_spawned_into_as_root() {
+        job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
+            .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
         let id = GroupId::new(
             &AgentID::try_from("gc-spawned").unwrap(),
             &ExecId::try_from("exec").unwrap(),
