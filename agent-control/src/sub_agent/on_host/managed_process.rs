@@ -97,35 +97,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
         let group_id = GroupId::new(agent_id, &executable.id);
-        let previous_groups = process_group_tracker
-            .filter_tracked_groups(|id| id == &group_id)
-            .map_err(CommandError::Tracker)?;
-
-        // The first group still running the executable is adopted. Whatever the others hold is
-        // leftovers of a process that is gone.
-        // TODO: groups are named after the agent and the executable, so there is at most one and
-        // the order does not matter. Once the name also holds the pid of the process, several
-        // groups can exist and the order of the listing decides which one is adopted: check the
-        // pid in the name of each group instead.
-        let mut adopted = None;
-        for group in previous_groups {
-            if adopted.is_none() {
-                // An adoption error must not leave the agent down: start a new process instead.
-                match group.try_adopt() {
-                    Ok(Some(pid)) => {
-                        adopted = Some((pid, group));
-                        continue;
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        warn!(%agent_id, exec_id = %executable.id, "Failed to adopt a running executable, starting a new one: {err}");
-                    }
-                }
-            }
-            group.kill().map_err(CommandError::Tracker)?;
-        }
-
-        match adopted {
+        match Self::adopt_previous_group(process_group_tracker, &group_id, agent_id, executable)? {
             Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
@@ -137,6 +109,53 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 executable,
                 maybe_log_dir,
             ),
+        }
+    }
+
+    /// Adopts the process a previous run left in the group `group_id`, returning its pid together
+    /// with the group. Only a single group is adopted: nothing tells which one of several groups
+    /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
+    /// none is.
+    // TODO: groups are named after the agent and the executable, so there is at most one. Once the
+    // name also holds the pid of the process, several groups can exist, and killing all of them
+    // restarts the executable: decide which one to adopt.
+    fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
+        agent_id: &AgentID,
+        executable: &ExecutableData,
+    ) -> Result<Option<(u32, G)>, CommandError> {
+        let mut previous_groups = process_group_tracker
+            .filter_tracked_groups(|id| id == group_id)
+            .map_err(CommandError::Tracker)?;
+
+        if previous_groups.len() > 1 {
+            warn!(%agent_id, exec_id = %executable.id, groups = previous_groups.len(), "Found several process groups of the executable, killing all of them and starting a new one");
+            for group in previous_groups {
+                group.kill().map_err(CommandError::Tracker)?;
+            }
+            return Ok(None);
+        }
+
+        if previous_groups.is_empty() {
+            return Ok(None);
+        }
+
+        // Exactly one group is left.
+        let group = previous_groups.remove(0);
+
+        // An adoption error must not leave the agent down: start a new process instead.
+        match group.try_adopt() {
+            Ok(Some(pid)) => Ok(Some((pid, group))),
+            Ok(None) => {
+                group.kill().map_err(CommandError::Tracker)?;
+                Ok(None)
+            }
+            Err(err) => {
+                warn!(%agent_id, exec_id = %executable.id, "Failed to adopt a running executable, starting a new one: {err}");
+                group.kill().map_err(CommandError::Tracker)?;
+                Ok(None)
+            }
         }
     }
 
@@ -429,6 +448,7 @@ mod tests {
         use crate::sub_agent::on_host::process_group_tracker::tests::{
             CountingProcessGroup, CountingProcessGroupTracker, Leadership,
         };
+        use tracing_test::traced_test;
 
         /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
         /// tests count what happens afterwards.
@@ -651,7 +671,9 @@ mod tests {
         }
 
         #[test]
-        fn start_adopts_the_first_group_and_kills_the_others() {
+        #[traced_test]
+        fn start_kills_every_group_and_spawns_when_several_were_left() {
+            // Both groups report a running process, so only their number prevents the adoption.
             let tracker = CountingProcessGroupTracker::adopting(
                 vec![previous_group(), previous_group()],
                 4242,
@@ -666,8 +688,12 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(process.pid, 4242);
-            assert_eq!(tracker.kills(), 1);
+            assert_ne!(process.pid, 4242);
+            assert_eq!(tracker.kills(), 2);
+            assert!(logs_contain(
+                "Found several process groups of the executable, killing all of them and starting a new one"
+            ));
+            process.shutdown().unwrap();
         }
     }
 }
