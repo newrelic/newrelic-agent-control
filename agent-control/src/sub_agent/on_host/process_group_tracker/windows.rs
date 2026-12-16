@@ -142,6 +142,7 @@ mod tests {
     use crate::agent_control::agent_id::AGENT_ID_MAX_LENGTH;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
+    use crate::sub_agent::config_hash::ConfigHash;
     use crate::utils::retry::retry;
     use job_object::JobHandle;
     use rstest::rstest;
@@ -167,6 +168,7 @@ mod tests {
         GroupPrefix::new(
             &AgentID::try_from("tracker-test").unwrap(),
             &ExecId::try_from("exec").unwrap(),
+            &ConfigHash::test_default(),
         )
     }
 
@@ -289,6 +291,7 @@ mod tests {
         let prefix = GroupPrefix::new(
             &AgentID::try_from("gc-spawned").unwrap(),
             &ExecId::try_from("exec").unwrap(),
+            &ConfigHash::test_default(),
         );
         let (group, mut child) = WindowsProcessGroupTracker::Permanent
             .spawn_in_new_group(&prefix, exit_0())
@@ -308,7 +311,7 @@ mod tests {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
-        let prefix = GroupPrefix::new(&longest_agent_id, &exec_id);
+        let prefix = GroupPrefix::new(&longest_agent_id, &exec_id, &ConfigHash::test_default());
 
         let job_name_prefix = JobNamePrefix::try_from(&prefix).unwrap();
 

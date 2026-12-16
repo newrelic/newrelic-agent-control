@@ -139,7 +139,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
         let (process, output) = ShortLivedProcess::spawn(
             &PlatformProcessGroupTracker::default(),
-            &GroupPrefix::new(&AgentID::AgentControl, &ExecId::Verify),
+            &GroupPrefix::new_short_lived(&AgentID::AgentControl, &ExecId::Verify),
             &AgentID::AgentControl,
             command,
         )
