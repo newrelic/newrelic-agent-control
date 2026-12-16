@@ -110,7 +110,7 @@ impl Scenario {
         create_local_config(agent_id.clone(), LOCAL_CONFIG.to_string(), dirs.local_dir());
         Self {
             config_hash: expected_config_hash(
-                dirs.local_dir(),
+                &dirs.local_dir(),
                 &agent_id,
                 &agent_type_id,
                 LOCAL_CONFIG,
