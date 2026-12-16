@@ -1,7 +1,7 @@
 //! Fingerprint of what a sub-agent runs.
 
 use crate::agent_type::runtime_config::rendered::Runtime;
-use sha2::{Digest, Sha256};
+use aws_lc_rs::digest::{SHA256, digest};
 use std::fmt::{self, Write};
 use thiserror::Error;
 
@@ -18,14 +18,13 @@ impl ConfigHash {
     }
 
     fn sha256_of(content: impl AsRef<[u8]>) -> Self {
-        Self(
-            Sha256::digest(content)
-                .iter()
-                .fold(String::new(), |mut hex, byte| {
-                    let _ = write!(hex, "{byte:02x}");
-                    hex
-                }),
-        )
+        Self(digest(&SHA256, content.as_ref()).as_ref().iter().fold(
+            String::new(),
+            |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            },
+        ))
     }
 }
 
