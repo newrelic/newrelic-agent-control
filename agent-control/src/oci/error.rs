@@ -88,7 +88,7 @@ mod tests {
     )]
     #[case::access_denied(
         OciDistributionError::RegistryError{
-        code: 404,
+        code: 403,
         envelope: OciEnvelope { errors: vec![OciError { code: OciErrorCode::Denied, message: "forbidden".into(), detail: Default::default() }] },
         url: "url".into()
             },
@@ -96,7 +96,7 @@ mod tests {
     )]
     #[case::empty_envelope(
         OciDistributionError::RegistryError{
-        code: 404,
+        code: 500,
         envelope: OciEnvelope { errors: vec![] },
         url: "url".into()
             },
