@@ -2,3 +2,5 @@
 pub mod config_gen;
 #[cfg(windows)]
 pub mod data_dir_trust;
+#[cfg(windows)]
+pub mod repair_permissions;

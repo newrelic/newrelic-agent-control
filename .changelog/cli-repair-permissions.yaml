@@ -1,0 +1,2 @@
+type: enhancement
+message: "Windows: Agent Control no longer walks and repairs the permissions of its managed directories on every startup. Hosts left with unusable permissions by versions 1.18.0 to 1.20.0 can recover with the new `newrelic-agent-control-cli repair-permissions` command, run as Administrator with the service stopped."
