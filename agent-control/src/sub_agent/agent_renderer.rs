@@ -76,14 +76,7 @@ impl RenderedAgent {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used once the hash is part of the process group names"
-        )
-    )]
-    pub(crate) fn config_hash(&self) -> &ConfigHash {
+    pub fn config_hash(&self) -> &ConfigHash {
         &self.config_hash
     }
 

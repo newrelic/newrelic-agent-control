@@ -146,7 +146,7 @@ What happens to the processes when Agent Control stops:
 | ----------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Linux, started directly | Terminated: `SIGTERM` to the process group, then `SIGKILL` after the timeout | Left running |
 | Linux, packaged `systemd` unit | Terminated by Agent Control | Left running by Agent Control, but `systemd` (`KillMode=mixed`) kills the rest of the service |
-| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac-<agent_id>_<exec_id>` |
+| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac\<agent_id>_<exec_id>_<config_hash>` |
 
 Limitations while this is experimental:
 
@@ -165,14 +165,25 @@ Limitations while this is experimental:
   ends, is restarted or its sub-agent is stopped, but not when Agent Control exits.
 - At startup, Agent Control also removes what the flag left behind for agents that are no longer in the configuration
   (the cgroups on Linux, the Job Objects on Windows). When it starts the executables of a sub-agent, it removes the
-  groups left for executables that sub-agent no longer declares, whether they hold processes or not.
+  groups left for executables that sub-agent no longer declares, or created for another configuration (see the
+  config hash below), whether they hold processes or not.
 - When a new Agent Control instance starts an executable whose cgroup still has its main process (the first member
   that leads its own process group), it adopts that process instead of starting another: it is supervised and stopped
   like any other. It is not a child of the new instance, so its exit status is unknown and its exit is handled as a
   failure (unhealthy report and restart policy). If the cgroup has members but no main process, they are killed and
   the executable is started from scratch.
-- An adopted process keeps the definition it was started with: if the executable (binary, arguments or environment)
-  changes while Agent Control is stopped, the new definition takes effect when the process restarts.
+- The group of an executable is named `<agent_id>_<exec_id>_<config_hash>`, where the hash is the SHA-256, in
+  hexadecimal, of the rendered runtime of the sub-agent: its executables with their arguments and environment, files,
+  packages and health checks, after the values (local or remote), `${nr-env:...}` variables and paths are filled in. A
+  value that the agent type does not use does not change it. A new Agent Control instance adopts the process of a group
+  only if the hash is the current one. If anything the runtime depends on changed while Agent Control was stopped, it
+  kills the groups with another hash and starts the executable from scratch.
+- The hash is part of a name that other users of the host can list, and the rendered runtime includes the secrets
+  resolved into it, such as a license key in the environment of an executable. Whoever can read the name could try
+  to guess a weak secret offline from its hash. This is not feasible for random tokens.
+- An adopted process keeps the definition it was started with, as far as it is not covered by the hash: if something
+  outside the rendered runtime changes while Agent Control is stopped (for example a binary replaced in place under the
+  same path), the change takes effect when the process restarts.
 - Known limitation, to be fixed in a follow-up: a descendant that leads a process group of its own (for example one
   that calls `setsid`) is mistaken for the main process. If the main process dies while such a descendant survives,
   the executable is adopted as running although its main process is gone. Which of several matching members is chosen

@@ -1,7 +1,7 @@
 //! The agent type registry: resolves an [`AgentTypeID`] to its [`AgentTypeDefinition`] by walking
 //! an ordered list of layered registries (local, remote, with optional caching).
 pub mod caching;
-mod local;
+pub mod local;
 pub mod remote;
 
 use std::path::PathBuf;

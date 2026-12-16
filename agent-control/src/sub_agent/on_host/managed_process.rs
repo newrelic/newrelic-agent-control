@@ -8,6 +8,7 @@ mod unix;
 mod windows;
 
 use crate::agent_control::agent_id::AgentID;
+use crate::sub_agent::config_hash::ConfigHash;
 use crate::sub_agent::on_host::process_group_tracker::{
     GroupId, ProcessGroupTracker, TrackedProcessGroup,
 };
@@ -94,9 +95,10 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         process_group_tracker: &T,
         agent_id: &AgentID,
         executable: &ExecutableData,
+        config_hash: &ConfigHash,
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
-        let group_id = GroupId::new(agent_id, &executable.id);
+        let group_id = GroupId::new(agent_id, &executable.id, config_hash);
         match Self::adopt_previous_group(process_group_tracker, &group_id, agent_id, executable)? {
             Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
@@ -116,9 +118,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// with the group. Only a single group is adopted: nothing tells which one of several groups
     /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
     /// none is.
-    // TODO: groups are named after the agent and the executable, so there is at most one. Once the
-    // name also holds the pid of the process, several groups can exist, and killing all of them
-    // restarts the executable: decide which one to adopt.
+    // TODO: groups are named after the agent, the executable and the configuration, so there is at
+    // most one. Once the name also holds the pid of the process, several groups can exist, and
+    // killing all of them restarts the executable: decide which one to adopt.
     fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
         group_id: &GroupId,
@@ -444,7 +446,6 @@ mod tests {
     #[cfg(target_family = "unix")]
     mod grouped {
         use super::*;
-        use crate::agent_type::runtime_config::on_host::executable::ExecId;
         use crate::sub_agent::on_host::process_group_tracker::tests::{
             CountingProcessGroup, CountingProcessGroupTracker, Leadership,
         };
@@ -456,9 +457,14 @@ mod tests {
             executable: &ExecutableData,
             tracker: &CountingProcessGroupTracker,
         ) -> SupervisedProcess<CountingProcessGroup> {
-            let process =
-                SupervisedProcess::start(tracker, &AgentID::AgentControl, executable, None)
-                    .unwrap();
+            let process = SupervisedProcess::start(
+                tracker,
+                &AgentID::AgentControl,
+                executable,
+                &ConfigHash::test_default(),
+                None,
+            )
+            .unwrap();
             tracker.reset_kills();
             process
         }
@@ -536,8 +542,12 @@ mod tests {
         }
 
         /// The group a previous run left for [ExecutableData::long_running].
-        fn previous_group() -> (AgentID, ExecId) {
-            (AgentID::AgentControl, ExecutableData::long_running().id)
+        fn previous_group() -> GroupId {
+            GroupId::new(
+                &AgentID::AgentControl,
+                &ExecutableData::long_running().id,
+                &ConfigHash::test_default(),
+            )
         }
 
         #[test]
@@ -548,6 +558,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
@@ -564,6 +575,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
@@ -574,13 +586,18 @@ mod tests {
 
         #[test]
         fn start_ignores_the_groups_of_other_executables() {
-            let other_group = (AgentID::AgentControl, exec_id("other"));
+            let other_group = GroupId::new(
+                &AgentID::AgentControl,
+                &exec_id("other"),
+                &ConfigHash::test_default(),
+            );
             let tracker = CountingProcessGroupTracker::tracking_groups(vec![other_group]);
 
             let process = SupervisedProcess::start(
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
@@ -598,6 +615,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             );
 
@@ -611,8 +629,13 @@ mod tests {
             let executable =
                 ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
-            let result =
-                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+            let result = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &executable,
+                &ConfigHash::test_default(),
+                None,
+            );
 
             assert!(matches!(result, Err(CommandError::Tracker(_))));
         }
@@ -625,6 +648,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
@@ -643,6 +667,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             );
 
@@ -662,6 +687,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
@@ -684,6 +710,7 @@ mod tests {
                 &tracker,
                 &AgentID::AgentControl,
                 &ExecutableData::long_running(),
+                &ConfigHash::test_default(),
                 None,
             )
             .unwrap();
