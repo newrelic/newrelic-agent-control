@@ -26,7 +26,7 @@ use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_loca
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
 #[cfg(target_family = "unix")]
-use cgroup_tracker::{CgroupName, CgroupTracker};
+use cgroup_tracker::CgroupTracker;
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
@@ -318,14 +318,17 @@ impl Drop for Scenario {
             if let Ok(tracker) = CgroupTracker::detect()
                 && let Ok(cgroups) = tracker.list()
             {
-                let names: Vec<CgroupName> = self
+                // The name of the cgroups holds the hash of the config, which scenarios change.
+                let prefixes: Vec<String> = self
                     .exec_ids
                     .iter()
-                    .filter_map(|exec_id| {
-                        CgroupName::try_from(format!("{agent_id}_{exec_id}")).ok()
-                    })
+                    .map(|exec_id| format!("{agent_id}_{exec_id}_"))
                     .collect();
-                for (name, pid) in cgroups.iter().filter(|(name, _)| names.contains(name)) {
+                for (name, pid) in cgroups.iter().filter(|(name, _)| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| name.as_ref().starts_with(prefix))
+                }) {
                     let _ = tracker.cgroup(name, *pid).kill_and_remove();
                 }
             }

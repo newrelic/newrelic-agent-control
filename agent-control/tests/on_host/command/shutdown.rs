@@ -1,4 +1,5 @@
 use newrelic_agent_control::agent_control::agent_id::AgentID;
+use newrelic_agent_control::sub_agent::config_hash::ConfigHash;
 #[cfg(target_family = "unix")]
 use newrelic_agent_control::sub_agent::on_host::managed_process::ProcessState;
 use newrelic_agent_control::sub_agent::on_host::managed_process::SupervisedProcess;
@@ -18,7 +19,9 @@ fn start_process(
 ) -> SupervisedProcess<TestProcessGroup> {
     let tracker =
         platform_process_group_tracker(false).expect("the platform tracker without detaching");
-    SupervisedProcess::start(&tracker, agent_id, executable, None).unwrap()
+    let config_hash =
+        ConfigHash::try_from("a".repeat(ConfigHash::HEX_DIGEST_LENGTH).as_str()).unwrap();
+    SupervisedProcess::start(&tracker, agent_id, executable, &config_hash, None).unwrap()
 }
 
 #[test]
