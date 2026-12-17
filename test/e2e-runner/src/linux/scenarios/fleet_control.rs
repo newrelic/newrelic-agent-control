@@ -1,5 +1,5 @@
 use crate::common::RecipeData;
-use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config};
+use crate::common::config::update_config;
 use crate::common::nrql::Region;
 use crate::common::on_drop::CleanUp;
 use crate::common::test::unique_test_id;
@@ -8,6 +8,18 @@ use crate::linux;
 use crate::linux::install::{install_agent_control_from_recipe, tear_down_test};
 use std::time::Duration;
 use tracing::info;
+
+/// Same as the shared debug logging config, but at trace level so that `tear_down_test` prints the
+/// "remote config received" line (hash and raw file bodies) from the OpAMP callbacks.
+const TRACE_LOGGING_CONFIG: &str = r#"
+log:
+  level: trace
+  file:
+    enabled: true
+  format:
+    target: false
+    formatter: pretty
+"#;
 
 /// Installs Agent Control with Fleet Control enabled, then triggers Fleet Control tests via API.
 ///
@@ -53,7 +65,7 @@ host_id: {test_id}
 agents:
   infra:
     agent_type: newrelic/com.newrelic.infrastructure:0.1.0
-{DEBUG_LOGGING_CONFIG}
+{TRACE_LOGGING_CONFIG}
 "#
         ),
     );
