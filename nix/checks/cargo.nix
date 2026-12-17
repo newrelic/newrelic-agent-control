@@ -17,9 +17,12 @@ _: {
         CARGO_PROFILE = "dev";
       };
       cargoArtifacts = craneLib.buildDepsOnly workspaceArgs;
-      # This test counts reports over real timers, which tick late in the macOS build sandbox while
-      # passing in the dev shell.
-      darwinExclusions = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin " and not test(=agent_control::uptime_report::tests::test_uptime_report)";
+      # These tests count reports or elapsed time over real timers, which tick late in the macOS build
+      # sandbox while passing in the dev shell.
+      darwinExclusions = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin " and not test(=agent_control::uptime_report::tests::test_uptime_report) and not test(/retry::tests::retry_with_backoff_no_sleep_after_final_attempt/)";
+      # Process adoption needs a real process tree: these tests fail with ESRCH in the build sandbox
+      # while passing in CI's `cargo nextest` job.
+      sandboxExclusions = " and not test(/managed_process::unix::tests::(adopted_process|shutting_down_an_adopted_process|waiting_a_process_that_is_not_our_child)/)";
     in
     {
       checks = {
@@ -39,12 +42,14 @@ _: {
             inherit cargoArtifacts;
             # The HTTP clients load the system CA roots when built, and the sandbox has none.
             SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+            # jiff reads the time zone database from TZDIR, and the sandbox has none.
+            TZDIR = "${pkgs.tzdata}/share/zoneinfo";
             cargoNextestExtraArgs = lib.concatStringsSep " " [
               "--all-targets"
               "--no-fail-fast"
               "--retries 2"
               "-E"
-              "'not (package(newrelic_agent_control) and not kind(lib))${darwinExclusions}'"
+              "'not (package(newrelic_agent_control) and not kind(lib))${sandboxExclusions}${darwinExclusions}'"
             ];
             preCheck = ''
               echo testing-machine-id > "$TMPDIR/machine-id"
