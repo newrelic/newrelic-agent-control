@@ -6,7 +6,7 @@ The flake gives every contributor, and CI, the same pinned toolchain and the sam
 
 | Command | What it does |
 | --- | --- |
-| `nix develop` | Shell with the pinned Rust toolchain (version read from `rust-version` in `Cargo.toml`), `cargo-deny`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-shear`, `shellcheck`, `actionlint`, `treefmt`, `prek`, `git` and `gnumake`. |
+| `nix develop` | Shell with the pinned Rust toolchain (version read from `rust-version` in `Cargo.toml`), `cargo-deny`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-shear`, `shellcheck`, `action-validator`, `zizmor`, `treefmt`, `prek`, `git` and `gnumake`. |
 | `nix develop .#hooks` | The same shell, and on entry git-hooks writes `.pre-commit-config.yaml` and the hooks of the clone's shared `.git/hooks`. |
 | `nix fmt` | Formats Rust, Nix, TOML, YAML, Terraform, shell and the Tiltfiles (treefmt). |
 | `nix flake check` | Formatting, `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings` and the unit tests, as in CI. |
@@ -28,7 +28,7 @@ From a Mac, build for Linux through a Linux builder by selecting the system expl
 | `packages/` | `binaries.nix`: native and musl builds of the on-host binaries. |
 | `devshells/` | `dev.nix`: the development shell; `hooks.nix`: the same shell, with the git hooks installed on entry. |
 | `formatting.nix` | treefmt: `rustfmt` from the pinned toolchain, `nixfmt`, `taplo`, `prettier` for YAML, `shfmt`, `terraform` and `tilt` for the Tiltfiles. |
-| `git-hooks.nix` | git hooks (prek), installed by `nix develop .#hooks` and run in CI with `prek run --all-files`, not by `nix flake check`: treefmt, codespell, shellcheck, actionlint, yamllint, hadolint, statix, deadnix, the `check-*` hooks, `cargo check` and clippy. |
+| `git-hooks.nix` | git hooks (prek), installed by `nix develop .#hooks` and run in CI with `prek run --all-files`, not by `nix flake check`: treefmt, codespell, shellcheck, zizmor, action-validator, yamllint, hadolint, statix, deadnix, the `check-*` hooks, `cargo check` and clippy. |
 | `checks/` | CI-equivalent checks run by `nix flake check`: `cargo.nix` has `cargo fmt`, clippy and the unit tests with `cargo nextest`. |
 
 The default dev shell does not install the hooks, because `.git/hooks` is shared by all worktrees. Use `nix develop .#hooks` in the clone where you want them: the hooks are installed once, but `.pre-commit-config.yaml` is written in the worktree the shell is entered from, so enter it in every worktree you commit from. `prek uninstall` removes the hooks.

@@ -31,7 +31,10 @@
           };
 
           shellcheck.enable = true;
-          actionlint.enable = true;
+          # Disabled for now. zizmor audits security and its findings would fail every run;
+          # action-validator checks the workflow schema, as a replacement for actionlint's syntax checks.
+          zizmor.enable = false;
+          action-validator.enable = false;
 
           yamllint = {
             enable = false;

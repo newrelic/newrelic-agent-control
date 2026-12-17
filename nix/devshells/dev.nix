@@ -17,7 +17,7 @@ _: {
         packages = [
           config.pre-commit.settings.package
           config.treefmt.build.wrapper
-          pkgs.actionlint
+          pkgs.action-validator
           pkgs.cargo-deny
           pkgs.cargo-llvm-cov
           pkgs.cargo-nextest
@@ -25,6 +25,7 @@ _: {
           pkgs.git
           pkgs.gnumake
           pkgs.shellcheck
+          pkgs.zizmor
         ]
         ++ config.pre-commit.settings.enabledPackages;
       };
