@@ -3,6 +3,7 @@ use crate::common::config::nrdot_config;
 use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config, write_agent_local_config};
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::linux::bash::check_file_exists;
 use crate::linux::install::tear_down_test;
@@ -28,10 +29,7 @@ pub fn test_nrdot_agent(args: InstallationArgs) {
     let _clean_up = CleanUp::new(tear_down_test);
 
     install_agent_control_from_recipe(&recipe_data);
-    let test_id = format!(
-        "onhost-e2e-infra-agent_{}",
-        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-infra-agent");
 
     info!("Setup Agent Control config with nr-dot");
     update_config(

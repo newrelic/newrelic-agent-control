@@ -3,6 +3,7 @@ use crate::common::config::update_config;
 use crate::common::health::check_health;
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::windows::install::{SERVICE_NAME, tear_down_test};
 use crate::windows::scenarios::DEFAULT_STATUS_PORT;
@@ -53,10 +54,7 @@ pub fn switch_infra_agent_version(args: InstallationArgs) {
     install_agent_control_from_recipe(&recipe_data);
 
     // Generate unique test ID with timestamp
-    let test_id = format!(
-        "onhost-e2e-infra-agent_switch-version_windows_{}",
-        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-infra-agent_switch-version_windows");
 
     // Set up TEST_ID environment variable
     info!("Setting up `TEST_ID` environment variable");

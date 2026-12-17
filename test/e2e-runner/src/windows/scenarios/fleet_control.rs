@@ -2,6 +2,7 @@ use crate::common::RecipeData;
 use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config};
 use crate::common::nrql::Region;
 use crate::common::on_drop::CleanUp;
+use crate::common::test::unique_test_id;
 use crate::common::{FleetControlInstallationArgs, fleet_control_api};
 use crate::windows;
 use crate::windows::install::{install_agent_control_from_recipe, tear_down_test};
@@ -42,10 +43,7 @@ pub fn test_fleet_control(args: FleetControlInstallationArgs) {
     info!("Installing Agent Control with Fleet Control configuration");
     install_agent_control_from_recipe(&recipe_data);
 
-    let test_id = format!(
-        "onhost-e2e-fleet-control_{}",
-        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-fleet-control");
 
     info!("Configuring Agent Control for Fleet Control");
     update_config(

@@ -3,6 +3,7 @@ use crate::common::config::nrdot_config;
 use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config, write_agent_local_config};
 use crate::common::health::check_health;
 use crate::common::on_drop::CleanUp;
+use crate::common::test::unique_test_id;
 use crate::common::test::{retry, retry_panic};
 use crate::common::{InstallationArgs, RecipeData, nrql};
 use crate::windows;
@@ -30,10 +31,7 @@ pub fn test_nrdot(args: InstallationArgs) {
 
     install_agent_control_from_recipe(&recipe_data);
 
-    let test_id = format!(
-        "onhost-e2e-nrdot_{}",
-        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-nrdot");
 
     update_config(
         windows::DEFAULT_AC_CONFIG_PATH,

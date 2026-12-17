@@ -7,6 +7,7 @@ use crate::common::ohi::{
 };
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::{
     common::nrql,
@@ -40,10 +41,7 @@ pub fn test_installation_with_infra_agent(args: InstallationArgs) {
     // Start a docker container so that we can check nri-docker is working properly
     let _redis = Redis::start();
 
-    let test_id = format!(
-        "onhost-e2e-infra-agent_{}",
-        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-infra-agent");
 
     info!("Setup Agent Control config");
     update_config(
