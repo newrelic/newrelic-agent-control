@@ -101,16 +101,15 @@ fn test_download_artifact_from_local_registry_using_proxy_with_retries_with_oci_
 
     let attempts_clone = Arc::clone(&attempts);
 
-    // Proxy to the oci server only after 4 retries, the client makes 2 calls per time.
+    // Proxy to the oci server only from the 4th (last allowed) attempt, the client makes 1 call per attempt.
     proxy_server.proxy(|rule| {
         rule.filter(|when| {
             when.host("localhost").port(5001).and(|when| -> When {
                 when.is_true(move |_| {
                     let mut attempts = attempts_clone.lock().unwrap();
                     *attempts += 1;
-                    // it makes 2 calls per request
                     println!("Attempts remaining: {}", *attempts);
-                    *attempts > 7
+                    *attempts > 3
                 })
             });
         });
