@@ -118,9 +118,8 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// with the group. Only a single group is adopted: nothing tells which one of several groups
     /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
     /// none is.
-    // TODO: groups are named after the agent and the executable, so there is at most one. Once the
-    // name also holds the pid of the process, several groups can exist, and killing all of them
-    // restarts the executable: decide which one to adopt.
+    // TODO: groups are also named after the pid of their process, so several can exist, and
+    // killing all of them restarts the executable: decide which one to adopt.
     fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
         group_id: &GroupId,
