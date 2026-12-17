@@ -618,6 +618,26 @@ mod adoption {
         wait_for_replacement(&pattern, &pid);
     }
 
+    /// A value no variable of the agent type defines is ignored: Agent Control only logs a warning
+    /// about it, so it is not part of what the sub-agent runs and the process is adopted.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_local_config_gained_a_value_the_agent_type_does_not_define()
+    {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config(
+            "used_variable: value\nunused_variable: one\nundefined: 1\nnested:\n  other: 2",
+        );
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_adopted_when_only_an_unused_variable_changed() {
