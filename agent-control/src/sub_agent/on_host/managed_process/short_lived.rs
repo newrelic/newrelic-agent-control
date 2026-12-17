@@ -1,7 +1,7 @@
 //! A short-lived process Agent Control waits for, as opposed to the executables it supervises.
 
 use super::spawned_process::error::CommandError;
-use super::{POLL_INTERVAL, ProcessExit, ProcessState, SupervisedProcess};
+use super::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
     GroupId, ProcessGroupTracker, TrackedProcessGroup,
@@ -55,9 +55,14 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         }
     }
 
-    /// Waits for the process to exit for at most `timeout`: `Some` with how it ended, or `None`
-    /// if the time ran out, in which case the process and everything it spawned were killed.
-    pub fn wait_timeout(self, timeout: Duration) -> Result<Option<ProcessExit>, CommandError> {
+    /// Waits for the process to exit for at most `timeout`, checking it every `poll_interval`:
+    /// `Some` with how it ended, or `None` if the time ran out, in which case the process and
+    /// everything it spawned were killed.
+    pub fn wait_timeout(
+        self,
+        timeout: Duration,
+        poll_interval: Duration,
+    ) -> Result<Option<ProcessExit>, CommandError> {
         let deadline = Instant::now() + timeout;
         let mut process = self;
         loop {
@@ -68,7 +73,7 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
                         running.force_kill()?;
                         return Ok(None);
                     }
-                    thread::sleep(POLL_INTERVAL);
+                    thread::sleep(poll_interval);
                     process = running;
                 }
             }

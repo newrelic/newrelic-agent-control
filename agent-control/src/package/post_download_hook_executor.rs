@@ -14,6 +14,7 @@ use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandE
 use crate::sub_agent::on_host::process_group_tracker::{GroupId, PlatformProcessGroupTracker};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Errors that can occur while executing a post-download hook.
 #[derive(thiserror::Error, Debug)]
@@ -93,7 +94,7 @@ impl PostDownloadHookExecutor {
         let stderr_reader = thread::spawn(move || capture_output(stderr_handle));
 
         // Wait for completion with timeout. The process tree is killed if it runs out.
-        let exit = process.wait_timeout(self.timeout);
+        let exit = process.wait_timeout(self.timeout, POLL_INTERVAL);
         let stdout = stdout_reader.join().unwrap_or_default();
         let stderr = stderr_reader.join().unwrap_or_default();
 

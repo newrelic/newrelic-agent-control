@@ -18,6 +18,7 @@ use crate::sub_agent::on_host::process_group_tracker::{GroupId, PlatformProcessG
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
 // avoiding excessively long waits in case of hangs or crashes.
 const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Errors that can occur while running the verification subprocess.
 #[derive(Debug, Error)]
@@ -106,7 +107,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         let timeout: Duration = self.timeout.into();
         // On timeout the whole process tree is killed, so no descendant outlives the verification.
         let exit_status = process
-            .wait_timeout(timeout)
+            .wait_timeout(timeout, POLL_INTERVAL)
             .map_err(|err| {
                 VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
             })?
