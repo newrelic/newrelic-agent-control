@@ -1,5 +1,6 @@
 //! A process supervised by Agent Control, exposing the operations the supervisor needs.
 
+pub mod short_lived;
 pub mod spawned_process;
 
 #[cfg(target_family = "unix")]
@@ -16,7 +17,7 @@ use spawned_process::{
 };
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 #[cfg(target_family = "unix")]
 use std::thread;
 use std::time::Duration;
@@ -78,10 +79,11 @@ impl Display for ProcessExit {
     }
 }
 
-/// Result of a non-blocking liveness check.
-pub enum ProcessState<G> {
-    /// The process is still running; ownership of the [`SupervisedProcess`] is returned.
-    Running(SupervisedProcess<G>),
+/// Result of a non-blocking liveness check of a process of type `P`, such as a
+/// [`SupervisedProcess`] or a [`short_lived::ShortLivedProcess`].
+pub enum ProcessState<P> {
+    /// The process is still running; ownership of it is returned.
+    Running(P),
     /// The process has exited.
     Exited(ProcessExit),
 }
@@ -199,11 +201,30 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             .envs(&executable.env)
             .stdout(stdout)
             .stderr(stderr);
+        Self::spawn_command(
+            process_group_tracker,
+            group_id,
+            agent_id,
+            executable.shutdown_timeout,
+            command,
+        )
+        .map(|(process, _)| process)
+    }
+
+    /// Starts `command` in a new group and supervises it. The `Child` is returned to let the
+    /// caller take what it needs from it, as its streams, before dropping it.
+    fn spawn_command<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
+        agent_id: &AgentID,
+        shutdown_timeout: Duration,
+        command: Command,
+    ) -> Result<(Self, Child), CommandError> {
         // The tracker removes the new group itself when the spawn fails.
         let (group, child) = process_group_tracker
             .spawn_process_in_new_group(group_id, command)
             .map_err(CommandError::Tracker)?;
-        Self::new(child.id(), agent_id, executable.shutdown_timeout, group)
+        Self::new(child.id(), agent_id, shutdown_timeout, group).map(|process| (process, child))
     }
 
     pub fn shutdown(self) -> Result<ProcessExit, CommandError> {
