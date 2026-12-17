@@ -36,7 +36,8 @@ impl Args {
 }
 
 /// Repairs the managed permissions, failing if the command is not elevated or if any entry could
-/// not be repaired. Stop the Agent Control service first so no file is in use while it is rewritten.
+/// not be repaired. The caller must stop the Agent Control service first so no file is in use
+/// while it is rewritten.
 pub fn repair(args: Args) -> Result<(), CliError> {
     if !is_elevated().map_err(|err| CliError::Precondition(err.to_string()))? {
         return Err(CliError::Precondition(
