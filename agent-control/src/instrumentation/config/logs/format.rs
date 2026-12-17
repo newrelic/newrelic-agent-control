@@ -7,7 +7,7 @@ use serde::Deserialize;
 pub(crate) struct TimestampFormat(pub(crate) String);
 
 /// Provides a default `TimestampFormat`. The default format is based on
-/// [jiff strftime](https://docs.rs/jiff/latest/jiff/fmt/strftime/index.html)
+/// [jiff strftime](https://docs.rs/jiff/latest/jiff/fmt/strtime/index.html)
 ///
 /// # Returns:
 /// A new `TimestampFormat` instance with the format set as "%Y-%m-%dT%H:%M:%S".
