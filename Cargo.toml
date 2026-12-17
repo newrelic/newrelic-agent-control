@@ -45,7 +45,7 @@ schemars = "1.2.3"
 http = "1.6.0"
 predicates = "3.1.4"
 semver = "1.0.28"
-jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system"] }
+jiff = "1.1.1"
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
 reqwest = { version = "0.13.5", features = ["blocking", "socks"] }
 rstest = "0.29.1"

@@ -52,4 +52,12 @@ mod tests {
     fn trailing_percent_is_kept_as_literal() {
         assert_eq!(render("abc%").unwrap(), "abc%");
     }
+
+    /// Local time is only meaningful if jiff can load the time zone database. Without a
+    /// `tzdb-*` feature `tz-system` silently falls back to UTC, so guard the enabled features.
+    #[test]
+    fn time_zone_database_is_available() {
+        jiff::tz::TimeZone::get("Asia/Tokyo")
+            .expect("a jiff tzdb feature (zoneinfo or bundled) must be enabled");
+    }
 }
