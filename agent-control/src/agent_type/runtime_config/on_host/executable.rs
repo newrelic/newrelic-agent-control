@@ -98,8 +98,8 @@ impl ExecId {
 
     /// Ids of the processes Agent Control runs for itself, so no declared executable can take them.
     const RESERVED: [&'static str; 2] = [Self::VERIFY, Self::POST_DOWNLOAD_HOOK];
-    const VERIFY: &'static str = "verify";
-    const POST_DOWNLOAD_HOOK: &'static str = "post-download-hook";
+    const VERIFY: &'static str = "nr-verify";
+    const POST_DOWNLOAD_HOOK: &'static str = "nr-post-download-hook";
 
     /// The id of the process that verifies a new Agent Control binary before self-updating.
     pub(crate) fn verify() -> Self {
@@ -191,18 +191,18 @@ pub(crate) mod tests {
     #[case::space("a b")]
     #[case::non_ascii("ñandú")]
     #[case::template("${nr-var:id}")]
-    #[case::reserved_verify("verify")]
-    #[case::reserved_post_download_hook("post-download-hook")]
+    #[case::reserved_verify("nr-verify")]
+    #[case::reserved_post_download_hook("nr-post-download-hook")]
     fn invalid_ids(#[case] input: &str) {
         ExecId::try_from(input).unwrap_err();
     }
 
     #[test]
     fn reserved_ids_are_valid_group_names() {
-        assert_eq!(ExecId::verify().to_string(), "verify");
+        assert_eq!(ExecId::verify().to_string(), "nr-verify");
         assert_eq!(
             ExecId::post_download_hook().to_string(),
-            "post-download-hook"
+            "nr-post-download-hook"
         );
     }
 
