@@ -90,12 +90,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// An adopted process is not our child, so the wait returns right away and the group kill is
     /// what waits for it to go. The group goes after reaping the process, since a zombie still
     /// counts as a member.
-    ///
-    /// The process leads its own process group (pgid = pid), so the signal reaches it and every
-    /// process it has spawned, also when its group holds nothing.
     pub(super) fn force_kill(self) -> Result<ProcessExit, CommandError> {
-        match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGKILL) {
-            Ok(()) | Err(Errno::ESRCH) => {
+        match self.sigkill() {
+            Ok(()) => {
                 let exit_status = self.wait();
                 if let Err(err) = self.group.kill() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
@@ -108,6 +105,21 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 }
                 Err(CommandError::IOError(io::Error::from(e)))
             }
+        }
+    }
+
+    /// Sends SIGKILL to the process and everything it has spawned. The process normally leads its
+    /// own process group (pgid = pid), so signaling the group reaches all of them, also when the
+    /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
+    /// only the process itself is signaled. A process that is already gone is not an error.
+    fn sigkill(&self) -> Result<(), Errno> {
+        let pid = self.pid as i32;
+        match kill(Pid::from_raw(-pid), Signal::SIGKILL) {
+            Err(Errno::ESRCH) => match kill(Pid::from_raw(pid), Signal::SIGKILL) {
+                Err(Errno::ESRCH) => Ok(()),
+                other => other,
+            },
+            other => other,
         }
     }
 
@@ -280,6 +292,28 @@ mod tests {
         )
         .unwrap();
         (tracker, process)
+    }
+
+    #[test]
+    fn force_kill_signals_the_process_when_it_does_not_lead_a_process_group() {
+        // Without job control the background `sleep` stays in the process group of its parent
+        // shell, so no group has its pid and only a signal to the pid can reach it.
+        let output = Command::new("sh")
+            .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+            .output()
+            .unwrap();
+        let pid: u32 = String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid_t = Pid::from_raw(pid as i32);
+        assert_ne!(getpgid(Some(pid_t)).unwrap(), pid_t);
+        let (_tracker, process) = adopt(pid, Leadership::NotSupported);
+
+        process.force_kill().unwrap();
+
+        wait_until_gone(pid);
     }
 
     #[test]
