@@ -295,6 +295,7 @@ impl Scenario {
     }
 
     /// Replaces the local config of the sub-agent, which takes effect when Agent Control starts.
+    #[cfg(target_family = "unix")]
     fn change_local_config(&self, config: &str) {
         create_local_config(
             self.agent_id.clone(),
