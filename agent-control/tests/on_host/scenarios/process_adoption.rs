@@ -582,6 +582,42 @@ mod adoption {
         assert_processes_unchanged(&[(&pattern, &pid)]);
     }
 
+    /// Whitespace, blank lines and comments around the values are not part of what the sub-agent
+    /// runs, so they do not replace the process.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_local_config_only_gained_whitespace_and_blank_lines() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config(
+            "\n\nused_variable: value   \n\n# a comment\n  \nunused_variable:    one\n\n",
+        );
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
+    /// Whitespace inside a quoted value is part of the value, so it changes what the executable
+    /// runs with and replaces the process.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_the_local_config_gained_whitespace_inside_a_value() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config("used_variable: \"value \"\nunused_variable: one");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_adopted_when_only_an_unused_variable_changed() {
