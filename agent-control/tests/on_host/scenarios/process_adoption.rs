@@ -37,6 +37,37 @@ use std::time::Duration;
 #[cfg(target_family = "unix")]
 use tempfile::TempDir;
 
+/// The variables of the agent type. The executables run with the used one, so its value is part
+/// of what they run. The unused one is not in the definition of any executable. The files are
+/// written to a directory of the sub-agent, which is part of what the sub-agent runs too.
+const VARIABLES_YAML: &str = r#"
+used_variable:
+  description: "variable the executables run with"
+  type: "string"
+  required: false
+  default: "default"
+unused_variable:
+  description: "variable no executable uses"
+  type: "string"
+  required: false
+  default: "default"
+files:
+  description: "map of file names to their contents, written to a directory of the sub-agent"
+  type: "string_map"
+  required: false
+  default: {}
+"#;
+
+/// The directory of the sub-agent with the files of the variable of the same name.
+const FILESYSTEM_YAML: &str = r#"
+projected:
+  kind: dir_content_from_map
+  source: ${nr-var:files}
+"#;
+
+/// The local config of the sub-agent, which sets both variables.
+const DEFAULT_LOCAL_CONFIG: &str = "used_variable: value\nunused_variable: one";
+
 const RESTART_POLICY_YAML: &str =
     "    backoff_strategy:\n      type: fixed\n      max_retries: 2\n      backoff_delay: 0s\n";
 
@@ -181,6 +212,8 @@ impl Scenario {
             .map(|executable| self.executable_yaml(executable))
             .collect();
         self.agent_type = OnHostCustomAgentTypeBuilder::empty()
+            .with_variables(VARIABLES_YAML)
+            .with_filesystem(Some(FILESYSTEM_YAML))
             .with_executables(Some(&executables_yaml))
             .write(self.dirs.local_dir());
         let mut config = OnHostAgentControlConfigBuilder::new(
@@ -190,7 +223,7 @@ impl Scenario {
         .with_agent(&self.agent_id, &self.agent_type);
         create_local_config(
             self.agent_id.clone(),
-            "fake_variable: value".to_string(),
+            DEFAULT_LOCAL_CONFIG.to_string(),
             self.dirs.local_dir(),
         );
         if let Some(other_agent_id) = &self.other_agent_id {
@@ -215,6 +248,9 @@ impl Scenario {
             .iter()
             .map(|arg| format!("    - \"{arg}\"\n"))
             .collect();
+        // The executable runs with the value of the used variable, so changing it changes what the
+        // executable runs.
+        let args = format!("{args}    - \"${{nr-var:used_variable}}\"\n");
         format!(
             "- id: {}\n  path: {path}\n  args:\n{args}  restart_policy:\n{RESTART_POLICY_YAML}",
             executable.id
@@ -256,6 +292,15 @@ impl Scenario {
                 ),
             ],
         )
+    }
+
+    /// Replaces the local config of the sub-agent, which takes effect when Agent Control starts.
+    fn change_local_config(&self, config: &str) {
+        create_local_config(
+            self.agent_id.clone(),
+            config.to_string(),
+            self.dirs.local_dir(),
+        );
     }
 
     fn start_agent_control(&mut self) {
@@ -503,6 +548,93 @@ mod adoption {
     fn kill_and_reap(pid: &str) {
         kill_processes(&[pid.to_string()]);
         waitpid(Pid::from_raw(pid.parse().unwrap()), None).unwrap();
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_the_local_config_changed_while_agent_control_was_stopped() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+
+        scenario.change_local_config("used_variable: another-value\nunused_variable: one");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_local_config_changed_but_not_its_values() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+
+        scenario.change_local_config("unused_variable: one\nused_variable: value");
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_only_an_unused_variable_changed() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config("used_variable: value\nunused_variable: two");
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_the_content_of_a_file_of_a_map_changed() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.change_local_config(
+            "used_variable: value\nfiles:\n  one.yaml: first\n  two.yaml: second",
+        );
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config(
+            "used_variable: value\nfiles:\n  one.yaml: first\n  two.yaml: changed",
+        );
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_files_of_a_map_are_in_another_order() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.change_local_config(
+            "used_variable: value\nfiles:\n  one.yaml: first\n  two.yaml: second\n  three.yaml: third",
+        );
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config(
+            "used_variable: value\nfiles:\n  three.yaml: third\n  one.yaml: first\n  two.yaml: second",
+        );
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
     }
 
     /// Given Agent Control with the experimental flag left a sub-agent process running, when a new
