@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 use tracing::{debug, error};
 use wrapper_with_default::WrapperWithDefault;
@@ -12,16 +12,12 @@ use wrapper_with_default::WrapperWithDefault;
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
-use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState};
-use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, PlatformProcessGroupTracker, TrackedProcessGroup,
-};
+use crate::sub_agent::on_host::process_group_tracker::{GroupId, PlatformProcessGroupTracker};
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
 // avoiding excessively long waits in case of hangs or crashes.
 const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Errors that can occur while running the verification subprocess.
 #[derive(Debug, Error)]
@@ -87,31 +83,6 @@ impl ProcessVerifyExecutor {
             timeout: timeout.into(),
         }
     }
-
-    /// Waits for the process to exit. On timeout the whole process tree is killed, so no
-    /// descendant of the verify process outlives it.
-    fn wait_for_exit(
-        &self,
-        mut process: ShortLivedProcess<impl TrackedProcessGroup>,
-        timeout: Duration,
-    ) -> Result<ProcessExit, VerifyError> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            match process.try_wait() {
-                ProcessState::Exited(exit) => return Ok(exit),
-                ProcessState::Running(running) => {
-                    if Instant::now() >= deadline {
-                        running.force_kill().map_err(|err| {
-                            VerifyError::SubProcessError(format!("killing verify process: {err}"))
-                        })?;
-                        return Err(VerifyError::Timeout(timeout));
-                    }
-                    std::thread::sleep(POLL_INTERVAL);
-                    process = running;
-                }
-            }
-        }
-    }
 }
 
 impl VerifyExecutor for ProcessVerifyExecutor {
@@ -132,7 +103,14 @@ impl VerifyExecutor for ProcessVerifyExecutor {
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(process, self.timeout.into())?;
+        let timeout: Duration = self.timeout.into();
+        // On timeout the whole process tree is killed, so no descendant outlives the verification.
+        let exit_status = process
+            .wait_timeout(timeout)
+            .map_err(|err| {
+                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
+            })?
+            .ok_or(VerifyError::Timeout(timeout))?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
