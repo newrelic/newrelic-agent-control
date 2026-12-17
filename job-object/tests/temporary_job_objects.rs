@@ -138,9 +138,8 @@ fn cmd_running_ping() -> Command {
 
 #[test]
 fn a_spawned_process_runs_in_the_job_together_with_its_children() {
-    let job = TemporaryJobObject::new().unwrap();
-
-    let mut root = job.spawn(&mut cmd_running_ping()).unwrap();
+    let (job, mut root) =
+        TemporaryJobObject::new_with_spawned_process(&mut cmd_running_ping()).unwrap();
 
     // The child `ping` only exists if the root was resumed, and it joins the job because the root
     // was in it before running anything.
@@ -157,33 +156,22 @@ fn a_spawned_process_runs_in_the_job_together_with_its_children() {
 }
 
 #[test]
-fn spawning_a_missing_program_fails_without_adding_processes_to_the_job() {
-    let job = TemporaryJobObject::new().unwrap();
+fn spawning_a_missing_program_fails_before_creating_the_job() {
+    let result = TemporaryJobObject::new_with_spawned_process(&mut Command::new(
+        "a-program-that-does-not-exist",
+    ));
 
-    let err = job
-        .spawn(&mut Command::new("a-program-that-does-not-exist"))
-        .unwrap_err();
-
+    let Err(err) = result else {
+        panic!("spawning a missing program should fail");
+    };
     assert!(err.to_string().contains("failed to spawn process"), "{err}");
-    assert_eq!(job.accounting().unwrap().total_processes, 0);
-}
-
-#[test]
-fn a_process_that_cannot_join_the_job_is_killed_instead_of_left_suspended() {
-    let job = TemporaryJobObject::new().unwrap();
-    job.block_new_processes().unwrap();
-
-    let err = job.spawn(&mut cmd_running_ping()).unwrap_err();
-
-    assert!(err.to_string().contains("assigning process"), "{err}");
-    assert_eq!(job.accounting().unwrap().total_processes, 0);
 }
 
 #[test]
 fn a_spawned_process_runs_to_completion_and_reports_its_exit_code() {
-    let job = TemporaryJobObject::new().unwrap();
-
-    let mut child = job.spawn(Command::new("cmd").raw_arg("/C exit 7")).unwrap();
+    let (_job, mut child) =
+        TemporaryJobObject::new_with_spawned_process(Command::new("cmd").raw_arg("/C exit 7"))
+            .unwrap();
 
     // It only exits if it was resumed.
     assert_eq!(child.wait().unwrap().code(), Some(7));
@@ -191,17 +179,15 @@ fn a_spawned_process_runs_to_completion_and_reports_its_exit_code() {
 
 #[test]
 fn a_spawned_process_writes_to_the_files_it_inherits_as_its_output() {
-    let job = TemporaryJobObject::new().unwrap();
     let path = std::env::temp_dir().join(format!("job-object-spawn-{}.log", std::process::id()));
     let file = std::fs::File::create(&path).unwrap();
 
-    let mut child = job
-        .spawn(
-            Command::new("cmd")
-                .raw_arg("/C echo from-the-job")
-                .stdout(file),
-        )
-        .unwrap();
+    let (_job, mut child) = TemporaryJobObject::new_with_spawned_process(
+        Command::new("cmd")
+            .raw_arg("/C echo from-the-job")
+            .stdout(file),
+    )
+    .unwrap();
     let status = child.wait().unwrap();
 
     let output = std::fs::read_to_string(&path).unwrap();

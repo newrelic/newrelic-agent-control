@@ -75,6 +75,28 @@ impl CgroupTracker {
         }
     }
 
+    /// Creates the cgroup `name` and spawns `command` inside it, see [CgroupHandle::prepare].
+    /// Returns the cgroup together with the child. A cgroup that already exists is joined.
+    ///
+    /// If the spawn fails, the cgroup is left in place (empty if it was created by this call).
+    /// Callers should clean it up with [CgroupHandle::kill_and_remove] if they do not retry.
+    pub fn spawn_in_new_cgroup<'a>(
+        &'a self,
+        name: &'a CgroupName,
+        mut command: Command,
+    ) -> Result<(CgroupHandle<'a>, Child), CgroupTrackerError> {
+        let cgroup = self.cgroup(name);
+        cgroup.prepare(&mut command)?;
+        let child = command
+            .spawn()
+            .map_err(|source| CgroupTrackerError::Spawn {
+                program: command.get_program().to_string_lossy().into_owned(),
+                path: cgroup.path(),
+                source,
+            })?;
+        Ok((cgroup, child))
+    }
+
     /// Names of the cgroups the tracker has created, in no particular order. Descendant cgroups
     /// are not listed, and entries that are not valid [CgroupName]s are skipped.
     /// Empty if no cgroup was ever created.
@@ -151,19 +173,6 @@ impl CgroupHandle<'_> {
             });
         }
         Ok(())
-    }
-
-    /// Creates the cgroup and spawns `command` inside it, see [Self::prepare].
-    ///
-    /// If the spawn fails, the cgroup is left in place (empty if it was created by this call).
-    /// Callers should clean it up with [Self::kill_and_remove] if they do not retry.
-    pub fn spawn(&self, mut command: Command) -> Result<Child, CgroupTrackerError> {
-        self.prepare(&mut command)?;
-        command.spawn().map_err(|source| CgroupTrackerError::Spawn {
-            program: command.get_program().to_string_lossy().into_owned(),
-            path: self.path(),
-            source,
-        })
     }
 
     /// Kills every process in the cgroup (and its descendants), then removes it along with
@@ -412,8 +421,7 @@ mod tests {
         let name = name("agent-exec");
 
         let err = tracker
-            .cgroup(&name)
-            .spawn(Command::new("/nonexistent/binary"))
+            .spawn_in_new_cgroup(&name, Command::new("/nonexistent/binary"))
             .unwrap_err();
 
         assert_matches!(err, CgroupTrackerError::Spawn { program, path, .. } => {
@@ -628,8 +636,11 @@ mod tests {
         let procs = tracker.cgroup(&name).path().join(PROCS_FILE);
         fs::write(&procs, "").unwrap();
 
-        let mut child = tracker.cgroup(&name).spawn(Command::new("true")).unwrap();
+        let (cgroup, mut child) = tracker
+            .spawn_in_new_cgroup(&name, Command::new("true"))
+            .unwrap();
 
+        assert_eq!(cgroup.path(), tracker.cgroup(&name).path());
         assert!(child.wait().unwrap().success());
         assert_eq!(fs::read_to_string(procs).unwrap(), "0");
     }

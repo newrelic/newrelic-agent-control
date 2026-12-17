@@ -112,6 +112,9 @@ impl Executable {
 struct Scenario {
     agent_control: Option<StartedAgentControl>,
     agent_id: String,
+    /// A second sub-agent with the same executables, which tests never remove.
+    other_agent_id: Option<String>,
+    agent_type: String,
     dirs: TempBasePaths,
     opamp_server: FakeServer,
     #[cfg(target_family = "unix")]
@@ -123,9 +126,20 @@ struct Scenario {
 impl Scenario {
     /// The scenario with Agent Control not running yet, see [`Self::start_agent_control`].
     fn new(executables: &[Executable]) -> Self {
+        Self::build(executables, None)
+    }
+
+    /// The scenario of [`Self::new`] with a second sub-agent, see [`Self::other_pattern`].
+    fn with_other_agent(executables: &[Executable]) -> Self {
+        Self::build(executables, Some(unique_agent_id()))
+    }
+
+    fn build(executables: &[Executable], other_agent_id: Option<String>) -> Self {
         let mut scenario = Self {
             agent_control: None,
             agent_id: unique_agent_id(),
+            other_agent_id,
+            agent_type: String::new(),
             dirs: TempBasePaths::default(),
             opamp_server: FakeServer::start(tokio_runtime().handle()),
             #[cfg(target_family = "unix")]
@@ -147,6 +161,12 @@ impl Scenario {
         self.pattern_of(DEFAULT_EXECUTABLE)
     }
 
+    /// Finds the process of the executable that tests do not name, of the second sub-agent.
+    fn other_pattern(&self) -> String {
+        let other_agent_id = self.other_agent_id.as_ref().expect("no second sub-agent");
+        format!("{other_agent_id} {DEFAULT_EXECUTABLE}")
+    }
+
     /// Finds the process the executable that tests do not name started as a child of its main
     /// process.
     #[cfg(target_family = "unix")]
@@ -160,20 +180,28 @@ impl Scenario {
             .iter()
             .map(|executable| self.executable_yaml(executable))
             .collect();
-        let agent_type = OnHostCustomAgentTypeBuilder::empty()
+        self.agent_type = OnHostCustomAgentTypeBuilder::empty()
             .with_executables(Some(&executables_yaml))
             .write(self.dirs.local_dir());
-        OnHostAgentControlConfigBuilder::new(
+        let mut config = OnHostAgentControlConfigBuilder::new(
             self.opamp_server.endpoint(),
             self.opamp_server.jwks_endpoint(),
         )
-        .with_agent(&self.agent_id, agent_type)
-        .write(self.dirs.local_dir());
+        .with_agent(&self.agent_id, &self.agent_type);
         create_local_config(
             self.agent_id.clone(),
             "fake_variable: value".to_string(),
             self.dirs.local_dir(),
         );
+        if let Some(other_agent_id) = &self.other_agent_id {
+            config = config.with_agent(other_agent_id, &self.agent_type);
+            create_local_config(
+                other_agent_id.clone(),
+                "fake_variable: value".to_string(),
+                self.dirs.local_dir(),
+            );
+        }
+        config.write(self.dirs.local_dir());
         for executable in executables {
             self.exec_ids.push(executable.id);
             self.markers.push(executable.marker.clone());
@@ -246,6 +274,19 @@ impl Scenario {
         self.start_agent_control();
     }
 
+    /// Removes the sub-agent from the local config, as when it is removed while Agent Control is
+    /// stopped. The second sub-agent stays.
+    fn remove_sub_agent_from_local_config(&self) {
+        let mut config = OnHostAgentControlConfigBuilder::new(
+            self.opamp_server.endpoint(),
+            self.opamp_server.jwks_endpoint(),
+        );
+        if let Some(other_agent_id) = &self.other_agent_id {
+            config = config.with_agent(other_agent_id, &self.agent_type);
+        }
+        config.write(self.dirs.local_dir());
+    }
+
     /// Removes the sub-agent through a remote config and waits for it to be applied.
     fn remove_sub_agent(&mut self) {
         let ac_instance_id = get_instance_id(&AgentID::AgentControl, self.dirs.base_paths());
@@ -265,14 +306,20 @@ impl Drop for Scenario {
     /// Agent Control leaves the processes running when it detaches, so they are killed here.
     fn drop(&mut self) {
         self.stop_agent_control();
-        for marker in &self.markers {
-            kill_processes(&find_processes_by_pattern(&self.pattern_of(marker)));
+        let mut agent_ids = vec![&self.agent_id];
+        if let Some(other_agent_id) = &self.other_agent_id {
+            agent_ids.push(other_agent_id);
         }
-        #[cfg(target_family = "unix")]
-        if let Ok(tracker) = CgroupTracker::detect() {
-            for exec_id in &self.exec_ids {
-                if let Ok(name) = CgroupName::try_from(format!("{}_{exec_id}", self.agent_id)) {
-                    let _ = tracker.cgroup(&name).kill_and_remove();
+        for agent_id in agent_ids {
+            for marker in &self.markers {
+                kill_processes(&find_processes_by_pattern(&format!("{agent_id} {marker}")));
+            }
+            #[cfg(target_family = "unix")]
+            if let Ok(tracker) = CgroupTracker::detect() {
+                for exec_id in &self.exec_ids {
+                    if let Ok(name) = CgroupName::try_from(format!("{agent_id}_{exec_id}")) {
+                        let _ = tracker.cgroup(&name).kill_and_remove();
+                    }
                 }
             }
         }
@@ -347,6 +394,52 @@ fn test_removed_sub_agent_is_terminated_when_detaching() {
     scenario.remove_sub_agent();
 
     wait_for_no_process(&pattern);
+}
+
+/// Given Agent Control with the experimental flag left a sub-agent process running, when the
+/// sub-agent is removed from the config while Agent Control is stopped, then a new Agent Control
+/// terminates the process when it starts.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_sub_agent_removed_while_agent_control_is_stopped_is_terminated_on_start() {
+    let mut scenario = Scenario::new(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    scenario.start_agent_control();
+    let pid = wait_for_single_process(&pattern);
+    scenario.stop_agent_control();
+    assert_processes_unchanged(&[(&pattern, &pid)]);
+
+    scenario.remove_sub_agent_from_local_config();
+    scenario.start_agent_control();
+
+    wait_for_no_process(&pattern);
+}
+
+/// Given Agent Control with the experimental flag left the processes of two sub-agents running,
+/// when one of them is removed from the config while Agent Control is stopped, then a new Agent
+/// Control terminates only the process of the removed one. The other sub-agent keeps running: on
+/// Linux its process is adopted, on Windows it is replaced, see
+/// `test_process_is_terminated_and_replaced_instead_of_adopted_on_windows`.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_only_the_sub_agent_removed_while_agent_control_is_stopped_is_terminated_on_start() {
+    let mut scenario = Scenario::with_other_agent(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    let other_pattern = scenario.other_pattern();
+    scenario.start_agent_control();
+    let pid = wait_for_single_process(&pattern);
+    let other_pid = wait_for_single_process(&other_pattern);
+    scenario.stop_agent_control();
+    assert_processes_unchanged(&[(&pattern, &pid), (&other_pattern, &other_pid)]);
+
+    scenario.remove_sub_agent_from_local_config();
+    scenario.start_agent_control();
+
+    wait_for_no_process(&pattern);
+    #[cfg(target_family = "unix")]
+    assert_processes_unchanged(&[(&other_pattern, &other_pid)]);
+    #[cfg(target_family = "windows")]
+    wait_for_single_process(&other_pattern);
 }
 
 /// Given Agent Control with the experimental flag left a sub-agent process running, when a new

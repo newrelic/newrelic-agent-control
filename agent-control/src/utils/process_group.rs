@@ -40,9 +40,7 @@ impl ProcessGroup {
     /// job, so it runs nothing outside the group. If that fails, the child is killed.
     #[cfg(target_family = "windows")]
     pub fn spawn(mut command: Command) -> Result<(Child, Self), ProcessGroupError> {
-        let job_object = TemporaryJobObject::new().map_err(|e| ProcessGroupError(e.to_string()))?;
-        let child = job_object
-            .spawn(&mut command)
+        let (job_object, child) = TemporaryJobObject::new_with_spawned_process(&mut command)
             .map_err(|e| ProcessGroupError(e.to_string()))?;
         Ok((child, Self { job_object }))
     }

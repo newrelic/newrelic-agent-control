@@ -97,28 +97,64 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
         let group_id = GroupId::new(agent_id, &executable.id);
-        let group = process_group_tracker
-            .group(&group_id)
-            .map_err(CommandError::Tracker)?;
-        // An adoption error must not leave the agent down: start a new process instead.
-        let adopted = group.try_adopt().unwrap_or_else(|err| {
-            warn!(%agent_id, exec_id = %executable.id, "Failed to adopt a running executable, starting a new one: {err}");
-            None
-        });
-        match adopted {
-            Some(pid) => {
+        match Self::adopt_previous_group(process_group_tracker, &group_id, agent_id, executable)? {
+            Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
             }
-            None => {
-                // Whatever the group still holds is leftovers of a process that is gone. A Job
-                // Object is created empty, so on Windows this terminates an empty job and the
-                // spawn runs in a new one.
+            None => Self::spawn_in_new_group(
+                process_group_tracker,
+                &group_id,
+                agent_id,
+                executable,
+                maybe_log_dir,
+            ),
+        }
+    }
+
+    /// Adopts the process a previous run left in the group `group_id`, returning its pid together
+    /// with the group. Only a single group is adopted: nothing tells which one of several groups
+    /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
+    /// none is.
+    // TODO: groups are named after the agent and the executable, so there is at most one. Once the
+    // name also holds the pid of the process, several groups can exist, and killing all of them
+    // restarts the executable: decide which one to adopt.
+    fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
+        agent_id: &AgentID,
+        executable: &ExecutableData,
+    ) -> Result<Option<(u32, G)>, CommandError> {
+        let mut previous_groups = process_group_tracker
+            .filter_tracked_groups(|id| id == group_id)
+            .map_err(CommandError::Tracker)?;
+
+        if previous_groups.len() > 1 {
+            warn!(%agent_id, exec_id = %executable.id, groups = previous_groups.len(), "Found several process groups of the executable, killing all of them and starting a new one");
+            for group in previous_groups {
                 group.kill().map_err(CommandError::Tracker)?;
-                let group = process_group_tracker
-                    .group(&group_id)
-                    .map_err(CommandError::Tracker)?;
-                Self::spawn_in_group(group, agent_id, executable, maybe_log_dir)
+            }
+            return Ok(None);
+        }
+
+        if previous_groups.is_empty() {
+            return Ok(None);
+        }
+
+        // Exactly one group is left.
+        let group = previous_groups.remove(0);
+
+        // An adoption error must not leave the agent down: start a new process instead.
+        match group.try_adopt() {
+            Ok(Some(pid)) => Ok(Some((pid, group))),
+            Ok(None) => {
+                group.kill().map_err(CommandError::Tracker)?;
+                Ok(None)
+            }
+            Err(err) => {
+                warn!(%agent_id, exec_id = %executable.id, "Failed to adopt a running executable, starting a new one: {err}");
+                group.kill().map_err(CommandError::Tracker)?;
+                Ok(None)
             }
         }
     }
@@ -149,8 +185,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         })
     }
 
-    fn spawn_in_group(
-        group: G,
+    fn spawn_in_new_group<T: ProcessGroupTracker<Group = G>>(
+        process_group_tracker: &T,
+        group_id: &GroupId,
         agent_id: &AgentID,
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
@@ -162,16 +199,11 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             .envs(&executable.env)
             .stdout(stdout)
             .stderr(stderr);
-        match group.spawn(command) {
-            Ok(child) => Self::new(child.id(), agent_id, executable.shutdown_timeout, group),
-            Err(err) => {
-                // A failed spawn can leave the group behind.
-                if let Err(kill_err) = group.kill() {
-                    warn!(%agent_id, "Failed to kill the process group after the executable failed to spawn: {kill_err}");
-                }
-                Err(CommandError::Tracker(err))
-            }
-        }
+        // The tracker removes the new group itself when the spawn fails.
+        let (group, child) = process_group_tracker
+            .spawn_process_in_new_group(group_id, command)
+            .map_err(CommandError::Tracker)?;
+        Self::new(child.id(), agent_id, executable.shutdown_timeout, group)
     }
 
     pub fn shutdown(self) -> Result<ProcessExit, CommandError> {
@@ -412,9 +444,11 @@ mod tests {
     #[cfg(target_family = "unix")]
     mod grouped {
         use super::*;
+        use crate::agent_type::runtime_config::on_host::executable::ExecId;
         use crate::sub_agent::on_host::process_group_tracker::tests::{
             CountingProcessGroup, CountingProcessGroupTracker, Leadership,
         };
+        use tracing_test::traced_test;
 
         /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
         /// tests count what happens afterwards.
@@ -501,8 +535,13 @@ mod tests {
             assert_eq!(tracker.kills(), 1);
         }
 
+        /// The group a previous run left for [ExecutableData::long_running].
+        fn previous_group() -> (AgentID, ExecId) {
+            (AgentID::AgentControl, ExecutableData::long_running().id)
+        }
+
         #[test]
-        fn start_clears_the_group_before_spawning() {
+        fn start_spawns_without_killing_when_no_group_was_left() {
             let tracker = CountingProcessGroupTracker::default();
 
             let process = SupervisedProcess::start(
@@ -513,26 +552,61 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(tracker.kills(), 1);
+            assert_eq!(tracker.kills(), 0);
+            process.shutdown().unwrap();
+        }
+
+        #[test]
+        fn start_kills_the_group_left_by_a_gone_process_before_spawning() {
+            let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
+
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(tracker.killed_groups(), vec![previous_group()]);
+            process.shutdown().unwrap();
+        }
+
+        #[test]
+        fn start_ignores_the_groups_of_other_executables() {
+            let other_group = (AgentID::AgentControl, exec_id("other"));
+            let tracker = CountingProcessGroupTracker::tracking_groups(vec![other_group]);
+
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(tracker.kills(), 0);
             process.shutdown().unwrap();
         }
 
         #[test]
         fn start_does_not_spawn_when_clearing_the_group_fails() {
-            let tracker = CountingProcessGroupTracker::with_failing_kill();
-            // A binary that does not exist: reaching the spawn would add a second kill.
-            let executable =
-                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
+            let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
+            tracker.fail_kills();
 
-            let result =
-                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+            let result = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            );
 
+            // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
-            assert_eq!(tracker.kills(), 1);
         }
 
         #[test]
-        fn start_kills_the_group_again_when_the_spawn_fails() {
+        fn start_fails_with_the_tracker_error_when_the_spawn_fails() {
             let tracker = CountingProcessGroupTracker::default();
             let executable =
                 ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
@@ -540,14 +614,12 @@ mod tests {
             let result =
                 SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
 
-            assert!(result.is_err());
-            // Once to clear the group and once after the failed spawn.
-            assert_eq!(tracker.kills(), 2);
+            assert!(matches!(result, Err(CommandError::Tracker(_))));
         }
 
         #[test]
         fn start_spawns_a_new_process_when_adopting_fails() {
-            let tracker = CountingProcessGroupTracker::with_failing_adoption();
+            let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
 
             let process = SupervisedProcess::start(
                 &tracker,
@@ -564,32 +636,64 @@ mod tests {
 
         #[test]
         fn start_does_not_spawn_when_adopting_and_clearing_the_group_fail() {
-            let tracker = CountingProcessGroupTracker::with_failing_adoption();
+            let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
             tracker.fail_kills();
-            let executable =
-                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
-            let result =
-                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None);
+            let result = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            );
 
+            // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
-            // A spawn attempt would add a second kill.
-            assert_eq!(tracker.kills(), 1);
         }
 
         #[test]
         fn start_adopts_the_process_the_group_reports() {
-            let tracker = CountingProcessGroupTracker::adopting(4242, Leadership::Is(true));
-            // A binary that does not exist: any spawn attempt would fail the start.
-            let executable =
-                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
+            let tracker = CountingProcessGroupTracker::adopting(
+                vec![previous_group()],
+                4242,
+                Leadership::Is(true),
+            );
 
-            let process =
-                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None)
-                    .unwrap();
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
 
             assert_eq!(process.pid, 4242);
             assert_eq!(tracker.kills(), 0);
+        }
+
+        #[test]
+        #[traced_test]
+        fn start_kills_every_group_and_spawns_when_several_were_left() {
+            // Both groups report a running process, so only their number prevents the adoption.
+            let tracker = CountingProcessGroupTracker::adopting(
+                vec![previous_group(), previous_group()],
+                4242,
+                Leadership::Is(true),
+            );
+
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::long_running(),
+                None,
+            )
+            .unwrap();
+
+            assert_ne!(process.pid, 4242);
+            assert_eq!(tracker.kills(), 2);
+            assert!(logs_contain(
+                "Found several process groups of the executable, killing all of them and starting a new one"
+            ));
+            process.shutdown().unwrap();
         }
     }
 }
