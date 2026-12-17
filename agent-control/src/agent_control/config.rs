@@ -39,81 +39,126 @@ use url::Url;
 use wrapper_with_default::WrapperWithDefault;
 
 /// AgentControlConfig represents the configuration for the agent control.
-#[derive(Debug, Deserialize, Default, PartialEq, Clone)]
+#[derive(Debug, Default, PartialEq, Clone)]
 pub struct AgentControlConfig {
     /// Logging configuration.
-    #[serde(default)]
     pub log: LoggingConfig,
 
     /// Identifier of the host running Agent Control.
-    #[serde(default)]
     pub host_id: String,
 
     /// this is the only part of the config that can be changed with opamp.
-    #[serde(flatten)]
     pub dynamic: AgentControlDynamicConfig,
 
     /// fleet_control contains the OpAMP client configuration
     pub fleet_control: Option<OpAMPClientConfig>,
 
     /// kubernetes-specific settings
-    #[serde(default)]
     pub k8s: Option<K8sConfig>,
 
     /// Local status HTTP server configuration.
-    #[serde(default)]
     pub server: ServerConfig,
 
     /// Proxy configuration for outbound connections.
-    #[serde(default)]
     pub proxy: ProxyConfig,
 
     /// Self-instrumentation (telemetry about Agent Control itself) configuration.
-    #[serde(default)]
     pub self_instrumentation: InstrumentationConfig,
 
     /// Uptime report configuration.
-    #[serde(default)]
     pub uptime_report: UptimeReportConfig,
 
     /// Health-checker configuration.
-    #[serde(default)]
     pub health_check: AgentControlHealthCheckerConfig,
 
     /// Configuration for every value provider that the current AgentControl instance should be able to access.
     /// `secrets_providers` is accepted as a legacy alias for backward compatibility.
-    #[serde(default, alias = "secrets_providers")]
     pub value_providers: Option<ValueProvidersConfig>,
 
     /// Contains the configuration related to host agent packages
-    #[serde(default)]
     pub agent_packages: PackagesConfig,
 
     /// Contains configuration for on-host self-update mechanism
-    #[serde(default)]
     pub self_update: SelfUpdateConfig,
 
     /// Oci configuration (used for AC and agents packages)
-    #[serde(default)]
     pub oci: OciConfig,
 
     /// Configuration for the agent type registry remote source.
     /// Reuses the global `oci` registry/auth; see [AgentTypeConfig].
-    #[serde(default)]
     pub agent_types: AgentTypeConfig,
-
-    /// Top-level keys that no field of the config claimed. Only used to warn about them.
-    #[serde(flatten)]
-    pub unexpected_fields: UnexpectedFields,
 }
 
-/// Top-level keys ignored when deserializing [AgentControlConfig].
-#[derive(Debug, Deserialize, Default, Clone)]
-pub struct UnexpectedFields(HashMap<String, serde_json::Value>);
+impl<'de> Deserialize<'de> for AgentControlConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Intermediate type with the dynamic fields inline instead of `flatten`, which would hide
+        // the unknown keys from `serde_ignored`. Keep it in sync with the fields of the config.
+        #[derive(Deserialize)]
+        struct IntermediateAgentControlConfig {
+            #[serde(default)]
+            log: LoggingConfig,
+            #[serde(default)]
+            host_id: String,
+            // Dynamic config fields
+            agents: SubAgentsMap,
+            #[serde(default, deserialize_with = "deserialize_version")]
+            version: Option<Version>,
+            #[serde(default, deserialize_with = "deserialize_chart_version")]
+            chart_version: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_chart_version")]
+            cd_chart_version: Option<String>,
+            fleet_control: Option<OpAMPClientConfig>,
+            #[serde(default)]
+            k8s: Option<K8sConfig>,
+            #[serde(default)]
+            server: ServerConfig,
+            #[serde(default)]
+            proxy: ProxyConfig,
+            #[serde(default)]
+            self_instrumentation: InstrumentationConfig,
+            #[serde(default)]
+            uptime_report: UptimeReportConfig,
+            #[serde(default)]
+            health_check: AgentControlHealthCheckerConfig,
+            #[serde(default, alias = "secrets_providers")]
+            value_providers: Option<ValueProvidersConfig>,
+            #[serde(default)]
+            agent_packages: PackagesConfig,
+            #[serde(default)]
+            self_update: SelfUpdateConfig,
+            #[serde(default)]
+            oci: OciConfig,
+            #[serde(default)]
+            agent_types: AgentTypeConfig,
+        }
 
-impl PartialEq for UnexpectedFields {
-    fn eq(&self, _: &Self) -> bool {
-        true
+        let config = IntermediateAgentControlConfig::deserialize(deserializer)?;
+
+        Ok(AgentControlConfig {
+            log: config.log,
+            host_id: config.host_id,
+            dynamic: AgentControlDynamicConfig {
+                agents: config.agents,
+                version: config.version,
+                chart_version: config.chart_version,
+                cd_chart_version: config.cd_chart_version,
+            },
+            fleet_control: config.fleet_control,
+            k8s: config.k8s,
+            server: config.server,
+            proxy: config.proxy,
+            self_instrumentation: config.self_instrumentation,
+            uptime_report: config.uptime_report,
+            health_check: config.health_check,
+            value_providers: config.value_providers,
+            agent_packages: config.agent_packages,
+            self_update: config.self_update,
+            oci: config.oci,
+            agent_types: config.agent_types,
+        })
     }
 }
 
@@ -441,13 +486,35 @@ impl Default for DefaultAgentTypeRemote {
     }
 }
 
-/// Renders a path without the `?` segments `serde_ignored` adds for `Option` values.
+/// Renders a path without the `?` segments `serde_ignored` adds for `Option` values,
+/// so it matches the keys as written in the config.
 fn clean_path(path: &serde_ignored::Path) -> String {
-    path.to_string().replace(".?", "")
+    use serde_ignored::Path;
+
+    fn collect(path: &Path, segments: &mut Vec<String>) {
+        match path {
+            Path::Root => {}
+            Path::Seq { parent, index } => {
+                collect(parent, segments);
+                segments.push(index.to_string());
+            }
+            Path::Map { parent, key } => {
+                collect(parent, segments);
+                segments.push(key.clone());
+            }
+            Path::Some { parent }
+            | Path::NewtypeStruct { parent }
+            | Path::NewtypeVariant { parent } => collect(parent, segments),
+        }
+    }
+
+    let mut segments = Vec::new();
+    collect(path, &mut segments);
+    segments.join(".")
 }
 
 /// Returns the paths of the fields in `value` that `T` ignores when deserializing.
-/// if the probe deserialization fails, only the paths found so far are returned.
+/// Best effort: if the probe deserialization fails, only the paths found so far are returned.
 fn ignored_fields<T: de::DeserializeOwned>(value: &YAMLConfig) -> Vec<String> {
     let mut ignored = Vec::new();
     if let Ok(json) = serde_json::to_value(value) {
@@ -456,27 +523,16 @@ fn ignored_fields<T: de::DeserializeOwned>(value: &YAMLConfig) -> Vec<String> {
     ignored
 }
 
-/// Like [ignored_fields] for [AgentControlConfig]. Its `flatten` hides unknown top-level keys
-/// they end in `unexpected_fields` and the ignored fields of the dynamic part, so both are added.
+/// Like [ignored_fields] for [AgentControlConfig], sorted and without duplicates.
 fn ignored_local_config_fields(value: &YAMLConfig) -> Vec<String> {
     let mut ignored = ignored_fields::<AgentControlConfig>(value);
-    if let Ok(config) =
-        serde_json::to_value(value).and_then(serde_json::from_value::<AgentControlConfig>)
-    {
-        ignored.extend(config.unexpected_fields.0.into_keys());
-    }
-    ignored.extend(
-        ignored_fields::<AgentControlDynamicConfig>(value)
-            .into_iter()
-            .filter(|path| path.contains('.')),
-    );
     ignored.sort();
     ignored.dedup();
     ignored
 }
 
-/// Logs a warning for every field of a local Agent Control config that is ignored.
-pub fn warn_ignored_local_config_fields(value: &YAMLConfig, config_name: &str) {
+/// Logs a warning for every field of `value` ignored by the full [AgentControlConfig] schema.
+pub fn warn_ignored_config_fields(value: &YAMLConfig, config_name: &str) {
     warn_ignored(ignored_local_config_fields(value), config_name);
 }
 
@@ -1970,6 +2026,7 @@ agent_types:
 
     #[rstest]
     #[case::top_level("unknown_top: 1", "unknown_top")]
+    #[case::key_with_question_mark("'a.?b': 1", "a.?b")]
     #[case::agent(
         "agents:\n  a1:\n    agent_type: ns/t:0.0.1\n    typo: 1",
         "agents.a1.typo"

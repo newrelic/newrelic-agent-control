@@ -4,7 +4,7 @@
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_control::config::{
     AgentControlConfig, AgentControlConfigError, AgentControlDynamicConfig,
-    warn_ignored_local_config_fields,
+    warn_ignored_config_fields,
 };
 use crate::agent_control::config_repository::repository::{
     AgentControlConfigLoader, AgentControlDynamicConfigRepository,
@@ -114,7 +114,7 @@ where
             ))?
             .get_yaml_config()
             .clone();
-        warn_ignored_local_config_fields(&local_yaml_config, "Agent Control local config");
+        warn_ignored_config_fields(&local_yaml_config, "Agent Control local config");
         let local_config_string: String = local_yaml_config
             .try_into()
             .map_err(|e: YAMLConfigError| AgentControlConfigError(e.to_string()))?;
