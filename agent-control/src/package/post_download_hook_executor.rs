@@ -82,7 +82,7 @@ impl PostDownloadHookExecutor {
         // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
         let (process, output) = ShortLivedProcess::spawn(
             &PlatformProcessGroupTracker::default(),
-            &GroupId::new(&self.agent_id, &ExecId::post_download_hook()),
+            &GroupId::new(&self.agent_id, &ExecId::PostDownloadHook),
             &self.agent_id,
             cmd,
         )

@@ -86,31 +86,41 @@ impl Templateable for Env {
 
 /// Identifier of an executable, unique within its agent.
 ///
-/// It must contain 32 characters at most, contain lowercase alphanumeric characters or dashes only,
-/// start with a letter, and not be one of the ids reserved by Agent Control.
+/// Either one of the ids Agent Control reserves for the processes it runs itself, or the id of an
+/// executable an agent type declares ([`SubAgentExecId`]).
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
 #[serde(try_from = "String")]
 #[serde(into = "String")]
-pub struct ExecId(String);
+pub enum ExecId {
+    /// The process that verifies a new Agent Control binary before self-updating.
+    Verify,
+    /// The post-download hook an agent package runs after being downloaded.
+    PostDownloadHook,
+    /// An executable a sub-agent declares in its agent type.
+    SubAgent(SubAgentExecId),
+}
 
 impl ExecId {
     pub(crate) const MAX_LENGTH: usize = 32;
 
-    /// Ids of the processes Agent Control runs for itself, so no declared executable can take them.
-    const RESERVED: [&'static str; 2] = [Self::VERIFY, Self::POST_DOWNLOAD_HOOK];
     const VERIFY: &'static str = "nr-verify";
     const POST_DOWNLOAD_HOOK: &'static str = "nr-post-download-hook";
 
-    /// The id of the process that verifies a new Agent Control binary before self-updating.
-    pub(crate) fn verify() -> Self {
-        Self(Self::VERIFY.to_string())
-    }
-
-    /// The id of the post-download hook an agent package runs after being downloaded.
-    pub(crate) fn post_download_hook() -> Self {
-        Self(Self::POST_DOWNLOAD_HOOK.to_string())
+    /// Returns the identifier as a string slice.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Verify => Self::VERIFY,
+            Self::PostDownloadHook => Self::POST_DOWNLOAD_HOOK,
+            Self::SubAgent(id) => &id.0,
+        }
     }
 }
+
+/// The id of an executable a sub-agent declares in its agent type. It must contain 32 characters at most,
+/// contain lowercase alphanumeric characters or dashes only, start with a letter, and not be one
+/// of the ids reserved by Agent Control.
+#[derive(Debug, PartialEq, Eq, Clone, Hash)]
+pub struct SubAgentExecId(String);
 
 /// Error building an [`ExecId`] from an invalid string.
 #[derive(Error, Debug, PartialEq, Eq)]
@@ -125,7 +135,8 @@ impl TryFrom<String> for ExecId {
 
     fn try_from(input: String) -> Result<Self, Self::Error> {
         let valid = input.len() <= Self::MAX_LENGTH
-            && !Self::RESERVED.contains(&input.as_str())
+            && input != Self::VERIFY
+            && input != Self::POST_DOWNLOAD_HOOK
             && input.starts_with(|c: char| c.is_ascii_lowercase())
             && input
                 .chars()
@@ -133,7 +144,7 @@ impl TryFrom<String> for ExecId {
         if !valid {
             return Err(ExecIdError(input));
         }
-        Ok(Self(input))
+        Ok(Self::SubAgent(SubAgentExecId(input)))
     }
 }
 
@@ -147,13 +158,16 @@ impl TryFrom<&str> for ExecId {
 
 impl From<ExecId> for String {
     fn from(val: ExecId) -> Self {
-        val.0
+        match val {
+            ExecId::SubAgent(id) => id.0,
+            reserved => reserved.as_str().to_string(),
+        }
     }
 }
 
 impl Display for ExecId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.as_str())
     }
 }
 
@@ -199,9 +213,9 @@ pub(crate) mod tests {
 
     #[test]
     fn reserved_ids_are_valid_group_names() {
-        assert_eq!(ExecId::verify().to_string(), "nr-verify");
+        assert_eq!(ExecId::Verify.to_string(), "nr-verify");
         assert_eq!(
-            ExecId::post_download_hook().to_string(),
+            ExecId::PostDownloadHook.to_string(),
             "nr-post-download-hook"
         );
     }
