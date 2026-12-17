@@ -634,24 +634,22 @@ mod adoption {
     }
 
     /// Given Agent Control left a sub-agent process running, when the executable changes while
-    /// Agent Control is stopped, then a new Agent Control still adopts the old process. The new
-    /// definition takes effect when that process restarts.
+    /// Agent Control is stopped, then a new Agent Control does not adopt the old process: its
+    /// group was created for another configuration, so it is terminated and the new definition
+    /// is started.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
-    fn test_adopted_process_keeps_its_definition_until_it_restarts() {
+    fn test_adopted_process_is_replaced_when_its_definition_changes() {
         let mut scenario = Scenario::new(&[Executable::sleeping().marked("before")]);
         let old_pattern = scenario.pattern_of("before");
         let new_pattern = scenario.pattern_of("after");
         scenario.start_agent_control();
-        let old_pid = wait_for_single_process(&old_pattern);
+        wait_for_single_process(&old_pattern);
         scenario.stop_agent_control();
         scenario.configure(&[Executable::sleeping().marked("after")]);
 
         scenario.start_agent_control();
 
-        assert_processes_unchanged(&[(&old_pattern, &old_pid)]);
-        assert!(find_processes_by_pattern(&new_pattern).is_empty());
-        kill_processes(std::slice::from_ref(&old_pid));
         wait_for_single_process(&new_pattern);
         wait_for_no_process(&old_pattern);
     }
