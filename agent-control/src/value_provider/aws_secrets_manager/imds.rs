@@ -4,8 +4,8 @@ use super::AwsSecretsManagerError;
 use crate::http::client::{HttpClient, HttpResponseError};
 use crate::http::config::{HttpConfig, ProxyConfig};
 use aws_credential_types::Credentials;
-use chrono::DateTime;
 use http::Request;
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::{
     sync::{Mutex, PoisonError},
@@ -125,14 +125,19 @@ pub fn fetch_instance_credentials(
     let response: ImdsCredentialsResponse = serde_json::from_str(&body)
         .map_err(|e| AwsSecretsManagerError::DeserializeError(e.to_string()))?;
 
-    let expiry = DateTime::parse_from_rfc3339(&response.expiration)
+    let expiry = response
+        .expiration
+        .parse::<Timestamp>()
+        .map_err(|e| AwsSecretsManagerError::DeserializeError(format!("expiration: {e}")))?;
+
+    let expiry = SystemTime::try_from(expiry)
         .map_err(|e| AwsSecretsManagerError::DeserializeError(format!("expiration: {e}")))?;
 
     Ok(Credentials::new(
         response.access_key_id,
         response.secret_access_key,
         Some(response.token),
-        Some(SystemTime::from(expiry)),
+        Some(expiry),
         "agent-control-instance-profile",
     ))
 }
@@ -230,9 +235,7 @@ pub mod tests {
         assert_eq!(credentials.session_token(), Some(SESSION_TOKEN));
         assert_eq!(
             credentials.expiry(),
-            Some(SystemTime::from(
-                DateTime::parse_from_rfc3339(EXPIRATION).unwrap()
-            ))
+            Some(SystemTime::try_from(EXPIRATION.parse::<Timestamp>().unwrap()).unwrap())
         );
         token_mock.assert_calls(1);
     }

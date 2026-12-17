@@ -6,6 +6,7 @@ use crate::common::ohi::{
 };
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::{
     common::{config, nrql},
@@ -50,10 +51,7 @@ pub fn switch_infra_agent_version(args: InstallationArgs) {
 
     install_agent_control_from_recipe(&recipe_data);
 
-    let test_id = format!(
-        "onhost-e2e-infra-agent_switch-version_linux_{}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-infra-agent_switch-version_linux");
 
     info!("Setting up `TEST_ID` environment variable");
     config::append_to_config_file(ENV_VARS_FILE, format!("TEST_ID: {test_id}").as_str());
