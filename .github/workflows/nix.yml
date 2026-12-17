@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          # renovate: datasource=github-tags depName=NixOS/nix
+          installer-version: 2.36.1
 
       # Formatting, cargo fmt, cargo clippy and the unit tests, the same command used locally.
       - run: nix flake check -L
@@ -43,5 +46,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          # renovate: datasource=github-tags depName=NixOS/nix
+          installer-version: 2.36.1
 
       - run: nix build .#x86_64-linux-musl -L

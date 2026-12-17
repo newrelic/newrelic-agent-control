@@ -17,6 +17,18 @@
     "**/tests/**",
     "**/__fixtures__/**"
   ],
+  // The flake inputs are pinned in flake.lock, which nothing else keeps fresh. The nix manager is in
+  // beta and runs `nix flake update` itself for the lock file maintenance. Scoped to the nix manager
+  // so that Cargo.lock is not touched.
+  "nix": {
+    "enabled": true,
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 6am on monday"
+      ]
+    }
+  },
   // Taking the above comment into account, we are ignoring everything else in the test folder.
   "packageRules": [
     {
@@ -89,6 +101,15 @@
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*version: (?<currentValue>v\\S+)"
+      ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\n\\s*installer-version: (?<currentValue>\\S+)"
       ]
     },
     {
