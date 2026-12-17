@@ -114,11 +114,8 @@ jobs:
             --agent-metadata "$AGENT_METADATA" \
             --fleet-id "${{ inputs.fleet_id }}" \
             --fleet-control-token "${{ steps.get-token.outputs.token }}" \
-            --include-test-tag "FLEET_DEPLOYMENT_REMOTE" \
-            --test-scenario "ManagedEntityIsConnectedRemote" \
-            --test-scenario "DeployValidConfigurationsRemote" \
-            --test-scenario "DeployInvalidConfigurationsRemote" \
-            --test-scenario "DeployMultipleConfigsRemote"
+            --fleet-type "linux-fleet" \
+            --test-suite "DeploymentServicesTestSuite"
 
       - name: Report test result to New Relic
         if: always()
