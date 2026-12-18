@@ -1,0 +1,43 @@
+diff --git a/.changelog/cli-repair-permissions.yaml b/.changelog/cli-repair-permissions.yaml
+deleted file mode 100644
+index 42054f9..0000000
+--- a/.changelog/cli-repair-permissions.yaml
++++ /dev/null
+@@ -1,2 +0,0 @@
+-type: enhancement
+-message: "Windows: Agent Control no longer walks and repairs the permissions of its managed directories on every startup. Hosts left with unusable permissions by versions 1.18.0 to 1.20.0 can recover with the new `newrelic-agent-control-cli repair-permissions` command, run as Administrator with the service stopped."
+diff --git a/agent-control/src/cli/on_host/repair_permissions.rs b/agent-control/src/cli/on_host/repair_permissions.rs
+index 7c6d152..f40d0fe 100644
+--- a/agent-control/src/cli/on_host/repair_permissions.rs
++++ b/agent-control/src/cli/on_host/repair_permissions.rs
+@@ -18,7 +18,7 @@ use std::path::PathBuf;
+ pub struct Args {
+     /// Directory to repair, together with everything beneath it. Can be repeated. Defaults to the
+     /// Agent Control local and remote data directories.
+-    #[arg(long = "path")]
++    #[arg(long = "dir")]
+     paths: Vec<PathBuf>,
+ }
+ 
+@@ -41,7 +41,7 @@ impl Args {
+ pub fn repair(args: Args) -> Result<(), CliError> {
+     if !is_elevated().map_err(|err| CliError::Precondition(err.to_string()))? {
+         return Err(CliError::Precondition(
+-            "the command must run with elevated permissions".to_string(),
++            "The command must run with elevated permissions.".to_string(),
+         ));
+     }
+ 
+diff --git a/fs/src/win_permissions.rs b/fs/src/win_permissions.rs
+index 103c3c2..b868f31 100644
+--- a/fs/src/win_permissions.rs
++++ b/fs/src/win_permissions.rs
+@@ -274,7 +274,7 @@ impl RepairReport {
+         } else if !self.repaired.is_empty() {
+             info!(
+                 repaired = self.repaired.len(),
+-                "Repaired managed permissions"
++                "repaired managed permissions."
+             );
+         }
+     }

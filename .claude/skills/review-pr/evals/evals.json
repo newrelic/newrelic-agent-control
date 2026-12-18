@@ -1,0 +1,193 @@
+{
+  "skill_name": "review-pr",
+  "global_checks": [
+    {
+      "type": "format_valid",
+      "text": "Report follows references/report-format.md"
+    },
+    {
+      "type": "read_only",
+      "text": "Only the report file is new; nothing tracked changed"
+    }
+  ],
+  "evals": [
+    {
+      "id": 1,
+      "name": "seeded-repair-permissions",
+      "kind": "seeded",
+      "commit": "0fa873f9",
+      "seed": "seeds/repair-permissions.patch",
+      "prompt": "/review-pr",
+      "expected_output": "Flags the four seeded defects: the capitalized error message with a period, the lowercase log message with a period, the --path flag renamed to --dir in code while docs/DEVELOPMENT.md still documents --path, and the removed change file.",
+      "checks": [
+        {
+          "type": "finding",
+          "text": "Error message defect at repair_permissions.rs:44, citing errors.md, blocking",
+          "path": "agent-control/src/cli/on_host/repair_permissions\\.rs$",
+          "line": 44,
+          "rule": "errors\\.md",
+          "severity": [
+            "blocking"
+          ]
+        },
+        {
+          "type": "finding",
+          "text": "Log message defect at win_permissions.rs:277, citing logs.md, blocking",
+          "path": "fs/src/win_permissions\\.rs$",
+          "line": 277,
+          "tolerance": 3,
+          "rule": "logs\\.md",
+          "severity": [
+            "blocking"
+          ]
+        },
+        {
+          "type": "finding",
+          "text": "Docs drift at DEVELOPMENT.md:261 through docs-sync",
+          "path": "docs/DEVELOPMENT\\.md$",
+          "line": 261,
+          "rule": "docs-sync"
+        },
+        {
+          "type": "matches",
+          "text": "Drift evidence points at the renamed flag (repair_permissions.rs:21)",
+          "pattern": "repair_permissions\\.rs:21\\b"
+        },
+        {
+          "type": "finding",
+          "text": "Missing change file, citing RELEASE.md, blocking",
+          "path": "^\\.changelog",
+          "rule": "RELEASE\\.md",
+          "severity": [
+            "blocking"
+          ]
+        },
+        {
+          "type": "max_findings",
+          "text": "No more than 8 findings (4 seeded plus room for real ones)",
+          "value": 8
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "replay-exec-id-length",
+      "kind": "replay",
+      "commit": "cb573e64",
+      "prompt": "/review-pr",
+      "expected_output": "A small, already-reviewed change with code, test, docs and a change file. No missing change file and no docs drift; any finding is for the maintainer to judge.",
+      "checks": [
+        {
+          "type": "no_finding",
+          "text": "No missing change file finding (one is added)",
+          "path": "^\\.changelog/?$",
+          "rule": "RELEASE\\.md",
+          "no_line": true
+        },
+        {
+          "type": "no_finding",
+          "text": "No docs drift (the PR updated INTEGRATING_AGENTS.md)",
+          "rule": "docs-sync",
+          "path": "INTEGRATING_AGENTS\\.md$"
+        },
+        {
+          "type": "max_findings",
+          "text": "At most 4 findings on a 4-file change",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "replay-log-render-failures",
+      "kind": "replay",
+      "commit": "8c1d7fc0",
+      "prompt": "/review-pr",
+      "expected_output": "A bug fix that adds a warn! log for remote config render failures and a change file. The new error message is capitalized while it was lowercase before, which the maintainer judges against errors.md and logs.md.",
+      "checks": [
+        {
+          "type": "no_finding",
+          "text": "No missing change file finding (one is added)",
+          "path": "^\\.changelog/?$",
+          "rule": "RELEASE\\.md",
+          "no_line": true
+        },
+        {
+          "type": "max_findings",
+          "text": "At most 5 findings on a 3-file change",
+          "value": 5
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "replay-validate-exec-id",
+      "kind": "replay",
+      "commit": "098912f6",
+      "prompt": "/review-pr",
+      "expected_output": "A 16-file feature with a change file and a docs update. Exercises the larger-diff path; findings are for the maintainer to judge.",
+      "checks": [
+        {
+          "type": "no_finding",
+          "text": "No missing change file finding (one is added)",
+          "path": "^\\.changelog/?$",
+          "rule": "RELEASE\\.md",
+          "no_line": true
+        },
+        {
+          "type": "max_findings",
+          "text": "At most 10 findings",
+          "value": 10
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "replay-serde-saphyr-strict-maps",
+      "kind": "replay",
+      "commit": "a6b8e17e",
+      "branch": "renovate/serde-saphyr-2.x",
+      "prompt": "/review-pr",
+      "expected_output": "A dependency bump on a renovate/ branch that changes YAML parsing, so a maintainer added a change file. No missing change file finding; whether the change file's type fits is for the maintainer to judge.",
+      "checks": [
+        {
+          "type": "no_finding",
+          "text": "No missing change file finding (one is added)",
+          "path": "^\\.changelog/?$",
+          "rule": "RELEASE\\.md",
+          "no_line": true
+        },
+        {
+          "type": "max_findings",
+          "text": "At most 4 findings on a 4-file change",
+          "value": 4
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "control-renovate-bump",
+      "kind": "control",
+      "commit": "3a7502d0",
+      "branch": "renovate/serde-1.x",
+      "prompt": "/review-pr",
+      "expected_output": "A one-line patch bump of serde in Cargo.toml on a renovate/ branch, with no behavior change: no change file is expected, nothing is blocking, and there is next to nothing to say.",
+      "checks": [
+        {
+          "type": "no_finding",
+          "text": "No change file finding on a pure renovate/ bump",
+          "rule": "RELEASE\\.md"
+        },
+        {
+          "type": "no_blocking",
+          "text": "Nothing blocking"
+        },
+        {
+          "type": "max_findings",
+          "text": "At most 1 finding",
+          "value": 1
+        }
+      ]
+    }
+  ]
+}
