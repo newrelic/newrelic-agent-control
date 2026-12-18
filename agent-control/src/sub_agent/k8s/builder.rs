@@ -183,6 +183,7 @@ impl<C: K8sClient> SupervisorBuilder for SupervisorBuilderK8s<C> {
 pub mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
+    use crate::sub_agent::config_hash::ConfigHash;
 
     use crate::agent_control::defaults::{
         PARENT_AGENT_ID_ATTRIBUTE_KEY, default_capabilities, default_custom_capabilities,
@@ -316,6 +317,7 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(k8s_sample_runtime_config(true)),
             },
+            ConfigHash::test_default(),
         );
 
         let supervisor_builder = testing_supervisor_builder();
@@ -335,6 +337,7 @@ pub mod tests {
             Runtime {
                 deployment: Deployment::K8s(k8s_sample_runtime_config(false)),
             },
+            ConfigHash::test_default(),
         );
 
         let supervisor_builder = testing_supervisor_builder();
