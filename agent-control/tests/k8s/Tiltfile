@@ -37,10 +37,17 @@ helm_resource(
 arch = os.getenv('ARCH','arm64')
 
 #### Build SA binary
+# CI can provide the binary, already built at version 0.0.0-dev, instead of building it here.
+prebuilt_binary = os.getenv('AC_PREBUILT_BINARY', '')
+if prebuilt_binary:
+  build_cmd = "mkdir -p bin && install -m 0755 %s bin/newrelic-agent-control-%s" % (prebuilt_binary, arch)
+else:
+  build_cmd = "AGENT_CONTROL_VERSION=0.0.0-dev make BUILD_MODE=debug ARCH=%s build-agent-control-k8s" % (arch)
+
 local_resource(
   'build-binary',
   dir="../../../",
-  cmd="AGENT_CONTROL_VERSION=0.0.0-dev make BUILD_MODE=debug ARCH=%s build-agent-control-k8s" % (arch),
+  cmd=build_cmd,
   deps=['./agent-control'],
 )
 

@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   # Stage 1: dependency derivations, keyed on Cargo.lock, the toolchain and the features. Built
-  # and pushed to the cache before stage 2 starts.
+  # and pushed to the cache before stage 2 starts, so that the parallel jobs below fetch them
+  # instead of all building them at once.
   deps:
     name: stage 1 ${{ matrix.attr }}
     runs-on: ubuntu-latest
@@ -29,19 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
-        with:
-          # renovate: datasource=github-tags depName=NixOS/nix
-          installer-version: 2.36.1
-
-      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
-        with:
-          version: v3.1.0
-          upstream-cache-filter: true
+      - uses: ./.github/actions/nix-setup
 
       - run: nix build .#${{ matrix.attr }} -L
 
-  # Stage 2: workspace builds on top of the stage 1 outputs, fetched from Hestia.
+  # Stage 2: the builds and checks that need only the dependencies, in parallel.
   build:
     name: stage 2 ${{ matrix.name }}
     needs: deps
@@ -68,15 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
-        with:
-          # renovate: datasource=github-tags depName=NixOS/nix
-          installer-version: 2.36.1
-
-      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
-        with:
-          version: v3.1.0
-          upstream-cache-filter: true
+      - uses: ./.github/actions/nix-setup
 
       # The dependencies must come from the cache: only the workspace derivation may be built.
       - name: Check that no dependency derivation is rebuilt
@@ -97,49 +82,90 @@ jobs:
             echo "Dependency crates checked again by cargo: $(grep -cE 'Checking [^ ]+ v[0-9][^ ]*$' build.log || true)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Stage 3: the tests of the workspace from the nextest archive built in stage 2: no compilation.
-  # They run on the runner, not in the Nix sandbox, so none of the sandbox exclusions apply.
-  # Not covered: the doctests, the root-required, cgroup and OCI registry suites.
-  tests:
-    name: stage 3 tests from the archive
-    needs: build
+  static:
+    name: codespell, shellcheck, fmt and workflow lints
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      NEXTEST_PROFILE: ci
-      TEST_MACHINE_ID_PATH: /tmp/machine-id
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
-        with:
-          # renovate: datasource=github-tags depName=NixOS/nix
-          installer-version: 2.36.1
+      - uses: ./.github/actions/nix-setup
 
-      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
-        with:
-          version: v3.1.0
-          upstream-cache-filter: true
-
-
-      - name: Fetch the archive
-        id: archive
-        run: echo "path=$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst" >> "$GITHUB_OUTPUT"
-
-      - name: Run the tests
+      - name: Git hooks
         env:
-          ARCHIVE: ${{ steps.archive.outputs.path }}
+          SKIP: cargo-check,clippy
+        run: nix develop .#hooks -c prek run --all-files
+
+  coverage:
+    name: ubuntu / stable / coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Generate coverage report
+        run: nix develop .#ci -c env COVERAGE_OUT_FORMAT=json COVERAGE_OUT_FILEPATH=jcov.info make coverage
+
+      - name: Check the coverage thresholds
         run: |
-          echo testing-machine-id > /tmp/machine-id
+          fn_cov=$(jq '.data[].totals.functions.percent' jcov.info)
+          ln_cov=$(jq '.data[].totals.lines.percent' jcov.info)
+          echo "Total functions coverage: $fn_cov"
+          echo "Total lines coverage: $ln_cov"
+          (( $(echo "$fn_cov < 75" | bc -l) )) && { echo "Function coverage is below 75%"; exit 1; }
+          (( $(echo "$ln_cov < 80" | bc -l) )) && { echo "Line coverage is below 80%"; exit 1; }
+          true
+
+  binary-size-report:
+    name: Report binary sizes
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Sizes of the release binaries
+        run: |
+          for attr in x86_64-linux-musl k8s-x86_64-linux-musl; do
+            out=$(nix build .#$attr --no-link --print-out-paths)
+            ls -l "$out"/bin | awk -v a="$attr" 'NR>1 {printf "%s %s %d bytes\n", a, $9, $5}' | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+  unit-docs-onhost-integration-tests:
+    name: Unit and onhost integration tests (archive)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Fetch the archive and put the build paths in place
+        id: archive
+        run: |
+          archive="$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
           # Some tests start binaries and scripts by the paths baked in at build time, which are the
           # sandbox's: make them point into the checkout, with the archive's target directory.
           sudo mkdir -p /build
           sudo ln -sfn "$PWD" /build/source
-          zstd -dc "$ARCHIVE" | tar -x -C "$PWD" target
+          zstd -dc "$archive" | tar -x -C "$PWD" target
+          echo testing-machine-id > /tmp/machine-id
+
+      - name: Run the tests
+        env:
+          NEXTEST_PROFILE: ci
+          TEST_MACHINE_ID_PATH: /tmp/machine-id
+        run: |
           run() {
             echo "::group::$1"
             shift
-            nix develop .#dev -c cargo nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
+            nix develop .#ci -c cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
             echo "::endgroup::"
           }
           run "workspace crates except agent-control, cgroup-tracker and job-object" \
@@ -148,3 +174,126 @@ jobs:
           run "agent-control lib" -E 'package(newrelic_agent_control) & kind(lib)'
           run "agent-control integration tests" -E 'package(newrelic_agent_control) & binary(integration_tests)'
           run "agent-control k8s unit tests" -E 'package(newrelic_agent_control)' -- --skip on_host
+
+      - name: Unit test preremove.sh upgrade-vs-removal behavior
+        run: bash build/package/preremove_test.sh
+
+      - name: Run documentation tests
+        run: nix develop .#ci -c cargo test --locked --doc
+
+  on-host-root-tests:
+    name: tests as root
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Fetch the archive and put the build paths in place
+        id: archive
+        run: |
+          archive="$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          # Some tests start binaries and scripts by the paths baked in at build time, which are the
+          # sandbox's: make them point into the checkout, with the archive's target directory.
+          sudo mkdir -p /build
+          sudo ln -sfn "$PWD" /build/source
+          zstd -dc "$archive" | tar -x -C "$PWD" target
+          echo testing-machine-id > /tmp/machine-id
+
+      - name: Run onHost root-required integration-tests only
+        env:
+          NEXTEST_PROFILE: ci
+        run: |
+          nix develop .#ci -c sudo env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
+            cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
+            -E 'package(newrelic_agent_control) & binary(integration_tests) & test(_as_root)' \
+            --run-ignored only -- --skip no_root --skip k8s
+
+  detached-processes-tests:
+    name: cgroup v2 tests (ubuntu-24.04)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Fetch the archive and put the build paths in place
+        id: archive
+        run: |
+          archive="$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          # Some tests start binaries and scripts by the paths baked in at build time, which are the
+          # sandbox's: make them point into the checkout, with the archive's target directory.
+          sudo mkdir -p /build
+          sudo ln -sfn "$PWD" /build/source
+          zstd -dc "$archive" | tar -x -C "$PWD" target
+          echo testing-machine-id > /tmp/machine-id
+
+      # Runs the test binaries as root in their own delegated cgroup, as the old job does.
+      - name: Run cgroupfs and detached processes tests
+        env:
+          NEXTEST_PROFILE: ci
+        run: |
+          scope() {
+            nix develop .#ci -c sudo systemd-run --scope --quiet --collect -p Delegate=yes -- \
+              env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
+              cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
+          }
+          scope -E 'package(cgroup-tracker) & binary(cgroupfs)' --run-ignored only
+          scope -E 'package(newrelic_agent_control) & binary(integration_tests) & (test(process_adoption) | test(cgroups))' \
+            --run-ignored only --test-threads 1
+
+  on-host-oci-registry-tests:
+    name: tests with oci registry
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Fetch the archive and put the build paths in place
+        id: archive
+        run: |
+          archive="$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          # Some tests start binaries and scripts by the paths baked in at build time, which are the
+          # sandbox's: make them point into the checkout, with the archive's target directory.
+          sudo mkdir -p /build
+          sudo ln -sfn "$PWD" /build/source
+          zstd -dc "$archive" | tar -x -C "$PWD" target
+          echo testing-machine-id > /tmp/machine-id
+
+      - name: Run onHost oci-registry integration-tests
+        env:
+          NEXTEST_PROFILE: ci
+          TEST_MACHINE_ID_PATH: /tmp/machine-id
+        run: |
+          nix develop .#ci -c bash -c '
+            set -e
+            tools/oci-registry.sh install
+            tools/oci-registry.sh clean
+            tools/oci-registry.sh run > /dev/null 2>&1 &
+            sleep 5
+            cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
+              -E "binary(integration_tests) & test(_with_oci_registry)" --run-ignored only -- --skip no_root --skip k8s
+            tools/oci-registry.sh killall
+            tools/oci-registry.sh install --basic-auth
+            tools/oci-registry.sh clean
+            tools/oci-registry.sh run --basic-auth > /dev/null 2>&1 &
+            sleep 5
+            cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
+              -E "binary(integration_tests) & test(_with_auth_oci_registry)" --run-ignored only -- --skip no_root --skip k8s
+            tools/oci-registry.sh killall
+          '
+
+      - name: Show zot logs
+        if: always()
+        run: cat ~/.zot/zot.log
+

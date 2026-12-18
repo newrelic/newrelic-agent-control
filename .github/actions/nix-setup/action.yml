@@ -1,0 +1,19 @@
+name: Nix setup
+description: Installs Nix and wires the Hestia binary cache (Nix store on the GitHub Actions cache)
+inputs:
+  read-only:
+    description: Fetch from the cache without uploading
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+      with:
+        # renovate: datasource=github-tags depName=NixOS/nix
+        installer-version: 2.36.1
+
+    - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+      with:
+        version: v3.1.0
+        upstream-cache-filter: true
+        read-only: ${{ inputs.read-only }}

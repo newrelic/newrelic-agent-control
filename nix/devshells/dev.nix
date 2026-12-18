@@ -8,6 +8,21 @@ _: {
       ...
     }:
     {
+      # The dev shell plus the tools the integration and e2e jobs need, so that CI installs nothing
+      # else: Lima VMs, a local Kubernetes cluster and its tooling.
+      devShells.ci = config.devShells.dev.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [
+          pkgs.bc
+          pkgs.jq
+          pkgs.kubectl
+          pkgs.kubernetes-helm
+          pkgs.lima
+          pkgs.minikube
+          pkgs.tilt
+          pkgs.yq-go
+        ];
+      });
+
       devShells.dev = config.rustLib.craneLib.devShell {
         inputsFrom = [ config.packages.default ];
 
