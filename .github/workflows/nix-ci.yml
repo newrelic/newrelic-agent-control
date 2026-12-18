@@ -13,11 +13,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Stage 1: dependency derivations, keyed on Cargo.lock, the toolchain and the features.
-  deps-host-dev:
-    name: stage 1 deps (host, dev)
+  # Stage 1: dependency derivations, keyed on Cargo.lock, the toolchain and the features. Built
+  # and pushed to the cache before stage 2 starts.
+  deps:
+    name: stage 1 ${{ matrix.attr }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        attr:
+          - deps-host-dev
+          - deps-x86_64-linux-musl
+          - deps-x86_64-linux-musl-dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -31,14 +39,28 @@ jobs:
           version: v3.1.0
           upstream-cache-filter: true
 
-      - run: nix build .#deps-host-dev -L
+      - run: nix build .#${{ matrix.attr }} -L
 
   # Stage 2: workspace builds on top of the stage 1 outputs, fetched from Hestia.
-  clippy:
-    name: stage 2 clippy
-    needs: deps-host-dev
+  build:
+    name: stage 2 ${{ matrix.name }}
+    needs: deps
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            attr: checks.x86_64-linux.cargo-clippy
+          - name: nextest archive
+            attr: packages.x86_64-linux.nextest-archive
+          - name: on-host binaries (musl)
+            attr: packages.x86_64-linux.x86_64-linux-musl
+          - name: k8s binaries (musl)
+            attr: packages.x86_64-linux.k8s-x86_64-linux-musl
+          - name: k8s debug binary for Tilt (musl)
+            attr: packages.x86_64-linux.k8s-dev-x86_64-linux-musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -53,13 +75,20 @@ jobs:
           upstream-cache-filter: true
 
       # The dependencies must come from the cache: only the workspace derivation may be built.
-      - name: Check that no dependency is rebuilt
+      - name: Check that no dependency derivation is rebuilt
         run: |
-          nix build .#checks.x86_64-linux.cargo-clippy --dry-run 2>&1 | tee dry-run.txt
+          nix build .#${{ matrix.attr }} --dry-run 2>&1 | tee dry-run.txt
           # Only the derivations listed as "will be built" count: fetched paths are cache hits.
           if awk '/will be built/{on=1;next} /will be fetched/{on=0} on' dry-run.txt | grep -q -- '-deps-'; then
-            echo "::error::the dependency derivation would be rebuilt"
+            echo "::error::a dependency derivation would be rebuilt"
             exit 1
           fi
 
-      - run: nix build .#checks.x86_64-linux.cargo-clippy -L
+      - name: Build
+        run: |
+          nix build .#${{ matrix.attr }} -L 2>&1 | tee build.log
+          {
+            echo "### ${{ matrix.name }}"
+            echo "Dependency crates compiled again by cargo: $(grep -cE 'Compiling [^ ]+ v[0-9][^ ]*$' build.log || true)"
+            echo "Dependency crates checked again by cargo: $(grep -cE 'Checking [^ ]+ v[0-9][^ ]*$' build.log || true)"
+          } >> "$GITHUB_STEP_SUMMARY"
