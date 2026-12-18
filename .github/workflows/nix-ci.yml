@@ -6,6 +6,11 @@ on:
 
 permissions:
   contents: read
+
+# Explicit bash makes run steps fail when a command in a pipeline fails (`nix build | tee`).
+defaults:
+  run:
+    shell: bash
   actions: read
 
 concurrency:
@@ -132,7 +137,7 @@ jobs:
         run: |
           for attr in x86_64-linux-musl k8s-x86_64-linux-musl; do
             out=$(nix build .#$attr --no-link --print-out-paths)
-            ls -l "$out"/bin | awk -v a="$attr" 'NR>1 {printf "%s %s %d bytes\n", a, $9, $5}' | tee -a "$GITHUB_STEP_SUMMARY"
+            find "$out"/bin -type f -printf "$attr %f %s bytes\n" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
   unit-docs-onhost-integration-tests:
@@ -207,6 +212,7 @@ jobs:
         env:
           NEXTEST_PROFILE: ci
         run: |
+          # shellcheck disable=SC2016
           nix develop .#ci -c bash -c '
             sudo env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
               cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
@@ -241,6 +247,7 @@ jobs:
         env:
           NEXTEST_PROFILE: ci
         run: |
+          # shellcheck disable=SC2016
           nix develop .#ci -c bash -c '
             scope() {
               sudo systemd-run --scope --quiet --collect -p Delegate=yes -- \
@@ -279,6 +286,7 @@ jobs:
           NEXTEST_PROFILE: ci
           TEST_MACHINE_ID_PATH: /tmp/machine-id
         run: |
+          # shellcheck disable=SC2016
           nix develop .#ci -c bash -c '
             set -e
             tools/oci-registry.sh install
@@ -353,6 +361,7 @@ jobs:
       # The Tilt binary is the stage 2 debug K8s binary at version 0.0.0-dev: Tilt copies it instead of building it.
       - name: Run k8s integration tests
         run: |
+          # shellcheck disable=SC2016
           bin="$(nix build .#k8s-dev-x86_64-linux-musl --no-link --print-out-paths)/bin/newrelic-agent-control-k8s"
           export AC_PREBUILT_BINARY="$bin"
           nix develop .#ci -c bash -c '
@@ -402,7 +411,7 @@ jobs:
         run: |
           for attr in deb-x86_64 rpm-x86_64; do
             out=$(nix build .#$attr --no-link --print-out-paths)
-            ls -l "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+            find "$out" -type f -printf '%s %p\n' | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
   build-image:

@@ -65,11 +65,19 @@ _: {
         );
 
         # Unused dependencies. Reads the manifests only: no build, no network.
-        cargo-shear = pkgs.runCommand "cargo-shear" { nativeBuildInputs = [ pkgs.cargo-shear ]; } ''
-          cp -r --no-preserve=mode ${rustLib.src}/. .
-          cargo shear
-          touch $out
-        '';
+        cargo-shear =
+          pkgs.runCommand "cargo-shear"
+            {
+              nativeBuildInputs = [
+                rustLib.toolchain
+                pkgs.cargo-shear
+              ];
+            }
+            ''
+              cp -r --no-preserve=mode ${rustLib.src}/. .
+              cargo shear
+              touch $out
+            '';
 
         cargo-fmt = craneLib.cargoFmt {
           inherit (rustLib) src;
