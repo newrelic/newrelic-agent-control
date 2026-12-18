@@ -108,7 +108,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'clippy'
+          identifier: 'clippy'-cold-1-1797604650
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
@@ -165,7 +165,7 @@ jobs:
         run: cargo generate-lockfile
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'coverage'
+          identifier: 'coverage'-cold-1-1797604650
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
       # Runs with libtest: under nextest, each test process would write its own coverage profile.
@@ -413,14 +413,14 @@ jobs:
       - if: ${{ matrix.os == 'ubuntu-latest' }}
         uses: ./.github/actions/rust-cache
         with:
-          identifier: 'test-dev'
+          identifier: 'test-dev'-cold-1-1797604650
           restore-strategy: 'nearest'
           save-cache: false
 
       - if: ${{ matrix.os == 'windows-latest' }}
         uses: ./.github/actions/rust-cache
         with:
-          identifier: 'test-dev'
+          identifier: 'test-dev'-cold-1-1797604650
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
@@ -493,7 +493,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'test-dev'
+          identifier: 'test-dev'-cold-1-1797604650
           restore-strategy: 'nearest'
           save-cache: false
 
@@ -667,7 +667,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'cgroup-tracker-cgroupfs'
+          identifier: 'cgroup-tracker-cgroupfs'-cold-1-1797604650
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
@@ -697,7 +697,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'test-dev'
+          identifier: 'test-dev'-cold-1-1797604650
           restore-strategy: 'nearest'
           save-cache: false
 
@@ -760,7 +760,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'test-dev'
+          identifier: 'test-dev'-cold-1-1797604650
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 

@@ -73,7 +73,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'release'
+          identifier: 'release'-cold-1-1797604650
           restore-strategy: 'nearest'
           save-cache: false
 
