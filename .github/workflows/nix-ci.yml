@@ -384,7 +384,11 @@ jobs:
                 ;;
               part2)
                 tilt ci --file ./tests/k8s/Tiltfile
-                nextest -E "package(newrelic_agent_control) & test(k8s_) & not (test(k8s::scenarios) | test(k8s::agent_control_cli) | test(k8s::flux_self_update))"
+                # This test fails if it takes more than 10 seconds, which it does when it shares the
+                # runner with the other test threads, so it runs alone first.
+                cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap .. --run-ignored only --test-threads 1 \
+                  -E "test(k8s_client_does_not_hang_in_case_of_incomplete_message)"
+                nextest -E "package(newrelic_agent_control) & test(k8s_) & not (test(k8s::scenarios) | test(k8s::agent_control_cli) | test(k8s::flux_self_update) | test(k8s_client_does_not_hang_in_case_of_incomplete_message))"
                 ;;
               flux-self-update)
                 WATCH_ALL_NAMESPACES=false tilt ci --file ./tests/k8s/Tiltfile
