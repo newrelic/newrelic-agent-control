@@ -1,7 +1,7 @@
 //! Process tracking with Job Objects.
 
 use super::{GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
-use job_object::{JobName, PermanentJobObject, TemporaryJobObject, list_job_names};
+use job_object::{JobNamePrefix, PermanentJobObject, TemporaryJobObject, list_job_names};
 use std::process::{Child, Command};
 use std::time::Duration;
 use tracing::warn;
@@ -37,11 +37,9 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 (Job::Temporary(job), child)
             }
             Self::Permanent => {
-                let name = JobName::try_from(prefix)?;
-                // The job of a previous start of the executable keeps its name, e.g. after a
-                // restart.
+                let job_name_prefix = JobNamePrefix::try_from(prefix)?;
                 let (job, child) =
-                    PermanentJobObject::new_with_spawned_process(&name, &mut command)
+                    PermanentJobObject::new_with_spawned_process(&job_name_prefix, &mut command)
                         .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
                 (Job::Permanent(job), child)
             }
@@ -54,8 +52,9 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     }
 
     /// The temporary Job Objects cannot be found again, so only the permanent ones are returned.
-    /// Only the jobs whose prefix `filter` accepts are opened. A job that cannot be opened, e.g.
-    /// because it was not created by this account, is skipped.
+    /// Their names end with the pid of their process, so an executable started more than once
+    /// can have several. Only the jobs whose prefix `filter` accepts are opened. A job that cannot
+    /// be opened, e.g. because it was not created by this account, is skipped.
     fn filter_tracked_groups(
         &self,
         filter: impl Fn(&GroupPrefix) -> bool,
@@ -68,7 +67,9 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let prefix = GroupPrefix::parse(name.as_ref()).filter(&filter)?;
+                        let (job_name_prefix, _pid) = name.prefix_and_pid()?;
+                        let prefix =
+                            GroupPrefix::parse(job_name_prefix.as_ref()).filter(&filter)?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,
@@ -93,11 +94,11 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     }
 }
 
-impl TryFrom<&GroupPrefix> for JobName {
+impl TryFrom<&GroupPrefix> for JobNamePrefix {
     type Error = ProcessGroupTrackerError;
 
     fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
-        JobName::try_from(prefix.to_string())
+        JobNamePrefix::try_from(prefix.to_string())
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }
@@ -317,8 +318,15 @@ mod tests {
         let exec_id = ExecId::try_from(exec_id).unwrap();
         let prefix = GroupPrefix::new(&longest_agent_id, &exec_id);
 
-        let name = JobName::try_from(&prefix).unwrap();
+        let job_name_prefix = JobNamePrefix::try_from(&prefix).unwrap();
+        let name = JobName::with_pid(&job_name_prefix, u32::MAX);
 
-        assert_eq!(GroupPrefix::parse(name.as_ref()), Some(prefix));
+        let (parsed_job_name_prefix, pid) = name.prefix_and_pid().unwrap();
+        assert_eq!(pid, u32::MAX);
+        assert_eq!(parsed_job_name_prefix, job_name_prefix);
+        assert_eq!(
+            GroupPrefix::parse(parsed_job_name_prefix.as_ref()),
+            Some(prefix)
+        );
     }
 }

@@ -27,7 +27,7 @@ use windows::Win32::Foundation::{
 use windows::core::Owned;
 
 pub use directory_listing::list_job_names;
-pub use job_name::{InvalidJobName, JobName};
+pub use job_name::{InvalidJobName, InvalidJobNamePrefix, JobName, JobNamePrefix};
 
 /// The standard `DELETE` right, needed by `NtMakeTemporaryObject` and so in the `access` of
 /// [PermanentJobObject::open] for [PermanentJobObject::terminate_processes_and_remove].
@@ -63,23 +63,29 @@ pub struct PermanentJobObject {
 }
 
 impl PermanentJobObject {
-    /// Starts `command` and opens or creates the JobObject `name` it runs in, see
-    /// [PermanentJobObject::open_or_create]. Processes it creates join the job too.
+    /// Starts `command` and creates the JobObject it runs in, named after `job_name_prefix` and the
+    /// pid of the process, see [JobName::with_pid] and [PermanentJobObject::new]. Processes it
+    /// creates join the job too.
     ///
-    /// The process is created suspended, the job is created, the process is assigned to the job,
-    /// and once has joined it is resumed, see [spawn_suspended].
+    /// The process is created suspended, so its pid is known before the job is created. Then the
+    /// process is assigned to the job, and once has joined it is resumed, see [spawn_suspended].
     /// If anything fails, the process is killed, and the job is removed.
+    ///
+    /// The pid of a running process is unique, so the name can only be taken by a job left by an
+    /// earlier process that had the same pid. In that case it fails like [PermanentJobObject::new],
+    /// so the processes left in that job are not mixed with the new one.
     ///
     /// If this process is killed before the assignment, the child stays suspended and untracked:
     /// it never runs, and nothing else is affected.
     ///
     /// This sets the creation flags of `command`, replacing any set before.
     pub fn new_with_spawned_process(
-        name: &JobName,
+        job_name_prefix: &JobNamePrefix,
         command: &mut Command,
     ) -> Result<(Self, Child), JobObjectError> {
         let mut child = spawn_suspended(command)?;
-        let job = match Self::open_or_create(name) {
+        let name = JobName::with_pid(job_name_prefix, child.id());
+        let job = match Self::new(&name) {
             Ok(job) => job,
             Err(err) => {
                 kill_unresumed(&mut child);
@@ -128,21 +134,6 @@ impl PermanentJobObject {
             job: JobHandle { handle },
             name: name.clone(),
         })
-    }
-
-    /// Opens the JobObject `name` with every access right if it exists, so it is used as if it
-    /// had just been created, or creates it otherwise. A job that outlives its handles, e.g. after
-    /// its processes exit or this process restarts, is so reused instead of failing because its
-    /// name is taken.
-    ///
-    /// An existing job is reused only if it is trusted, see [PermanentJobObject::open]. If another
-    /// process creates the job between the two steps, it fails as [PermanentJobObject::new] does
-    /// when the name is taken.
-    pub fn open_or_create(name: &JobName) -> Result<Self, JobObjectError> {
-        match Self::open_with_every_access(name)? {
-            Some(existing) => Ok(existing),
-            None => Self::new(name),
-        }
     }
 
     /// Opens the existing JobObject `name` with every access right, returning `None` if it does
