@@ -26,6 +26,6 @@ runs:
         ARTIFACT_NAME: agent-versions
         PLATFORM: ${{ inputs.platform }}
         ACTION_PATH: ${{ github.action_path }}
-        # Empty in `run` steps of composite actions, unlike the context
-        GITHUB_ACTION_REPOSITORY: ${{ github.action_repository }}
+        # GITHUB_ACTION_REPOSITORY is empty in `run` steps of composite actions, unlike the context
+        ARTIFACT_REPOSITORY: ${{ github.action_repository }}
       run: bash "$ACTION_PATH/load.sh"
