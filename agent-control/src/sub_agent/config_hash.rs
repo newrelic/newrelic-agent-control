@@ -96,7 +96,7 @@ pub mod tests {
     }
 
     #[test]
-    fn hash_is_valid_and_converts_back() {
+    fn test_hash_is_valid_and_converts_back() {
         let hash = ConfigHash::test_default();
 
         assert_eq!(hash.to_string().len(), ConfigHash::LENGTH);
@@ -104,7 +104,7 @@ pub mod tests {
     }
 
     #[test]
-    fn same_values_and_agent_type_give_the_same_hash_whatever_the_key_order() {
+    fn test_same_values_and_agent_type_give_the_same_hash_whatever_the_key_order() {
         let keys: Vec<String> = (0..50).map(|i| format!("key{i}: {i}")).collect();
         let reversed: Vec<String> = keys.iter().rev().cloned().collect();
         let agent_type = agent_type("ns/test:0.1.0");
@@ -116,7 +116,7 @@ pub mod tests {
     }
 
     #[test]
-    fn same_values_give_the_same_hash_whatever_the_order_of_nested_keys() {
+    fn test_same_values_give_the_same_hash_whatever_the_order_of_nested_keys() {
         let agent_type = agent_type("ns/test:0.1.0");
 
         assert_eq!(
@@ -132,7 +132,7 @@ pub mod tests {
     }
 
     #[test]
-    fn different_values_give_a_different_hash() {
+    fn test_different_values_give_a_different_hash() {
         let agent_type = agent_type("ns/test:0.1.0");
 
         assert_ne!(
@@ -142,7 +142,7 @@ pub mod tests {
     }
 
     #[test]
-    fn different_agent_type_gives_a_different_hash() {
+    fn test_different_agent_type_gives_a_different_hash() {
         let values = values("a: 1");
 
         assert_ne!(
@@ -156,7 +156,7 @@ pub mod tests {
     #[case::too_short("abc")]
     #[case::uppercase(&"A".repeat(ConfigHash::LENGTH))]
     #[case::not_hexadecimal(&"g".repeat(ConfigHash::LENGTH))]
-    fn try_from_rejects_what_is_not_a_hash(#[case] hash: &str) {
+    fn test_try_from_rejects_what_is_not_a_hash(#[case] hash: &str) {
         assert_eq!(ConfigHash::try_from(hash), Err(InvalidConfigHash));
     }
 }
