@@ -37,6 +37,9 @@
       commonArgs = {
         inherit src;
         strictDeps = true;
+        # Changing nix/cache-salt changes every derivation, which the cold benchmark scenario uses to
+        # start with no cache hit without deleting shared caches.
+        CACHE_SALT = lib.removeSuffix "\n" (builtins.readFile ../cache-salt);
         pname = "newrelic-agent-control";
         version = agentControlToml.package.version;
         nativeBuildInputs = [ ];
