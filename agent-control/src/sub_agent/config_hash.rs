@@ -3,8 +3,8 @@
 use crate::agent_type::agent_type_id::AgentTypeID;
 use crate::values::yaml_config::YAMLConfig;
 use aws_lc_rs::digest::{Context, SHA256};
-use std::collections::{BTreeMap, HashMap};
-use std::fmt::{self, Write};
+use std::collections::BTreeMap;
+use std::fmt;
 use thiserror::Error;
 
 /// Hex encoded SHA-256 of the values of a sub-agent and its agent type.
@@ -13,34 +13,27 @@ use thiserror::Error;
 /// Control cannot compute again, it only depends on the parsed values and the agent type: it is the
 /// same for local and remote configs with the same values and agent type, however they are written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigHash(String);
+pub struct ConfigHash([u8; ConfigHash::DIGEST_LENGTH]);
 
 impl ConfigHash {
-    pub const LENGTH: usize = 64;
+    /// Size in bytes of the digest.
+    const DIGEST_LENGTH: usize = 32;
+    /// Size in hex encoded digest characters.
+    const HEX_DIGEST_LENGTH: usize = Self::DIGEST_LENGTH * 2;
 
     pub fn new(values: &YAMLConfig, agent_type_id: &AgentTypeID) -> Self {
-        // The values are kept in a `HashMap`, whose order changes between instances, so they are
-        // sorted to serialize equal values to the same bytes. The nested maps of `serde_json` are
-        // already sorted.
-        let values: BTreeMap<String, serde_json::Value> =
-            HashMap::from(values.clone()).into_iter().collect();
         let mut context = Context::new(&SHA256);
         context.update(agent_type_id.to_string().as_bytes());
         context.update(
-            serde_json::to_string(&values)
+            serde_json::to_string(&BTreeMap::from(values.clone()))
                 .unwrap_or_default()
                 .as_bytes(),
         );
-        Self(
-            context
-                .finish()
-                .as_ref()
-                .iter()
-                .fold(String::new(), |mut hex, byte| {
-                    let _ = write!(hex, "{byte:02x}");
-                    hex
-                }),
-        )
+
+        let mut digest = [0; Self::DIGEST_LENGTH];
+        digest.copy_from_slice(context.finish().as_ref());
+
+        Self(digest)
     }
 }
 
@@ -53,19 +46,24 @@ impl TryFrom<&str> for ConfigHash {
 
     /// Tries to create a `ConfigHash` from a Hex encoded SHA-256 digest.
     fn try_from(hash: &str) -> Result<Self, Self::Error> {
-        let valid = hash.len() == Self::LENGTH
-            && hash
-                .chars()
-                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
-        valid
-            .then(|| Self(hash.to_string()))
-            .ok_or(InvalidConfigHash)
+        let is_lower_hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+        if hash.len() != Self::HEX_DIGEST_LENGTH || !hash.bytes().all(is_lower_hex) {
+            return Err(InvalidConfigHash);
+        }
+
+        let mut digest = [0; Self::DIGEST_LENGTH];
+        for (byte, pair) in digest.iter_mut().zip(hash.as_bytes().chunks(2)) {
+            let pair = std::str::from_utf8(pair).map_err(|_| InvalidConfigHash)?;
+            *byte = u8::from_str_radix(pair, 16).map_err(|_| InvalidConfigHash)?;
+        }
+
+        Ok(Self(digest))
     }
 }
 
 impl fmt::Display for ConfigHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
     }
 }
 
@@ -99,7 +97,7 @@ pub mod tests {
     fn test_hash_is_valid_and_converts_back() {
         let hash = ConfigHash::test_default();
 
-        assert_eq!(hash.to_string().len(), ConfigHash::LENGTH);
+        assert_eq!(hash.to_string().len(), ConfigHash::HEX_DIGEST_LENGTH);
         assert_eq!(ConfigHash::try_from(hash.to_string().as_str()), Ok(hash));
     }
 
@@ -154,8 +152,8 @@ pub mod tests {
     #[rstest]
     #[case::empty("")]
     #[case::too_short("abc")]
-    #[case::uppercase(&"A".repeat(ConfigHash::LENGTH))]
-    #[case::not_hexadecimal(&"g".repeat(ConfigHash::LENGTH))]
+    #[case::uppercase(&"A".repeat(ConfigHash::HEX_DIGEST_LENGTH))]
+    #[case::not_hexadecimal(&"g".repeat(ConfigHash::HEX_DIGEST_LENGTH))]
     fn test_try_from_rejects_what_is_not_a_hash(#[case] hash: &str) {
         assert_eq!(ConfigHash::try_from(hash), Err(InvalidConfigHash));
     }
