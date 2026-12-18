@@ -127,11 +127,11 @@ jobs:
           ARCHIVE: ${{ steps.archive.outputs.path }}
         run: |
           echo testing-machine-id > /tmp/machine-id
-          # The integration tests start the binaries by the path baked in at build time, which is
-          # the sandbox's: put the archive's target directory there too.
-          sudo mkdir -p /build/source
-          sudo chown "$USER" /build/source
-          zstd -dc "$ARCHIVE" | tar -x -C /build/source target
+          # Some tests start binaries and scripts by the paths baked in at build time, which are the
+          # sandbox's: make them point into the checkout, with the archive's target directory.
+          sudo mkdir -p /build
+          sudo ln -sfn "$PWD" /build/source
+          zstd -dc "$ARCHIVE" | tar -x -C "$PWD" target
           run() {
             echo "::group::$1"
             shift
