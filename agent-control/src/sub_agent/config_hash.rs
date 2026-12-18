@@ -19,7 +19,7 @@ impl ConfigHash {
     /// Size in bytes of the digest.
     const DIGEST_LENGTH: usize = 32;
     /// Size in hex encoded digest characters.
-    const HEX_DIGEST_LENGTH: usize = Self::DIGEST_LENGTH * 2;
+    pub const HEX_DIGEST_LENGTH: usize = Self::DIGEST_LENGTH * 2;
 
     pub fn new(values: &YAMLConfig, agent_type_id: &AgentTypeID) -> Self {
         let mut context = Context::new(&SHA256);

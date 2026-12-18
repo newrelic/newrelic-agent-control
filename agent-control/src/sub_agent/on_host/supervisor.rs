@@ -24,6 +24,7 @@ use crate::http::config::{HttpConfig, ProxyConfig};
 use crate::opamp::attributes::publish_update_attributes_event;
 use crate::package::manager::{PackageData, PackageManager};
 use crate::sub_agent::agent_renderer::{AgentRendererError, RenderedAgent};
+use crate::sub_agent::config_hash::ConfigHash;
 use crate::sub_agent::identity::AgentIdentity;
 use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
 use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
@@ -33,7 +34,7 @@ use crate::sub_agent::on_host::managed_process::spawned_process::log_files::{
 use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
 use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::{
-    ProcessGroupTracker, TrackedProcessGroup, kill_groups_of_other_executables,
+    ProcessGroupTracker, TrackedProcessGroup, kill_stale_groups,
 };
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
@@ -137,6 +138,8 @@ where
     pub(super) filesystem: FileSystem,
     pub(super) shared_filesystem: SharedFileSystem,
     pub(super) process_group_tracker: PGT,
+    /// Fingerprint of the configuration of the agent, part of the name of its process groups.
+    pub(super) config_hash: ConfigHash,
     /// Whether the processes are left running when Agent Control exits, instead of terminated.
     pub(super) detach_on_stop: bool,
 }
@@ -239,6 +242,7 @@ where
             filesystem: onhost_config.filesystem,
             shared_filesystem: onhost_config.shared_filesystem,
             process_group_tracker,
+            config_hash: rendered_agent.config_hash().clone(),
             detach_on_stop,
         };
 
@@ -389,14 +393,17 @@ where
 
         self.create_log_dir()?;
 
-        // Whatever a previous run left in a group of an executable this agent no longer declares
-        // would never be reclaimed, as nothing starts an executable of that name anymore.
-        if let Err(err) = kill_groups_of_other_executables(
-            &self.process_group_tracker,
-            &self.agent_identity.id,
-            |exec_id| self.executables.iter().any(|e| &e.id == exec_id),
-        ) {
-            warn!(%err, "Failed to kill the process groups of the executables the agent no longer declares");
+        // Whatever a previous run left in a group of an executable this agent no longer declares,
+        // or started with another configuration, would never be reclaimed: nothing starts an
+        // executable of that name anymore, and the groups of the current configuration have
+        // another name.
+        if let Err(err) =
+            kill_stale_groups(&self.process_group_tracker, &self.agent_identity.id, |id| {
+                id.config_hash() == Some(&self.config_hash)
+                    && self.executables.iter().any(|e| &e.id == id.exec_id())
+            })
+        {
+            warn!(%err, "Failed to kill the stale process groups of the agent");
         }
 
         let maybe_health_checker =
@@ -448,6 +455,7 @@ where
         let process_group_tracker = self.process_group_tracker.clone();
         let dispatch = dispatcher::get_default(|d: &Dispatch| d.clone());
         let detach_on_stop = self.detach_on_stop;
+        let config_hash = self.config_hash.clone();
 
         let callback = move |stop_consumer: EventConsumer<CancellationMessage>| {
             let _guard = dispatcher::set_default(&dispatch);
@@ -472,11 +480,12 @@ where
                     .clone()
                     .map(|hp| HealthHandler::new(exec_id.clone(), hp));
 
-                info!(%agent_id, %exec_id, "Starting executable");
+                info!(%agent_id, %exec_id, %config_hash, "Starting executable");
                 let supervised_process = SupervisedProcess::start(
                     &process_group_tracker,
                     &agent_id,
                     &exec_data,
+                    &config_hash,
                     maybe_log_dir.clone(),
                 );
                 let executable_result = supervised_process
@@ -787,6 +796,7 @@ pub mod tests {
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::{
         Backoff, RestartPolicy,
     };
+    use crate::sub_agent::on_host::process_group_tracker::GroupId;
     use crate::sub_agent::on_host::process_group_tracker::PlatformProcessGroupTracker;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroupTracker, FailingProcessGroupTracker, TestProcessGroupTracker,
@@ -834,6 +844,7 @@ pub mod tests {
         ]);
 
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: vec![],
             health_config: None,
@@ -934,6 +945,7 @@ pub mod tests {
             AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: executable_data,
             health_config: Some(health_config),
@@ -1007,6 +1019,7 @@ pub mod tests {
             AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: executable_data,
             health_config: None,
@@ -1114,6 +1127,7 @@ pub mod tests {
         // The tracker is built as in production, so on Windows the Job Object only kills its
         // processes on close when Agent Control is not detaching.
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: executable_data,
             health_config: None,
@@ -1222,6 +1236,7 @@ pub mod tests {
             AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: executable_data,
             health_config: None,
@@ -1264,6 +1279,7 @@ pub mod tests {
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1332,6 +1348,7 @@ declared-dir:
             AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: vec![],
             health_config: None,
@@ -1382,6 +1399,7 @@ declared-dir:
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1437,6 +1455,7 @@ declared-dir:
             agent_log_dir(logging_dir.path(), &agent_identity.id).join(STDOUT_LOG_FILE_NAME);
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1495,6 +1514,7 @@ declared-dir:
             checks: vec![OnHostHealthCheckDefinition::Process],
         };
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: Some(health_config),
@@ -1562,6 +1582,7 @@ declared-dir:
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1626,6 +1647,7 @@ declared-dir:
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1685,6 +1707,7 @@ declared-dir:
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1757,6 +1780,7 @@ declared-dir:
         ));
 
         let agent = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables,
             health_config: None,
@@ -1939,6 +1963,7 @@ declared-dir:
         exec: ExecutableData,
     ) -> NotStartedSupervisorOnHost<MockPackageManager, TestProcessGroupTracker> {
         NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: AgentIdentity::from((
                 "echo-process".to_owned().try_into().unwrap(),
                 AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
@@ -2054,6 +2079,7 @@ declared-dir:
         ));
 
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: agent_identity.clone(),
             executables: vec![exec_data_1],
             health_config: None,
@@ -2165,6 +2191,7 @@ declared-dir:
             AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
         ));
         NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: vec![],
             health_config: None,
@@ -2189,12 +2216,14 @@ declared-dir:
         let other_agent_id = AgentID::try_from("other-agent".to_string()).unwrap();
         let declared = ExecId::try_from("declared").unwrap();
         let removed = ExecId::try_from("removed").unwrap();
+        let config_hash = ConfigHash::test_default();
         let tracker = CountingProcessGroupTracker::tracking_groups(vec![
-            (agent_id.clone(), declared.clone()),
-            (agent_id.clone(), removed.clone()),
-            (other_agent_id.clone(), removed.clone()),
+            GroupId::new(&agent_id, &declared, &config_hash),
+            GroupId::new(&agent_id, &removed, &config_hash),
+            GroupId::new(&other_agent_id, &removed, &config_hash),
         ]);
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: AgentIdentity::from((
                 agent_id.clone(),
                 AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
@@ -2223,9 +2252,12 @@ declared-dir:
         // The declared executable kills its own group when it starts, which is not what is checked
         // here. The group of the removed executable goes, the one of the other agent stays.
         let killed = tracker.killed_groups();
-        assert!(killed.contains(&(agent_id, removed.clone())), "{killed:?}");
         assert!(
-            !killed.contains(&(other_agent_id, removed)),
+            killed.contains(&GroupId::new(&agent_id, &removed, &config_hash)),
+            "{killed:?}"
+        );
+        assert!(
+            !killed.contains(&GroupId::new(&other_agent_id, &removed, &config_hash)),
             "the group of another agent was killed: {killed:?}"
         );
     }
@@ -2311,6 +2343,7 @@ declared-dir:
 
         // Start with logging DISABLED
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: agent_identity.clone(),
             executables: vec![exec_data_1],
             health_config: None,
@@ -2445,6 +2478,7 @@ declared-dir:
 
         // Start with logging ENABLED
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: agent_identity.clone(),
             executables: vec![exec_data_1],
             health_config: None,
@@ -2564,6 +2598,7 @@ declared-dir:
         ));
 
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity,
             executables: vec![],
             health_config: Some(health_config),
@@ -2641,6 +2676,7 @@ declared-dir:
 
         // Start with logging DISABLED
         let supervisor = NotStartedSupervisorOnHost {
+            config_hash: ConfigHash::test_default(),
             agent_identity: agent_identity.clone(),
             executables: vec![exec_data_1],
             health_config: None,

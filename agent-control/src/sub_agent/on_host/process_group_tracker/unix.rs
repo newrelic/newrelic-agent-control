@@ -231,13 +231,14 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
+    use crate::sub_agent::config_hash::ConfigHash;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
 
     fn group_id(exec: &str) -> GroupId {
-        GroupId::new(&agent_id(), &exec_id(exec))
+        GroupId::new(&agent_id(), &exec_id(exec), &ConfigHash::test_default())
     }
 
     fn agent_id() -> AgentID {
@@ -273,8 +274,13 @@ mod tests {
         }
     }
 
+    /// Name of the cgroup of a group named `name` that was created for the test configuration.
+    fn with_hash(name: &str) -> String {
+        format!("{name}_{}", ConfigHash::test_default())
+    }
+
     fn create_cgroup(dir: &TempDir, name: &str) {
-        create_dir_all(dir.path().join("_nr-ac").join(name)).unwrap();
+        create_dir_all(dir.path().join("_nr-ac").join(with_hash(name))).unwrap();
     }
 
     fn sorted_agent_ids(groups: &[impl TrackedProcessGroup]) -> Vec<String> {
@@ -336,8 +342,18 @@ mod tests {
 
         group.kill().unwrap();
 
-        assert!(!dir.path().join("_nr-ac/agent-a_exec").exists());
-        assert!(dir.path().join("_nr-ac/agent-b_exec").exists());
+        assert!(
+            !dir.path()
+                .join("_nr-ac")
+                .join(with_hash("agent-a_exec"))
+                .exists()
+        );
+        assert!(
+            dir.path()
+                .join("_nr-ac")
+                .join(with_hash("agent-b_exec"))
+                .exists()
+        );
     }
 
     #[test]
@@ -379,7 +395,7 @@ mod tests {
     fn cgroup_name_joins_agent_and_executable() {
         let name = CgroupName::try_from(&group_id("exec-b")).unwrap();
 
-        assert_eq!(name.to_string(), "agent-a_exec-b");
+        assert_eq!(name.to_string(), with_hash("agent-a_exec-b"));
     }
 
     #[rstest]
@@ -390,7 +406,7 @@ mod tests {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        let id = GroupId::new(&longest_agent_id, &exec_id);
+        let id = GroupId::new(&longest_agent_id, &exec_id, &ConfigHash::test_default());
 
         let name = CgroupName::try_from(&id).unwrap();
 
@@ -605,6 +621,11 @@ mod tests {
             .spawn_process_in_new_group(&group_id("exec-b"), Command::new("/nonexistent/binary"));
 
         assert!(result.is_err());
-        assert!(!dir.path().join("_nr-ac/agent-a_exec-b").exists());
+        assert!(
+            !dir.path()
+                .join("_nr-ac")
+                .join(with_hash("agent-a_exec-b"))
+                .exists()
+        );
     }
 }
