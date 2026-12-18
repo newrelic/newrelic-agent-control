@@ -1,0 +1,2 @@
+type: bugfix
+message: "On-host: in debug builds, the self-update verification of the new binary now uses the local and remote directories of the running Agent Control instead of the OS defaults."

@@ -273,11 +273,17 @@ impl AgentControlRunner {
                 .map_err(|e| RunError(format!("resolving self-replace target: {e}")))?,
         };
 
+        let verify_executor = ProcessVerifyExecutor::default();
+        #[cfg(debug_assertions)]
+        let verify_executor = verify_executor
+            .with_local_dir(&local_dir)
+            .with_remote_dir(&remote_dir);
+
         let self_updater = OnHostACUpdater::new(
             agent_control_config.self_update.enabled.into(),
             agent_control_internal_publisher.clone(),
             agent_control_package_manager,
-            ProcessVerifyExecutor::default(),
+            verify_executor,
             self_replacer,
             agent_control_config.self_update.package.clone(),
             agent_control_config.self_update.upgrade_backoff.clone(),

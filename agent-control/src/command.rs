@@ -93,17 +93,25 @@ impl Display for SubCommand {
     }
 }
 
+/// Environment variable overriding the local directory. The self-update sets it on the verify
+/// process (rather than passing a flag) so that binaries that don't know it simply ignore it.
+#[cfg(debug_assertions)]
+pub const LOCAL_DIR_ENV_VAR: &str = "NR_AC_LOCAL_DIR";
+/// Environment variable overriding the remote directory, see [`LOCAL_DIR_ENV_VAR`].
+#[cfg(debug_assertions)]
+pub const REMOTE_DIR_ENV_VAR: &str = "NR_AC_REMOTE_DIR";
+
 /// Args contains the list of available args for the agentControl run command
 #[derive(Debug, Default, clap::Parser)]
 pub struct Args {
     /// Overrides the default local configuration path `/etc/newrelic-agent-control/`.
     #[cfg(debug_assertions)]
-    #[arg(long)]
+    #[arg(long, env = LOCAL_DIR_ENV_VAR)]
     local_dir: Option<std::path::PathBuf>,
 
     /// Overrides the default remote configuration path `/var/lib/newrelic-agent-control`.
     #[cfg(debug_assertions)]
-    #[arg(long)]
+    #[arg(long, env = REMOTE_DIR_ENV_VAR)]
     remote_dir: Option<std::path::PathBuf>,
 
     /// Overrides the default log path `/var/log/newrelic-agent-control`.
