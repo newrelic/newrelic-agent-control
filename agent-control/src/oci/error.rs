@@ -80,6 +80,7 @@ mod tests {
     #[rstest]
     #[case::manifest_unknown(
         OciDistributionError::RegistryError{
+        code: 404,
         envelope: OciEnvelope { errors: vec![OciError { code: OciErrorCode::ManifestUnknown, message: "not found".into(), detail: Default::default() }] },
         url: "url".into()
             },
@@ -87,6 +88,7 @@ mod tests {
     )]
     #[case::access_denied(
         OciDistributionError::RegistryError{
+        code: 403,
         envelope: OciEnvelope { errors: vec![OciError { code: OciErrorCode::Denied, message: "forbidden".into(), detail: Default::default() }] },
         url: "url".into()
             },
@@ -94,6 +96,7 @@ mod tests {
     )]
     #[case::empty_envelope(
         OciDistributionError::RegistryError{
+        code: 500,
         envelope: OciEnvelope { errors: vec![] },
         url: "url".into()
             },
@@ -109,7 +112,10 @@ mod tests {
 
     #[test]
     fn test_connection_error_fallback() {
-        let oci_err = OciDistributionError::AuthenticationFailure("bad login".to_string());
+        let oci_err = OciDistributionError::AuthenticationFailure {
+            status: 401,
+            reason: "bad login".to_string(),
+        };
         let err = OciErrorMessage::from(oci_err);
         assert!(err.0.contains("bad login"));
     }

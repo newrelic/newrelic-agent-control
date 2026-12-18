@@ -86,21 +86,46 @@ impl Templateable for Env {
 
 /// Identifier of an executable, unique within its agent.
 ///
-/// It must contain 32 characters at most, contain lowercase alphanumeric characters or dashes only,
-/// and start with a letter.
+/// Either one of the ids Agent Control reserves for the processes it runs itself, or the id of an
+/// executable an agent type declares ([`SubAgentExecId`]).
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq, Clone, Hash)]
 #[serde(try_from = "String")]
 #[serde(into = "String")]
-pub struct ExecId(String);
+pub enum ExecId {
+    /// The process that verifies a new Agent Control binary before self-updating.
+    Verify,
+    /// The post-download hook an agent package runs after being downloaded.
+    PostDownloadHook,
+    /// An executable a sub-agent declares in its agent type.
+    SubAgent(SubAgentExecId),
+}
 
 impl ExecId {
     pub(crate) const MAX_LENGTH: usize = 32;
+
+    const VERIFY: &'static str = "nr-verify";
+    const POST_DOWNLOAD_HOOK: &'static str = "nr-post-download-hook";
+
+    /// Returns the identifier as a string slice.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Verify => Self::VERIFY,
+            Self::PostDownloadHook => Self::POST_DOWNLOAD_HOOK,
+            Self::SubAgent(id) => &id.0,
+        }
+    }
 }
+
+/// The id of an executable a sub-agent declares in its agent type. It must contain 32 characters at most,
+/// contain lowercase alphanumeric characters or dashes only, start with a letter, and not be one
+/// of the ids reserved by Agent Control.
+#[derive(Debug, PartialEq, Eq, Clone, Hash)]
+pub struct SubAgentExecId(String);
 
 /// Error building an [`ExecId`] from an invalid string.
 #[derive(Error, Debug, PartialEq, Eq)]
 #[error(
-    "invalid executable id '{0}': it must have {max_length} characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter",
+    "invalid executable id '{0}': it must have {max_length} characters at most, contain lowercase alphanumeric characters or dashes only, start with a letter, and not be one of the ids reserved by Agent Control",
     max_length = ExecId::MAX_LENGTH
 )]
 pub struct ExecIdError(String);
@@ -110,6 +135,8 @@ impl TryFrom<String> for ExecId {
 
     fn try_from(input: String) -> Result<Self, Self::Error> {
         let valid = input.len() <= Self::MAX_LENGTH
+            && input != Self::VERIFY
+            && input != Self::POST_DOWNLOAD_HOOK
             && input.starts_with(|c: char| c.is_ascii_lowercase())
             && input
                 .chars()
@@ -117,7 +144,7 @@ impl TryFrom<String> for ExecId {
         if !valid {
             return Err(ExecIdError(input));
         }
-        Ok(Self(input))
+        Ok(Self::SubAgent(SubAgentExecId(input)))
     }
 }
 
@@ -131,13 +158,16 @@ impl TryFrom<&str> for ExecId {
 
 impl From<ExecId> for String {
     fn from(val: ExecId) -> Self {
-        val.0
+        match val {
+            ExecId::SubAgent(id) => id.0,
+            reserved => reserved.as_str().to_string(),
+        }
     }
 }
 
 impl Display for ExecId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.as_str())
     }
 }
 
@@ -175,15 +205,26 @@ pub(crate) mod tests {
     #[case::space("a b")]
     #[case::non_ascii("ñandú")]
     #[case::template("${nr-var:id}")]
+    #[case::reserved_verify("nr-verify")]
+    #[case::reserved_post_download_hook("nr-post-download-hook")]
     fn invalid_ids(#[case] input: &str) {
         ExecId::try_from(input).unwrap_err();
+    }
+
+    #[test]
+    fn reserved_ids_are_valid_group_names() {
+        assert_eq!(ExecId::Verify.to_string(), "nr-verify");
+        assert_eq!(
+            ExecId::PostDownloadHook.to_string(),
+            "nr-post-download-hook"
+        );
     }
 
     #[test]
     fn error_message_names_the_invalid_id() {
         assert_eq!(
             ExecId::try_from("A").unwrap_err().to_string(),
-            "invalid executable id 'A': it must have 32 characters at most, contain lowercase alphanumeric characters or dashes only, and start with a letter"
+            "invalid executable id 'A': it must have 32 characters at most, contain lowercase alphanumeric characters or dashes only, start with a letter, and not be one of the ids reserved by Agent Control"
         );
     }
 

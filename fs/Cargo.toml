@@ -11,7 +11,7 @@ license-file.workspace = true
 
 [dependencies]
 mockall = { workspace = true, optional = true }
-tracing = "0.1.44"
+tracing = "0.1.45"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [

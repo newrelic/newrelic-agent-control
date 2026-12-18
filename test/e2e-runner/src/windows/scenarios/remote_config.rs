@@ -1,6 +1,7 @@
 use crate::common::health::check_health;
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::windows::install::{SERVICE_NAME, install_agent_control_from_recipe, tear_down_test};
 use crate::windows::scenarios::DEFAULT_STATUS_PORT;
@@ -32,10 +33,7 @@ pub fn test_remote_config_is_applied(args: InstallationArgs) {
 
     install_agent_control_from_recipe(&recipe_data);
 
-    let test_id = format!(
-        "onhost-e2e-infra-agent_{}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-infra-agent");
 
     info!("Setting up `TEST_ID` environment variable");
     config::append_to_config_file(ENV_VARS_FILE, format!("TEST_ID: {test_id}").as_str());

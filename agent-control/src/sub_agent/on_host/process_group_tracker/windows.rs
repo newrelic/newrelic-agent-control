@@ -1,7 +1,7 @@
 //! Process tracking with Job Objects.
 
 use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
-use job_object::{JobHandle, JobName, PermanentJobObject, TemporaryJobObject, list_job_names};
+use job_object::{JobName, PermanentJobObject, TemporaryJobObject, list_job_names};
 use std::process::{Child, Command};
 use std::time::Duration;
 use tracing::warn;
@@ -24,23 +24,33 @@ pub enum WindowsProcessGroupTracker {
 impl ProcessGroupTracker for WindowsProcessGroupTracker {
     type Group = JobObjectProcessGroup;
 
-    fn group(&self, id: &GroupId) -> Result<JobObjectProcessGroup, ProcessGroupTrackerError> {
-        let job = match self {
-            Self::Temporary => TemporaryJobObject::new()
-                .map(Job::Temporary)
-                .map_err(|err| ProcessGroupTrackerError(err.to_string()))?,
+    /// The Job Object is created after the process, which runs nothing until it is in the job.
+    fn spawn_process_in_new_group(
+        &self,
+        id: &GroupId,
+        mut command: Command,
+    ) -> Result<(JobObjectProcessGroup, Child), ProcessGroupTrackerError> {
+        let (job, child) = match self {
+            Self::Temporary => {
+                let (job, child) = TemporaryJobObject::new_with_spawned_process(&mut command)
+                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                (Job::Temporary(job), child)
+            }
             Self::Permanent => {
                 let name = JobName::try_from(id)?;
-                // The job of a previous start of the executable keeps its name, e.g. after a restart.
-                PermanentJobObject::open_or_create(&name)
-                    .map(Job::Permanent)
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?
+                // The job of a previous start of the executable keeps its name, e.g. after a
+                // restart.
+                let (job, child) =
+                    PermanentJobObject::new_with_spawned_process(&name, &mut command)
+                        .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                (Job::Permanent(job), child)
             }
         };
-        Ok(JobObjectProcessGroup {
+        let group = JobObjectProcessGroup {
             job,
             id: id.clone(),
-        })
+        };
+        Ok((group, child))
     }
 
     /// The temporary Job Objects cannot be found again, so only the permanent ones are returned.
@@ -104,24 +114,9 @@ enum Job {
     Permanent(PermanentJobObject),
 }
 
-impl JobObjectProcessGroup {
-    fn job(&self) -> &JobHandle {
-        match &self.job {
-            Job::Temporary(job) => job,
-            Job::Permanent(job) => job,
-        }
-    }
-}
-
 impl TrackedProcessGroup for JobObjectProcessGroup {
     fn id(&self) -> &GroupId {
         &self.id
-    }
-
-    fn spawn(&self, mut command: Command) -> Result<Child, ProcessGroupTrackerError> {
-        self.job()
-            .spawn(&mut command)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
@@ -153,8 +148,19 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::utils::retry::retry;
+    use job_object::JobHandle;
     use job_object::JobName;
     use rstest::rstest;
+    use std::os::windows::process::CommandExt;
+
+    impl JobObjectProcessGroup {
+        fn job(&self) -> &JobHandle {
+            match &self.job {
+                Job::Temporary(job) => job,
+                Job::Permanent(job) => job,
+            }
+        }
+    }
 
     /// Processes the tree has to reach before it is killed: `powershell` and two more.
     const MIN_ACTIVE_PROCESSES: u32 = 3;
@@ -163,13 +169,17 @@ mod tests {
     /// running for an hour: it only ends by being killed.
     const PING_COUNT: u32 = 3600;
 
-    fn group() -> JobObjectProcessGroup {
-        WindowsProcessGroupTracker::Temporary
-            .group(&GroupId::new(
-                &AgentID::try_from("tracker-test").unwrap(),
-                &ExecId::try_from("exec").unwrap(),
-            ))
-            .unwrap()
+    fn group_id() -> GroupId {
+        GroupId::new(
+            &AgentID::try_from("tracker-test").unwrap(),
+            &ExecId::try_from("exec").unwrap(),
+        )
+    }
+
+    fn exit_0() -> Command {
+        let mut command = Command::new("cmd");
+        command.raw_arg("/C exit 0");
+        command
     }
 
     fn powershell(script: String) -> Command {
@@ -221,17 +231,6 @@ mod tests {
         .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
     }
 
-    /// The permanent group of `agent_id`. Every test uses its own agent id, so they do not meet the
-    /// jobs of the other tests.
-    fn permanent_group_of(agent_id: &str) -> JobObjectProcessGroup {
-        WindowsProcessGroupTracker::Permanent
-            .group(&GroupId::new(
-                &AgentID::try_from(agent_id).unwrap(),
-                &ExecId::try_from("exec").unwrap(),
-            ))
-            .unwrap()
-    }
-
     fn tracked_agent_ids() -> Vec<String> {
         WindowsProcessGroupTracker::Permanent
             .filter_tracked_groups(|_| true)
@@ -243,7 +242,10 @@ mod tests {
 
     #[test]
     fn temporary_tracker_lists_no_groups() {
-        let _group = group();
+        let (_group, mut child) = WindowsProcessGroupTracker::Temporary
+            .spawn_process_in_new_group(&group_id(), exit_0())
+            .unwrap();
+        child.wait().unwrap();
 
         assert!(
             WindowsProcessGroupTracker::Temporary
@@ -253,24 +255,14 @@ mod tests {
         );
     }
 
-    #[test]
-    #[ignore = "requires SeCreatePermanentPrivilege"]
-    fn permanent_tracker_lists_the_jobs_it_created() {
-        let group = permanent_group_of("gc-listed");
-
-        let listed = tracked_agent_ids().contains(&"gc-listed".to_string());
-        group.kill().unwrap();
-
-        assert!(listed);
-    }
-
     #[rstest]
     #[case::tree(static_tree, 1)]
     #[case::tree_that_keeps_spawning(spawning_tree, 10)]
     fn kill_leaves_no_process_of_the_tree(#[case] tree: fn() -> String, #[case] rounds: usize) {
         for round in 0..rounds {
-            let group = group();
-            let mut root = group.spawn(powershell(tree())).unwrap();
+            let (group, mut root) = WindowsProcessGroupTracker::Temporary
+                .spawn_process_in_new_group(&group_id(), powershell(tree()))
+                .unwrap();
             wait_until("the tree to start", || {
                 group.job().accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
@@ -285,6 +277,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn spawning_a_missing_program_fails() {
+        let result = WindowsProcessGroupTracker::Temporary
+            .spawn_process_in_new_group(&group_id(), Command::new("a-program-that-does-not-exist"));
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
+    fn permanent_tracker_lists_the_job_it_spawned_into_as_root() {
+        job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
+            .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
+        let id = GroupId::new(
+            &AgentID::try_from("gc-spawned").unwrap(),
+            &ExecId::try_from("exec").unwrap(),
+        );
+        let (group, mut child) = WindowsProcessGroupTracker::Permanent
+            .spawn_process_in_new_group(&id, exit_0())
+            .unwrap();
+        child.wait().unwrap();
+        let listed = tracked_agent_ids().contains(&"gc-spawned".to_string());
+        group.kill().unwrap();
+
+        assert!(listed);
+    }
+
     #[rstest]
     #[case::shortest("a")]
     #[case::longest("a".repeat(ExecId::MAX_LENGTH))]
@@ -293,7 +312,10 @@ mod tests {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
+        let id = GroupId::new(&longest_agent_id, &exec_id);
 
-        JobName::try_from(&GroupId::new(&longest_agent_id, &exec_id)).unwrap();
+        let name = JobName::try_from(&id).unwrap();
+
+        assert_eq!(GroupId::from_name(name.as_ref()), Some(id));
     }
 }

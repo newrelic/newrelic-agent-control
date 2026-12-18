@@ -3,6 +3,7 @@ use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config, write_agent_loc
 use crate::common::exec::LongRunningProcess;
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData, nrql};
 use crate::windows;
 use crate::windows::install::{SERVICE_NAME, install_agent_control_from_recipe, tear_down_test};
@@ -59,10 +60,7 @@ pub fn test_proxy(args: InstallationArgs) {
     let _clean_up = CleanUp::new(tear_down_test);
 
     install_agent_control_from_recipe(&recipe_data);
-    let test_id = format!(
-        "onhost-e2e-proxy_{}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-proxy");
 
     // Install cli does not support adding infra-agent config yet on windows, so we need to update the config manually
     update_config(

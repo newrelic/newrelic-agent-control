@@ -3,6 +3,7 @@ use crate::common::config::write_agent_local_config;
 use crate::common::nrql::Region;
 use crate::common::on_drop::CleanUp;
 use crate::common::test::retry_panic;
+use crate::common::test::unique_test_id;
 use crate::common::{InstallationArgs, RecipeData};
 use crate::linux::install::tear_down_test;
 use crate::{
@@ -83,10 +84,7 @@ pub fn test_agent_control_proxy(args: InstallationArgs) {
 
     install_agent_control_from_recipe(&recipe_data);
 
-    let test_id = format!(
-        "onhost-e2e-proxy_{}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
-    );
+    let test_id = unique_test_id("onhost-e2e-proxy");
 
     info!("Setup Agent Control config with proxy");
     config::update_config_for_debug_logging(linux::DEFAULT_AC_CONFIG_PATH);

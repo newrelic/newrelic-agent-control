@@ -7,11 +7,19 @@ use std::io::Read;
 use std::path::Path;
 #[cfg(debug_assertions)]
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tracing::{debug, error};
 use wrapper_with_default::WrapperWithDefault;
+
+use crate::agent_control::agent_id::AgentID;
+use crate::agent_type::runtime_config::on_host::executable::ExecId;
+use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
+use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState};
+use crate::sub_agent::on_host::process_group_tracker::{
+    GroupId, PlatformProcessGroupTracker, TrackedProcessGroup,
+};
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
@@ -112,25 +120,26 @@ impl ProcessVerifyExecutor {
         Self { remote_dir, ..self }
     }
 
+    /// Waits for the process to exit. On timeout the whole process tree is killed, so no
+    /// descendant of the verify process outlives it.
     fn wait_for_exit(
         &self,
-        child: &mut Child,
+        mut process: ShortLivedProcess<impl TrackedProcessGroup>,
         timeout: Duration,
-    ) -> Result<ExitStatus, VerifyError> {
+    ) -> Result<ProcessExit, VerifyError> {
         let deadline = Instant::now() + timeout;
         loop {
-            match child.try_wait().map_err(|err| {
-                VerifyError::SubProcessError(format!("waiting for verify process: {err}"))
-            })? {
-                Some(status) => return Ok(status),
-                None => {
+            match process.try_wait() {
+                ProcessState::Exited(exit) => return Ok(exit),
+                ProcessState::Running(running) => {
                     if Instant::now() >= deadline {
-                        child.kill().map_err(|err| {
+                        running.force_kill().map_err(|err| {
                             VerifyError::SubProcessError(format!("killing verify process: {err}"))
                         })?;
                         return Err(VerifyError::Timeout(timeout));
                     }
                     std::thread::sleep(POLL_INTERVAL);
+                    process = running;
                 }
             }
         }
@@ -143,6 +152,7 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         // The child inherits the parent environment by default. The directory overrides travel as
         // environment variables, not flags, so binaries without debug assertions ignore them.
         let mut command = Command::new(binary_path);
+        command.args(args);
 
         #[cfg(debug_assertions)]
         {
@@ -154,18 +164,18 @@ impl VerifyExecutor for ProcessVerifyExecutor {
             }
         }
 
-        let mut child = command
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| {
-                VerifyError::SubProcessError(format!("spawning verify process: {err}"))
-            })?;
+        // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
+        let (process, output) = ShortLivedProcess::spawn(
+            &PlatformProcessGroupTracker::default(),
+            &GroupId::new(&AgentID::AgentControl, &ExecId::Verify),
+            &AgentID::AgentControl,
+            command,
+        )
+        .map_err(|err| VerifyError::SubProcessError(format!("spawning verify process: {err}")))?;
 
         debug!("Verify subprocess started");
 
-        let exit_status = self.wait_for_exit(&mut child, self.timeout.into())?;
+        let exit_status = self.wait_for_exit(process, self.timeout.into())?;
 
         debug!(%exit_status, "Verify subprocess exited");
 
@@ -176,12 +186,12 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         }
 
         let mut stdout_buf = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
+        if let Some(mut stdout) = output.stdout {
             let _ = stdout.read_to_string(&mut stdout_buf);
         }
 
         let mut stderr_buf = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
+        if let Some(mut stderr) = output.stderr {
             let _ = stderr.read_to_string(&mut stderr_buf);
         }
 
@@ -250,6 +260,37 @@ mod tests {
         let executor = ProcessVerifyExecutor::new(Duration::from_secs(60));
         let err = executor.execute(Path::new(bin), &args).unwrap_err();
         assert_matches!(err, VerifyError::VerificationFailed(msg) if msg == "pre-flight check failed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_process_executor_timeout_kills_descendants() {
+        use crate::utils::retry::retry;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let executor = ProcessVerifyExecutor::new(Duration::from_millis(500));
+        let err = executor
+            .execute(Path::new("sh"), &["-c", &script])
+            .unwrap_err();
+        assert_matches!(err, VerifyError::Timeout(_));
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // Signal 0 only checks existence; the killed grandchild is reparented and reaped by init.
+        let gone = retry(
+            50,
+            Duration::from_millis(100),
+            || match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) {
+                Err(_) => Ok(()),
+                Ok(()) => Err("the grandchild process survived the timeout"),
+            },
+        );
+        gone.unwrap();
     }
 
     #[rstest]

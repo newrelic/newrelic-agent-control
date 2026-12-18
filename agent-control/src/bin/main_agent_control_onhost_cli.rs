@@ -3,7 +3,7 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use newrelic_agent_control::cli::common::agent_type_validation;
 #[cfg(windows)]
-use newrelic_agent_control::cli::on_host::data_dir_trust;
+use newrelic_agent_control::cli::on_host::{data_dir_trust, repair_permissions};
 use newrelic_agent_control::cli::{common::logs, on_host::config_gen};
 use tracing::{Level, error};
 
@@ -28,6 +28,10 @@ enum Commands {
     /// or SYSTEM, as installing over it would let them run code as SYSTEM. Nothing is modified.
     #[cfg(windows)]
     VerifyDataDir(data_dir_trust::Args),
+    /// Repairs permissions that Agent Control 1.18.0 to 1.20.0 left unusable under its managed
+    /// directories. Stop the Agent Control service before running it.
+    #[cfg(windows)]
+    RepairPermissions(repair_permissions::Args),
     /// Operations on agent type definitions.
     #[command(subcommand)]
     AgentType(AgentTypeCommand),
@@ -60,6 +64,8 @@ fn main() -> ExitCode {
         },
         #[cfg(windows)]
         Commands::VerifyDataDir(args) => data_dir_trust::verify(args),
+        #[cfg(windows)]
+        Commands::RepairPermissions(args) => repair_permissions::repair(args),
         Commands::AgentType(AgentTypeCommand::Validate(args)) => {
             agent_type_validation::validate(args)
         }

@@ -27,10 +27,12 @@ test/onhost/root/integration:
 # The tests create cgroups, which needs a cgroup delegated to the test binary: systemd owns the rest
 # of the hierarchy. Wrap the test binary in a delegated scope to run it, for example:
 # CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo systemd-run --scope --quiet --collect -p Delegate=yes --"
+# The tests run one at a time: at startup each Agent Control kills the process groups of the agents
+# it does not run, and those groups are shared by the whole host.
 .PHONY: test/onhost/detached-processes/integration
 test/onhost/detached-processes/integration:
 	@echo "testing-machine-id" > /tmp/machine-id
-	$(TEST_FIXTURES) cargo nextest run $(PACKAGE_SA) --test integration_tests --run-ignored only process_adoption cgroups
+	$(TEST_FIXTURES) cargo nextest run $(PACKAGE_SA) --test integration_tests --run-ignored only --test-threads 1 process_adoption cgroups
 
 .PHONY: test/onhost/root/lib
 test/onhost/root/lib:

@@ -230,7 +230,10 @@ impl ExecutableCgroup {
         command
             .args(["-c", "setsid sleep 3600 >/dev/null 2>&1 & echo $!"])
             .stdout(Stdio::piped());
-        let child = self.tracker.cgroup(&self.name).spawn(command).unwrap();
+        let (_cgroup, child) = self
+            .tracker
+            .spawn_in_new_cgroup(&self.name, command)
+            .unwrap();
         let output = child.wait_with_output().unwrap();
         String::from_utf8(output.stdout)
             .unwrap()

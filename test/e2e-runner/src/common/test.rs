@@ -39,3 +39,11 @@ where
         panic!("Operation '{err_context_str}' failed after {retries} retries: {err}")
     })
 }
+
+/// Builds a unique test id by appending the current local timestamp to `prefix`.
+pub fn unique_test_id(prefix: &str) -> String {
+    format!(
+        "{prefix}_{}",
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%d_%H-%M-%S%.3f")
+    )
+}

@@ -290,9 +290,11 @@ fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privil
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
-
-    let mut child = job.spawn(Command::new("cmd").raw_arg("/C exit 7")).unwrap();
+    let (job, mut child) = PermanentJobObject::new_with_spawned_process(
+        &name,
+        Command::new("cmd").raw_arg("/C exit 7"),
+    )
+    .unwrap();
 
     // A suspended process runs none of its code, so it could neither exit by itself nor with the
     // code of its own command: getting 7 means it was resumed.
@@ -398,7 +400,7 @@ fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
 /// The `Global\` alias of the NT path of `name`, for the Win32 functions that create the other
 /// kinds of objects squatting a name.
 fn win32_name(name: &JobName) -> HSTRING {
-    HSTRING::from(name.as_ref().replacen(r"\BaseNamedObjects", "Global", 1))
+    HSTRING::from(format!(r"Global\_nr-ac\{}", name.as_ref()))
 }
 
 fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {

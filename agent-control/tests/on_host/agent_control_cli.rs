@@ -157,3 +157,41 @@ log:
 
 #[cfg(target_family = "unix")]
 const LOG_SECTION: &str = "";
+
+/// A file left with an empty DACL (denying everyone, as versions 1.18.0 to 1.20.0 could) is
+/// unusable until `repair-permissions` re-stamps it.
+#[cfg(target_family = "windows")]
+#[test]
+#[ignore = "requires root"]
+fn test_repair_permissions_heals_empty_dacl_as_root() {
+    use std::process::Command;
+
+    let tmp = TempDir::new().unwrap();
+    let managed_dir = tmp.path().join("managed");
+    std::fs::create_dir(&managed_dir).unwrap();
+    let file = managed_dir.join("newrelic-infra.log");
+    std::fs::write(&file, b"heartbeat").unwrap();
+
+    // Removing inheritance without keeping the inherited entries leaves an empty DACL.
+    let status = Command::new("icacls")
+        .arg(&file)
+        .args(["/inheritance:r"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&file).is_err(),
+        "an empty DACL must deny access"
+    );
+
+    let mut cmd = cargo_bin_cmd!("newrelic-agent-control-cli");
+    cmd.arg("repair-permissions")
+        .arg("--path")
+        .arg(&managed_dir);
+    cmd.assert().success();
+
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&file).is_ok(),
+        "the repaired file must be writable again"
+    );
+}

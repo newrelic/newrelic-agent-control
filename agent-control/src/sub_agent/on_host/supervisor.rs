@@ -1532,9 +1532,10 @@ declared-dir:
             .stop(CancellationMessage::SubAgentRemoved)
             .expect("failed to stop");
 
-        // The log file is only created when the process is spawned.
+        // The log file is opened before the spawn, so only its content shows the executable ran.
+        let stdout = fs::read_to_string(&stdout_log).unwrap_or_default();
         assert!(
-            !stdout_log.exists(),
+            !stdout.contains("NR-no-group"),
             "the executable was spawned without a group"
         );
     }
