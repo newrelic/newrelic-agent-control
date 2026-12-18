@@ -53,6 +53,10 @@ jobs:
         include:
           - name: clippy
             attr: checks.x86_64-linux.cargo-clippy
+          - name: doc
+            attr: checks.x86_64-linux.cargo-doc
+          - name: shear
+            attr: checks.x86_64-linux.cargo-shear
           - name: nextest archive
             attr: packages.x86_64-linux.nextest-archive
           - name: on-host binaries (musl)
