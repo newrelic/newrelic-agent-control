@@ -424,7 +424,7 @@ jobs:
           docker images | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Smoke test the Agent Control image
-        run: docker run --rm newrelic-agent-control:nix --version
+        run: docker run --rm newrelic-agent-control:nix --help
 
       # Includes an HTTPS request, which fails without the CA bundle.
       - name: Smoke test the CLI image
