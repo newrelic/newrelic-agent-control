@@ -30,6 +30,10 @@ pub enum PostDownloadHookExecutionError {
     /// The hook did not complete within the allotted time.
     #[error("post-download hook timed out after {0:?}")]
     Timeout(Duration),
+
+    /// The hook timed out and its process tree could not be killed.
+    #[error("failed to kill command '{0}' after it timed out: {1}")]
+    KillFailed(String, #[source] CommandError),
 }
 
 /// Reads an optional child output stream (stdout/stderr) to completion.
@@ -121,7 +125,7 @@ impl PostDownloadHookExecutor {
                     stderr,
                 ))
             }
-            Ok(None) | Err(_) => {
+            Ok(None) => {
                 warn!(
                     path = %post_download_hook.path,
                     stdout = %stdout,
@@ -129,6 +133,18 @@ impl PostDownloadHookExecutor {
                     "Post-download hook timed out"
                 );
                 Err(PostDownloadHookExecutionError::Timeout(self.timeout))
+            }
+            Err(err) => {
+                warn!(
+                    path = %post_download_hook.path,
+                    stdout = %stdout,
+                    stderr = %stderr,
+                    "Post-download hook timed out and its process could not be killed: {err}"
+                );
+                Err(PostDownloadHookExecutionError::KillFailed(
+                    post_download_hook.path.clone(),
+                    err,
+                ))
             }
         }
     }
