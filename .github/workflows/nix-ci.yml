@@ -387,3 +387,53 @@ jobs:
                 ;;
             esac
           '
+
+  build-packages:
+    name: Build packages (deb and rpm)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Build the packages
+        run: |
+          for attr in deb-x86_64 rpm-x86_64; do
+            out=$(nix build .#$attr --no-link --print-out-paths)
+            ls -l "$out" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+  build-image:
+    name: Build images
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Build and load the images
+        run: |
+          for attr in image-agent-control image-agent-control-cli; do
+            path=$(nix build .#$attr --no-link --print-out-paths)
+            docker load < "$path"
+          done
+          docker images | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test the Agent Control image
+        run: docker run --rm newrelic-agent-control:nix --version
+
+      # Includes an HTTPS request, which fails without the CA bundle.
+      - name: Smoke test the CLI image
+        run: |
+          docker run --rm --entrypoint /bin/sh newrelic-agent-control-cli:nix -c '
+            set -e
+            id
+            kubectl version --client
+            helm version
+            newrelic-agent-control-cli --help > /dev/null
+            helm repo add newrelic https://helm-charts.newrelic.com
+          '
