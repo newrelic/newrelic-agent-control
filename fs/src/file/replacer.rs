@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use tempfile::TempPath;
 use tracing::debug;
 #[cfg(windows)]
-#[cfg(windows)]
 use tracing::error;
 
 /// File extension appended to a file's name when it is moved out of the way (e.g. `tool.exe.bak`).
@@ -19,6 +18,10 @@ pub const BACKUP_SUFFIX: &str = "bak";
 /// Marks the temporary files created while staging a copy.
 const TEMP_MARKER: &str = "__temp__";
 
+/// Marks the files a locked target is moved to while it is replaced on Windows.
+#[cfg(windows)]
+const VACATED_MARKER: &str = "__vacated__";
+
 /// Returns the path a file at `path` is moved to when it is backed up or vacated.
 pub fn backup_path(path: &Path) -> PathBuf {
     let file_name = path
@@ -26,6 +29,52 @@ pub fn backup_path(path: &Path) -> PathBuf {
         .map(|f| format!("{}.{BACKUP_SUFFIX}", f.to_string_lossy()))
         .unwrap_or_else(|| format!("replaced_file.{BACKUP_SUFFIX}"));
     path.with_file_name(file_name)
+}
+
+/// Prefix of the files a locked target is vacated to. Each vacated file gets a unique name, so one
+/// that a running process still locks never blocks the next replacement.
+#[cfg(windows)]
+fn vacated_prefix(target: &Path) -> String {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    format!(".{name}.{VACATED_MARKER}")
+}
+
+/// Removes the files left by earlier replacements whose old file was still locked. Best-effort:
+/// one is still locked if its process is still running.
+#[cfg(windows)]
+fn remove_stale_vacated(target: &Path) {
+    let Some(parent) = target.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let prefix = vacated_prefix(target);
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Moves `target` out of the way to a new unique path next to it, and returns that path.
+#[cfg(windows)]
+fn vacate(target: &Path) -> io::Result<PathBuf> {
+    let parent = target.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory")
+    })?;
+    // Reserves a unique name; the empty placeholder is replaced by the rename.
+    let vacated = tempfile::Builder::new()
+        .prefix(&vacated_prefix(target))
+        .tempfile_in(parent)?
+        .into_temp_path()
+        .keep()
+        .map_err(|e| e.error)?;
+    if let Err(err) = fs::rename(target, &vacated) {
+        let _ = fs::remove_file(&vacated);
+        return Err(err);
+    }
+    Ok(vacated)
 }
 
 /// Copies `source` into a new temporary file in the directory of `target` and gives it
@@ -52,24 +101,23 @@ pub fn stage_copy(target: &Path, source: &Path, permissions: &Permissions) -> io
     fs::copy(source, &staged)?;
     // `fs::copy` on Unix also copies the source's permission bits, which would override these.
     fs::set_permissions(&staged, permissions.clone())?;
-    // Opened with write access because sync_all on Windows needs GENERIC_WRITE.
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&staged)?
-        .sync_all()?;
+    // `sync_all` on Windows needs GENERIC_WRITE, hence the write access.
+    #[cfg(windows)]
+    let staged_file = fs::OpenOptions::new().write(true).open(&staged)?;
+    #[cfg(not(windows))]
+    let staged_file = fs::File::open(&staged)?;
+    staged_file.sync_all()?;
     Ok(staged)
 }
 
 /// Replaces (or creates) `target` with a copy of `source`, which takes the source's permissions.
 ///
 /// `target` is never written in place, so it may be a running executable. No backup is left
-/// behind: on Windows a locked `target` is renamed to [`backup_path`] and removed right away,
-/// or by the next call if it is still locked.
+/// behind: on Windows `target` is renamed to a unique `.<name>.__vacated__*` file and removed right
+/// away, or by the next call if it is still locked.
 pub fn replace_file(target: &Path, source: &Path) -> io::Result<()> {
-    let vacated = backup_path(target);
-    // Left by an earlier replacement whose old file was still locked. Best-effort: it is still
-    // locked if that process is still running.
-    let _ = fs::remove_file(&vacated);
+    #[cfg(windows)]
+    remove_stale_vacated(target);
 
     let permissions = source.metadata()?.permissions();
     let staged = stage_copy(target, source, &permissions)?;
@@ -78,16 +126,16 @@ pub fn replace_file(target: &Path, source: &Path) -> io::Result<()> {
     // access to the destination), but it can itself be renamed out of the way: the image loader
     // opens it with `FILE_SHARE_DELETE`. On Unix renaming over it is enough.
     #[cfg(windows)]
-    let vacated_target = target.exists();
-    #[cfg(windows)]
-    if vacated_target {
-        fs::rename(target, &vacated)?;
-    }
+    let vacated = if target.exists() {
+        Some(vacate(target)?)
+    } else {
+        None
+    };
 
     let renamed = fs::rename(&staged, target);
 
     #[cfg(windows)]
-    if vacated_target {
+    if let Some(vacated) = vacated {
         match &renamed {
             Err(_) => {
                 if let Err(restore_err) = fs::rename(&vacated, target) {
@@ -164,6 +212,7 @@ mod tests {
         assert!(source.exists(), "the source must only be read");
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_replace_removes_stale_backup_from_a_previous_replacement() {
         let dir = TempDir::new().unwrap();
@@ -171,7 +220,11 @@ mod tests {
         let source = dir.path().join("program-new");
         fs::write(&target, b"old binary").unwrap();
         fs::write(&source, b"new binary").unwrap();
-        fs::write(backup_path(&target), b"left by a locked replacement").unwrap();
+        fs::write(
+            dir.path().join(".program.__vacated__stale"),
+            b"left by a locked replacement",
+        )
+        .unwrap();
 
         replace_file(&target, &source).unwrap();
 
@@ -278,8 +331,10 @@ mod tests {
         use std::process::Command;
 
         let dir = TempDir::new().unwrap();
-        let target = dir.path().join("long-running");
-        let source = dir.path().join("long-running-new");
+        // Named like the original: multicall `sleep` implementations (e.g. uutils coreutils)
+        // pick their behavior from the executable's name.
+        let target = dir.path().join("sleep");
+        let source = dir.path().join("sleep-new");
         fs::copy("/bin/sleep", &target).unwrap();
         fs::write(&source, b"new binary").unwrap();
         let mut running = Command::new(&target).arg("30").spawn().unwrap();
@@ -296,31 +351,21 @@ mod tests {
             "replacing must not disturb the running process"
         );
         assert_eq!(fs::read(&target).unwrap(), b"new binary");
-        assert_eq!(
-            dir_entries(dir.path()),
-            ["long-running", "long-running-new"]
-        );
+        assert_eq!(dir_entries(dir.path()), ["sleep", "sleep-new"]);
     }
 
-    /// A target mapped by the Windows image loader (open with `FILE_SHARE_READ |
-    /// FILE_SHARE_DELETE`, no write sharing) is replaced by renaming it away. The vacated file
-    /// cannot be deleted while the lock is held, so it is removed by the next replacement.
+    /// Opens `path` as the Windows image loader does (`FILE_SHARE_READ | FILE_SHARE_DELETE`, no
+    /// write sharing): the file can be renamed but not deleted or overwritten while it is held.
     #[cfg(windows)]
-    #[test]
-    fn test_replace_an_executable_locked_for_execution_then_clean_up() {
+    fn lock_for_execution(path: &Path) -> windows::Win32::Foundation::HANDLE {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::Foundation::{CloseHandle, GENERIC_READ};
+        use windows::Win32::Foundation::GENERIC_READ;
         use windows::Win32::Storage::FileSystem::{
             CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, OPEN_EXISTING,
         };
 
-        let dir = TempDir::new().unwrap();
-        let target = dir.path().join("program.exe");
-        let source = dir.path().join("program-new.exe");
-        fs::write(&target, b"old binary").unwrap();
-        fs::write(&source, b"new binary").unwrap();
-        let wide: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-        let lock = unsafe {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
             CreateFileW(
                 windows::core::PCWSTR(wide.as_ptr()),
                 GENERIC_READ.0,
@@ -331,7 +376,22 @@ mod tests {
                 None,
             )
         }
-        .unwrap();
+        .unwrap()
+    }
+
+    /// A target mapped by the Windows image loader is replaced by renaming it away. The vacated
+    /// file cannot be deleted while the lock is held, so it is removed by the next replacement.
+    #[cfg(windows)]
+    #[test]
+    fn test_replace_an_executable_locked_for_execution_then_clean_up() {
+        use windows::Win32::Foundation::CloseHandle;
+
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("program.exe");
+        let source = dir.path().join("program-new.exe");
+        fs::write(&target, b"old binary").unwrap();
+        fs::write(&source, b"new binary").unwrap();
+        let lock = lock_for_execution(&target);
 
         let locked_result = replace_file(&target, &source);
         unsafe { CloseHandle(lock).unwrap() };
@@ -342,6 +402,33 @@ mod tests {
         replace_file(&target, &source).unwrap();
 
         assert_eq!(fs::read(&target).unwrap(), b"newer binary");
+        assert_eq!(dir_entries(dir.path()), ["program-new.exe", "program.exe"]);
+    }
+
+    /// A vacated file that is still locked when the next replacement happens must not make it
+    /// fail: each replacement vacates to its own unique name.
+    #[cfg(windows)]
+    #[test]
+    fn test_replace_while_a_previously_vacated_file_is_still_locked() {
+        use windows::Win32::Foundation::CloseHandle;
+
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("program.exe");
+        let source = dir.path().join("program-new.exe");
+        fs::write(&target, b"v1").unwrap();
+        fs::write(&source, b"v2").unwrap();
+        let lock = lock_for_execution(&target);
+        replace_file(&target, &source).unwrap();
+
+        fs::write(&source, b"v3").unwrap();
+        let second = replace_file(&target, &source);
+        unsafe { CloseHandle(lock).unwrap() };
+
+        second.unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v3");
+
+        fs::write(&source, b"v4").unwrap();
+        replace_file(&target, &source).unwrap();
         assert_eq!(dir_entries(dir.path()), ["program-new.exe", "program.exe"]);
     }
 }

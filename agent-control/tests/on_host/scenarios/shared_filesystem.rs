@@ -1,4 +1,9 @@
-use std::{fs::read_to_string, path::Path, time::Duration};
+use std::{
+    fs::{File, create_dir_all, metadata, read_dir, read_to_string},
+    path::Path,
+    process::Command,
+    time::{Duration, Instant, SystemTime},
+};
 
 use crate::common::agent_control::start_agent_control_with_custom_config;
 use crate::common::base_paths::TempBasePaths;
@@ -8,6 +13,7 @@ use crate::common::runtime::tokio_runtime;
 use crate::on_host::consts::NO_CONFIG;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
+use crate::on_host::tools::fake_binary::{FAKE_OHI_BINARY_NAME, build_fake_ohi_binary};
 use crate::on_host::tools::instance_id::get_instance_id;
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
@@ -576,4 +582,175 @@ fn expect_file_content(path: &Path, expected: &str) -> Result<(), Box<dyn std::e
         Ok(contents) => Err(format!("unexpected content at {path:?}: {contents:?}").into()),
         Err(err) => Err(format!("file not present yet at {path:?}: {err}").into()),
     }
+}
+
+#[test]
+fn fake_ohi_reports_its_version_and_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = build_fake_ohi_binary(dir.path(), "v1");
+
+    let output = Command::new(&binary).arg("version").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "v1");
+
+    let mut running = Command::new(&binary).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let still_running = running.try_wait().unwrap().is_none();
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(still_running, "the fake OHI must keep running until killed");
+}
+
+/// Kills the process it wraps when dropped, so a failing test never leaks it. Reaping is bounded
+/// so a child that cannot be killed does not hang the test.
+struct RunningProcess(std::process::Child);
+
+impl Drop for RunningProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(self.0.try_wait(), Ok(Some(_)) | Err(_)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn expect_binary_version(path: &Path, expected: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new(path).arg("version").output()?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    if version.trim() == expected {
+        Ok(())
+    } else {
+        Err(format!("{path:?} reports {version:?}, expected {expected:?}").into())
+    }
+}
+
+/// The binary of a process that is running is replaced when its config is updated through an
+/// OpAMP remote config: writing it in place would fail (`ETXTBSY` on Unix, a sharing violation on
+/// Windows). The process keeps running, and the unchanged config is written again after the
+/// binary, which is what makes the infra-agent restart the integration on the new binary.
+#[test]
+fn running_binary_is_replaced_through_remote_config() {
+    let mut opamp_server = FakeServer::start(tokio_runtime().handle());
+    let dirs = TempBasePaths::default();
+    let agent_id = "ohi-agent";
+
+    // Sources must live inside the remote dir to be a valid `copy_from_file` source.
+    let sources_dir = dirs.remote_dir().join("fake-ohi");
+    let (v1_dir, v2_dir) = (sources_dir.join("v1"), sources_dir.join("v2"));
+    create_dir_all(&v1_dir).unwrap();
+    create_dir_all(&v2_dir).unwrap();
+    let v1_source = build_fake_ohi_binary(&v1_dir, "v1");
+    let v2_source = build_fake_ohi_binary(&v2_dir, "v2");
+
+    let agent_type = OnHostCustomAgentTypeBuilder::default()
+        .with_health(None)
+        .with_variables(&format!(
+            r#"
+ohi_binary:
+  description: "Path of the integration binary to install"
+  type: "string"
+  required: false
+  default: '{}'
+"#,
+            v1_source.display()
+        ))
+        .with_shared_filesystem(Some(&format!(
+            r#"
+{SHARED_CONFIG_DIR}:
+  kind: dir
+  entries:
+    nri-fake.yaml:
+      kind: file
+      text: "integration: fake"
+{SHARED_BIN_DIR}:
+  kind: dir
+  entries:
+    {FAKE_OHI_BINARY_NAME}:
+      kind: file
+      copy_from_file: ${{nr-var:ohi_binary}}
+"#
+        )))
+        .write(dirs.local_dir());
+
+    OnHostAgentControlConfigBuilder::new(opamp_server.endpoint(), opamp_server.jwks_endpoint())
+        .with_agent(agent_id, agent_type)
+        .write(dirs.local_dir());
+    create_local_config(
+        agent_id.to_string(),
+        NO_CONFIG.to_string(),
+        dirs.local_dir(),
+    );
+
+    let _agent_control =
+        start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
+
+    let shared_dir = dirs.remote_dir().join(SHARED_FILESYSTEM_FOLDER_NAME);
+    let binaries_dir = shared_dir.join(SHARED_BIN_DIR);
+    let installed_binary = binaries_dir.join(FAKE_OHI_BINARY_NAME);
+    let config = shared_dir.join(SHARED_CONFIG_DIR).join("nri-fake.yaml");
+
+    // Install: v1 is copied into the shared dir. The test plays the infra-agent and runs it.
+    retry(30, Duration::from_secs(1), || {
+        expect_binary_version(&installed_binary, "v1")
+    });
+    let mut running_v1 = RunningProcess(
+        std::process::Command::new(&installed_binary)
+            .spawn()
+            .unwrap(),
+    );
+
+    // The config is written after the binary, so wait for it before aging it: otherwise its first
+    // write could land after the aging and look like the rewrite we are checking for.
+    retry(30, Duration::from_secs(1), || {
+        expect_file_content(&config, "integration: fake")
+    });
+    // Age the config so that being written again is detectable.
+    let long_ago = SystemTime::now() - Duration::from_secs(3600);
+    File::options()
+        .write(true)
+        .open(&config)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let mtime = |path: &Path| metadata(path).unwrap().modified().unwrap();
+
+    // Update: switch the binary to v2 while v1 is running.
+    let sub_instance_id = get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+    opamp_server.set_config_response(
+        sub_instance_id,
+        format!("ohi_binary: '{}'", v2_source.display()),
+    );
+    retry(60, Duration::from_secs(1), || {
+        expect_binary_version(&installed_binary, "v2")
+    });
+    retry(30, Duration::from_secs(1), || {
+        if mtime(&config) > long_ago {
+            Ok(())
+        } else {
+            Err("the unchanged config has not been written again yet".into())
+        }
+    });
+
+    assert!(
+        running_v1.0.try_wait().unwrap().is_none(),
+        "the running process must not be disturbed by the replacement"
+    );
+    // Windows copies keep the source's mtime, so the binary's mtime says nothing about when it was
+    // replaced there. Elsewhere it is the time of the copy.
+    #[cfg(not(windows))]
+    assert!(
+        mtime(&config) >= mtime(&installed_binary),
+        "the config must be written after the binary"
+    );
+    // Only the binary remains; on Windows the old one may stay as a `.<name>.__vacated__*` file
+    // while it is running.
+    let vacated_prefix = format!(".{FAKE_OHI_BINARY_NAME}.__vacated__");
+    let leftovers: Vec<String> = read_dir(&binaries_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| {
+            *name != FAKE_OHI_BINARY_NAME && !(cfg!(windows) && name.starts_with(&vacated_prefix))
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "unexpected files left: {leftovers:?}");
 }
