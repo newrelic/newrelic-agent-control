@@ -227,7 +227,7 @@ impl From<YAMLConfig> for HashMap<String, serde_json::Value> {
 
 impl From<YAMLConfig> for BTreeMap<String, serde_json::Value> {
     fn from(values: YAMLConfig) -> Self {
-        BTreeMap::from_iter(values.0.into_iter())
+        BTreeMap::from_iter(values.0)
     }
 }
 
