@@ -207,10 +207,12 @@ jobs:
         env:
           NEXTEST_PROFILE: ci
         run: |
-          nix develop .#ci -c sudo env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
-            cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
-            -E 'package(newrelic_agent_control) & binary(integration_tests) & test(_as_root)' \
-            --run-ignored only -- --skip no_root --skip k8s
+          nix develop .#ci -c bash -c '
+            sudo env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
+              cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . \
+              -E "package(newrelic_agent_control) & binary(integration_tests) & test(_as_root)" \
+              --run-ignored only -- --skip no_root --skip k8s
+          '
 
   detached-processes-tests:
     name: cgroup v2 tests (ubuntu-24.04)
@@ -239,14 +241,16 @@ jobs:
         env:
           NEXTEST_PROFILE: ci
         run: |
-          scope() {
-            nix develop .#ci -c sudo systemd-run --scope --quiet --collect -p Delegate=yes -- \
-              env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
-              cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
-          }
-          scope -E 'package(cgroup-tracker) & binary(cgroupfs)' --run-ignored only
-          scope -E 'package(newrelic_agent_control) & binary(integration_tests) & (test(process_adoption) | test(cgroups))' \
-            --run-ignored only --test-threads 1
+          nix develop .#ci -c bash -c '
+            scope() {
+              sudo systemd-run --scope --quiet --collect -p Delegate=yes -- \
+                env "PATH=$PATH" TEST_MACHINE_ID_PATH=/tmp/machine-id \
+                cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
+            }
+            scope -E "package(cgroup-tracker) & binary(cgroupfs)" --run-ignored only
+            scope -E "package(newrelic_agent_control) & binary(integration_tests) & (test(process_adoption) | test(cgroups))" \
+              --run-ignored only --test-threads 1
+          '
 
   on-host-oci-registry-tests:
     name: tests with oci registry
@@ -297,3 +301,89 @@ jobs:
         if: always()
         run: cat ~/.zot/zot.log
 
+  k8s-integration-tests:
+    name: K8s integration tests (${{ matrix.group }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [ part1, part2, flux-self-update, without-flux, oci-registry ]
+    env:
+      NEXTEST_PROFILE: ci
+      ARCH: amd64
+      KUBECONFIG: ${{ github.workspace }}/agent-control/tests/k8s/.kubeconfig-dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/nix-setup
+
+      - name: Free up space
+        run: bash .github/workflows/scripts/space_cleanup.sh
+
+      - name: Fetch the archive and put the build paths in place
+        id: archive
+        run: |
+          archive="$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst"
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+          # Some tests start binaries and scripts by the paths baked in at build time, which are the
+          # sandbox's: make them point into the checkout, with the archive's target directory.
+          sudo mkdir -p /build
+          sudo ln -sfn "$PWD" /build/source
+          zstd -dc "$archive" | tar -x -C "$PWD" target
+          echo testing-machine-id > /tmp/machine-id
+
+      - name: Start Minikube
+        timeout-minutes: 15
+        run: nix develop .#ci -c minikube start --driver=docker --container-runtime=docker --kubernetes-version=v1.35.12
+
+      - name: Preload chartmuseum image into Minikube
+        env:
+          CHARTMUSEUM_IMAGE: ghcr.io/helm/chartmuseum:v0.16.3
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin || echo "ghcr login failed, continuing with anonymous pull"
+          for i in 1 2 3 4 5; do
+            docker pull "$CHARTMUSEUM_IMAGE" && break
+            echo "chartmuseum image pull failed (attempt $i/5), retrying in 5s..."
+            sleep 5
+          done
+          nix develop .#ci -c minikube image load "$CHARTMUSEUM_IMAGE"
+
+      # The Tilt binary is the stage 2 debug K8s binary at version 0.0.0-dev: Tilt copies it instead of building it.
+      - name: Run k8s integration tests
+        run: |
+          bin="$(nix build .#k8s-dev-x86_64-linux-musl --no-link --print-out-paths)/bin/newrelic-agent-control-k8s"
+          export AC_PREBUILT_BINARY="$bin"
+          nix develop .#ci -c bash -c '
+            set -e
+            cd agent-control
+            minikube update-context
+            nextest() {
+              cargo-nextest nextest run --archive-file "$ARCHIVE" --workspace-remap .. --run-ignored only --test-threads 10 "$@"
+            }
+            case "${{ matrix.group }}" in
+              part1)
+                ENABLE_VAULT=true tilt ci --file ./tests/k8s/Tiltfile
+                nextest -E "package(newrelic_agent_control) & test(k8s::scenarios) & not test(k8s::scenarios::install_agent_type)"
+                nextest -E "package(newrelic_agent_control) & test(k8s::agent_control_cli)"
+                ;;
+              part2)
+                tilt ci --file ./tests/k8s/Tiltfile
+                nextest -E "package(newrelic_agent_control) & test(k8s_) & not (test(k8s::scenarios) | test(k8s::agent_control_cli) | test(k8s::flux_self_update))"
+                ;;
+              flux-self-update)
+                WATCH_ALL_NAMESPACES=false tilt ci --file ./tests/k8s/Tiltfile
+                nextest -E "package(newrelic_agent_control) & test(k8s::flux_self_update)"
+                ;;
+              without-flux)
+                nextest -E "package(newrelic_agent_control) & test(k8s::scenarios::without_flux)"
+                ;;
+              oci-registry)
+                ../tools/oci-registry.sh install
+                ../tools/oci-registry.sh run > /dev/null 2>&1 &
+                nextest -E "package(newrelic_agent_control) & test(k8s::scenarios::install_agent_type)" -- --skip on_host
+                ../tools/oci-registry.sh killall
+                ;;
+            esac
+          '
