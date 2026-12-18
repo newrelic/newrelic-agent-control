@@ -22,6 +22,8 @@ use crate::common::remote_config_status::check_latest_remote_config_status_is_ex
 use crate::common::retry::{retry, retry_never};
 use crate::common::runtime::tokio_runtime;
 use crate::common::util::unique_agent_id;
+#[cfg(target_family = "unix")]
+use crate::on_host::tools::config::create_remote_config;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
@@ -36,6 +38,24 @@ use std::fs;
 use std::time::Duration;
 #[cfg(target_family = "unix")]
 use tempfile::TempDir;
+
+/// The variables of the agent type. The executables run with the used one, and none uses the unused
+/// one.
+const VARIABLES_YAML: &str = r#"
+used_variable:
+  description: "variable the executables run with"
+  type: "string"
+  required: false
+  default: "default"
+unused_variable:
+  description: "variable no executable uses"
+  type: "string"
+  required: false
+  default: "default"
+"#;
+
+/// The local config of the sub-agent, which sets both variables.
+const DEFAULT_LOCAL_CONFIG: &str = "used_variable: value\nunused_variable: one";
 
 const RESTART_POLICY_YAML: &str =
     "    backoff_strategy:\n      type: fixed\n      max_retries: 2\n      backoff_delay: 0s\n";
@@ -181,6 +201,7 @@ impl Scenario {
             .map(|executable| self.executable_yaml(executable))
             .collect();
         self.agent_type = OnHostCustomAgentTypeBuilder::empty()
+            .with_variables(VARIABLES_YAML)
             .with_executables(Some(&executables_yaml))
             .write(self.dirs.local_dir());
         let mut config = OnHostAgentControlConfigBuilder::new(
@@ -190,14 +211,14 @@ impl Scenario {
         .with_agent(&self.agent_id, &self.agent_type);
         create_local_config(
             self.agent_id.clone(),
-            "fake_variable: value".to_string(),
+            DEFAULT_LOCAL_CONFIG.to_string(),
             self.dirs.local_dir(),
         );
         if let Some(other_agent_id) = &self.other_agent_id {
             config = config.with_agent(other_agent_id, &self.agent_type);
             create_local_config(
                 other_agent_id.clone(),
-                "fake_variable: value".to_string(),
+                DEFAULT_LOCAL_CONFIG.to_string(),
                 self.dirs.local_dir(),
             );
         }
@@ -215,6 +236,8 @@ impl Scenario {
             .iter()
             .map(|arg| format!("    - \"{arg}\"\n"))
             .collect();
+        // The executable runs with the value of the used variable.
+        let args = format!("{args}    - \"${{nr-var:used_variable}}\"\n");
         format!(
             "- id: {}\n  path: {path}\n  args:\n{args}  restart_policy:\n{RESTART_POLICY_YAML}",
             executable.id
@@ -272,6 +295,28 @@ impl Scenario {
     fn restart_agent_control(&mut self) {
         self.stop_agent_control();
         self.start_agent_control();
+    }
+
+    /// Replaces the local config of the sub-agent, which takes effect when Agent Control starts.
+    #[cfg(target_family = "unix")]
+    fn change_local_config(&self, config: &str) {
+        create_local_config(
+            self.agent_id.clone(),
+            config.to_string(),
+            self.dirs.local_dir(),
+        );
+    }
+
+    /// Stores a remote config with the values as the last one Fleet Control applied, which a new
+    /// Agent Control runs the sub-agent with instead of the local config.
+    #[cfg(target_family = "unix")]
+    fn store_remote_config(&self, values: &str) {
+        let values: String = values.lines().map(|line| format!("  {line}\n")).collect();
+        create_remote_config(
+            self.agent_id.clone(),
+            format!("config:\n{values}hash: hash-test\nstate: applied\n"),
+            self.dirs.remote_dir(),
+        );
     }
 
     /// Removes the sub-agent from the local config, as when it is removed while Agent Control is
@@ -654,5 +699,139 @@ mod adoption {
         kill_processes(std::slice::from_ref(&old_pid));
         wait_for_single_process(&new_pattern);
         wait_for_no_process(&old_pattern);
+    }
+
+    /// Given Agent Control left a sub-agent process running, when the value of a variable the
+    /// executable uses changes in the local config while Agent Control is stopped, then a new Agent
+    /// Control does not adopt the old process: it is terminated and a new one is started.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_a_used_value_changed_while_agent_control_was_stopped() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+
+        scenario.change_local_config("used_variable: another-value\nunused_variable: one");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    /// Given Agent Control left a sub-agent process running, when the value of a variable no
+    /// executable uses changes in the local config while Agent Control is stopped, then a new Agent
+    /// Control still does not adopt the old process: the config hash covers the values and not what
+    /// they render to.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_an_unused_value_changed_while_agent_control_was_stopped() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+
+        scenario.change_local_config("used_variable: value\nunused_variable: two");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    /// Given Agent Control left a sub-agent process running, when a value no variable defines is
+    /// added to the local config while Agent Control is stopped, then a new Agent Control does not
+    /// adopt the old process either.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_an_undefined_value_was_added_while_agent_control_was_stopped()
+    {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config("used_variable: value\nunused_variable: one\nundefined: 1");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    /// Given Agent Control left a sub-agent process running with the local config, when a remote
+    /// config with the same values was applied while Agent Control is stopped, then a new Agent
+    /// Control adopts the old process: where the values come from does not matter.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_a_remote_config_has_the_values_of_the_local_one() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.store_remote_config("unused_variable: one\nused_variable: value");
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
+    /// Given Agent Control left a sub-agent process running with the local config, when a remote
+    /// config with other values was applied while Agent Control is stopped, then a new Agent
+    /// Control does not adopt the old process.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_a_remote_config_with_other_values_was_applied() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.store_remote_config("used_variable: remote-value\nunused_variable: one");
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    /// Given Agent Control left a sub-agent process running with a remote config, when Agent
+    /// Control is stopped and the same remote config is stored with its values in another order,
+    /// then a new Agent Control adopts the old process.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_remote_values_are_in_another_order() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.store_remote_config("used_variable: remote-value\nunused_variable: one");
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.store_remote_config("unused_variable: one\nused_variable: remote-value");
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
+
+    /// Given Agent Control left a sub-agent process running, when the values of the local config
+    /// are written in another order while Agent Control is stopped, then a new Agent Control adopts
+    /// the old process: they are the same values.
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_values_are_in_another_order() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario
+            .change_local_config("first: 1\nsecond: 2\nnested:\n  one: 1\n  two: 2\n  three: 3");
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario
+            .change_local_config("nested:\n  three: 3\n  one: 1\n  two: 2\nsecond: 2\nfirst: 1");
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
     }
 }
