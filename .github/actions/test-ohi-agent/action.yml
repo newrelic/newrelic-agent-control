@@ -50,7 +50,7 @@ runs:
       with:
         cargo-toml: ${{ env.AC_REPO_ROOT }}/Cargo.toml
 
-    - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@4d44c5b4c0983e13615f4be6df3f07056f657c8f # main
+    - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@fix/agent-versions-load-repository # demo: drop before merging
       id: agent-versions
 
     - name: Build the e2e-runner
