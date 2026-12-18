@@ -110,7 +110,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 
     /// Sends SIGKILL to the process and everything it has spawned. The tracker starts the process
     /// leading its own process group (pgid = pid, see
-    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_process_in_new_group`]), 
+    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_process_in_new_group`]),
     /// and adoption only picks such a process, so signaling the group reaches all of them, also when the
     /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
     /// only the process itself is signaled. A process that is already gone is not an error.
