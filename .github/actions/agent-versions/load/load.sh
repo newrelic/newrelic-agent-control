@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Downloads the latest resolved Instrumentation Metadata, selects the latest versions and exports them.
-# Required env: GH_TOKEN, ARTIFACT_NAME, ACTION_PATH. Optional env: PLATFORM (linux, windows, kubernetes; default from the runner OS)
+# Required env: GH_TOKEN, ARTIFACT_NAME, ACTION_PATH. Optional env: PLATFORM (linux, windows, kubernetes; default from the runner OS),
+# ARTIFACT_REPOSITORY (repository that produces the artifact; default: the current repo, for local runs)
 set -euo pipefail
 
 MAX_AGE_HOURS=12
-# Falls back to current repo in case is called locally.
-repository="${GITHUB_ACTION_REPOSITORY:-$GITHUB_REPOSITORY}"
+repository="${ARTIFACT_REPOSITORY:-$GITHUB_REPOSITORY}"
+echo "Looking for the '$ARTIFACT_NAME' artifact in $repository"
 
 if [ -z "${PLATFORM:-}" ]; then
   case "$RUNNER_OS" in

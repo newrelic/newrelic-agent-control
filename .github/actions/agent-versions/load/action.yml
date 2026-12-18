@@ -26,4 +26,7 @@ runs:
         ARTIFACT_NAME: agent-versions
         PLATFORM: ${{ inputs.platform }}
         ACTION_PATH: ${{ github.action_path }}
+        # GITHUB_ACTION_REPOSITORY is empty in `run` steps of composite actions and cannot be overridden through `env`,
+        # so the github.action_repository context is passed under a different name
+        ARTIFACT_REPOSITORY: ${{ github.action_repository }}
       run: bash "$ACTION_PATH/load.sh"
