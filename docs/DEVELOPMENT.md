@@ -146,18 +146,20 @@ What happens to the processes when Agent Control stops:
 | ----------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Linux, started directly | Terminated: `SIGTERM` to the process group, then `SIGKILL` after the timeout | Left running |
 | Linux, packaged `systemd` unit | Terminated by Agent Control | Left running by Agent Control, but `systemd` (`KillMode=mixed`) kills the rest of the service |
-| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac-<agent_id>_<exec_id>` |
+| Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac\<agent_id>_<exec_id>_<pid>` |
 
 Limitations while this is experimental:
 
 - On Windows a new Agent Control instance does not adopt the processes left running: when it starts an executable, it
-  terminates the processes left in its Job Object and starts new ones. On Linux it adopts them, see the cgroups below.
+  terminates the processes left in its Job Objects and starts new ones. Each start of an executable gets a Job Object
+  of its own, named after the pid of its process, so an executable can have several. On Linux it adopts them, see the
+  cgroups below.
 - On Windows, a Job Object left behind keeps its name until it is removed and no handle to it is left, or the host
   reboots. Agent Control removes it when its executable is started again or its sub-agent is stopped, or when the
   sub-agent no longer declares the executable or is no longer configured, see below.
 - On Windows, the flag assumes Agent Control runs as the installed service. If it is started inside a Job Object, e.g.
-  by a remote shell, a scheduled task or a CI runner, an instance started later from a different one cannot reuse the
-  Job Objects left behind, and their sub-agents fail to start.
+  by a remote shell, a scheduled task or a CI runner, an instance started later from a different one cannot open the
+  Job Objects left behind: it skips them with a warning, so their processes keep running next to the new ones.
 - The flag only decides what Agent Control does when it stops. It cannot prevent a service manager from killing the
   processes afterwards.
 - On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own (it fails to

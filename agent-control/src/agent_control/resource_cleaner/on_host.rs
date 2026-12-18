@@ -98,7 +98,7 @@ where
     fn kill_agent_groups(&self, agent_id: &AgentID) -> Result<(), OnHostCleanerError> {
         let agent_groups = self
             .process_group_tracker
-            .filter_tracked_groups(|id| id.agent_id() == agent_id)
+            .filter_tracked_groups(|prefix| prefix.agent_id() == agent_id)
             .map_err(OnHostCleanerError::ProcessGroups)?;
 
         Self::kill_all(agent_groups.into_iter());
@@ -119,7 +119,7 @@ where
 
     fn kill_all(groups: impl Iterator<Item = T::Group>) {
         for group in groups {
-            let agent_id = group.id().agent_id().clone();
+            let agent_id = group.prefix().agent_id().clone();
             info!(%agent_id, "Killing the process group of an agent no longer in the fleet config");
             if let Err(err) = group.kill() {
                 warn!(%agent_id, %err, "Failed to kill a process group");
@@ -172,7 +172,7 @@ where
         if let Err(err) = self.kill_groups_not_in(configured) {
             warn!(%err, "Failed to kill the process groups of agents no longer in fleet config");
         }
-        self.purge_stale_agents(configured.keys().map(|id| id.as_str()));
+        self.purge_stale_agents(configured.keys().map(|prefix| prefix.as_str()));
         self.reconcile_shared_filesystem(configured);
     }
 
@@ -181,7 +181,7 @@ where
         let skip: HashSet<String> = configured_agent_ids
             .into_iter()
             .map(String::from)
-            .chain(RESERVED_AGENT_IDS.iter().map(|id| id.to_string()))
+            .chain(RESERVED_AGENT_IDS.iter().map(|prefix| prefix.to_string()))
             .collect();
 
         let mut names: HashSet<String> = HashSet::new();
@@ -1662,7 +1662,7 @@ mod tests {
     }
 
     fn sorted(mut agent_ids: Vec<AgentID>) -> Vec<AgentID> {
-        agent_ids.sort_by_key(|id| id.to_string());
+        agent_ids.sort_by_key(|prefix| prefix.to_string());
         agent_ids
     }
 
