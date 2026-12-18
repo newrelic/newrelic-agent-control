@@ -157,7 +157,7 @@ fn grants_managed_admin_access(
 ///     no `DELETE`) that leaves stored remote configs undeletable on decommission, or a
 ///     non-inheritable directory ACE (NR-601065).
 ///
-/// A conforming entry returns `false`, so a healthy tree is not rewritten on every startup. Only the
+/// A conforming entry returns `false`, so a healthy tree is not rewritten on every run. Only the
 /// entries that actually lack the managed access are repaired.
 ///
 /// Caveat: this looks for *any* matching Administrators `Allow` ACE with a sufficient mask, without
@@ -255,7 +255,7 @@ impl RepairReport {
     /// Emits a single tracing record summarizing the outcome, so the two states never print as
     /// separate, seemingly-contradictory lines:
     /// - **any failures** → one `warn` (with the repaired/failed counts and the per-entry failures),
-    ///   since that's the actionable state — startup continues regardless;
+    ///   since that's the actionable state;
     /// - **only repairs, no failures** → one `info` with the repaired count (a healed machine is
     ///   worth surfacing, but it's not a problem);
     /// - **nothing to repair** → silent (the per-entry `trace` "intact, skipping" lines already
@@ -269,12 +269,12 @@ impl RepairReport {
                 repaired = self.repaired.len(),
                 failed = self.failed.len(),
                 failures = %FailedEntries(&self.failed),
-                "Some managed permissions could not be repaired; continuing startup"
+                "Some managed permissions could not be repaired"
             );
         } else if !self.repaired.is_empty() {
             info!(
                 repaired = self.repaired.len(),
-                "Repaired managed permissions on startup"
+                "Repaired managed permissions"
             );
         }
     }
@@ -355,21 +355,20 @@ fn repair_tree(path: &Path, report: &mut RepairReport) {
 /// managed Administrators access, and re-stamps only entries whose ACE is empty/`NULL`, unreadable,
 /// or populated-but-insufficient (e.g. the old `Administrators:(R,W)` with no `DELETE`, or a
 /// non-inheritable directory ACE). Conforming entries are left untouched, so a healthy tree is not
-/// rewritten on every startup. A broken directory is stamped *before* its contents are listed so it
+/// rewritten on every run. A broken directory is stamped *before* its contents are listed so it
 /// becomes listable first. Agent Control owns these files, so the rewrite succeeds even on an empty
 /// DACL.
 ///
 /// Best-effort: the walk never short-circuits, so it always completes and returns a [`RepairReport`]
 /// describing everything it repaired and everything (across every root) it could not — never a fatal
-/// error. It is up to the caller how to react (the on-host runner logs and continues). A missing root
+/// error. It is up to the caller how to react (the `repair-permissions` CLI command fails if any entry could not be repaired). A missing root
 /// is not an error.
 ///
 /// Caveats (not currently hit in practice, but worth knowing before extending this):
 ///
-/// - This walks the *whole* tree on every call, i.e. on every Agent Control startup, not just once
-///   after an upgrade. `permissions_need_repair` keeps each individual check cheap (no re-stamping
-///   of conforming entries), but a fleet with very large `filesystem/`/`fleet-data` trees still pays
-///   one ACL read per entry on every restart, indefinitely.
+/// - This walks the *whole* tree on every call. `permissions_need_repair` keeps each individual
+///   check cheap (no re-stamping of conforming entries), but a very large tree still costs one ACL
+///   read per entry, so it is meant to be run on demand rather than on every startup.
 /// - `path.is_dir()` and `read_dir` follow reparse points/symlinks, so a symlink planted inside a
 ///   managed tree would be traversed and re-ACL'd rather than skipped. Low risk given the tree is
 ///   Administrators-only to begin with, but there is no explicit guard against it.
@@ -761,7 +760,7 @@ pub mod tests {
         );
     }
 
-    /// `permissions_need_repair` is the gate that keeps the startup repair from re-stamping a healthy
+    /// `permissions_need_repair` is the gate that keeps the repair from re-stamping a healthy
     /// tree on every boot. It must treat healthy entries as fine and flag only broken (empty) ones.
     #[test]
     fn permissions_need_repair_flags_only_broken_entries() {

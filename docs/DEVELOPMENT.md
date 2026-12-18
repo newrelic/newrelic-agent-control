@@ -248,6 +248,18 @@ local build failure here is a good early signal that the image build is broken.
 
 See [diagnose issues with agent control logging](https://docs.newrelic.com/docs/new-relic-control/agent-control/troubleshooting/).
 
+### Windows: "Access is denied" under Agent Control's directories
+
+Some older versions of Agent Control (1.18.0 to 1.20.0) could leave files under its managed directories with permissions it could no longer use, for example a sub-agent crash-looping because it cannot write its log, or a sub-agent failing to be removed.
+
+If you find this problem, stop the Agent Control service and run from an elevated prompt to recover:
+
+```powershell
+& "C:\Program Files\New Relic\newrelic-agent-control\newrelic-agent-control-cli.exe" repair-permissions
+```
+
+By default, it repairs the Agent Control local and remote data directories. Use `--path <dir>` (repeatable) to repair other directories. Then start the service again.
+
 ### Disable Fleet Control
 
 Users can disable remote management just by commenting its configuration out from
