@@ -147,6 +147,7 @@ mod tests {
     use crate::agent_control::agent_id::AGENT_ID_MAX_LENGTH;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
+    use crate::sub_agent::config_hash::ConfigHash;
     use crate::utils::retry::retry;
     use job_object::JobHandle;
     use job_object::JobName;
@@ -173,6 +174,7 @@ mod tests {
         GroupId::new(
             &AgentID::try_from("tracker-test").unwrap(),
             &ExecId::try_from("exec").unwrap(),
+            &ConfigHash::test_default(),
         )
     }
 
@@ -293,6 +295,7 @@ mod tests {
         let id = GroupId::new(
             &AgentID::try_from("gc-spawned").unwrap(),
             &ExecId::try_from("exec").unwrap(),
+            &ConfigHash::test_default(),
         );
         let (group, mut child) = WindowsProcessGroupTracker::Permanent
             .spawn_process_in_new_group(&id, exit_0())
@@ -312,7 +315,7 @@ mod tests {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
-        let id = GroupId::new(&longest_agent_id, &exec_id);
+        let id = GroupId::new(&longest_agent_id, &exec_id, &ConfigHash::test_default());
 
         let name = JobName::try_from(&id).unwrap();
 
