@@ -4,7 +4,7 @@
 //! so they can be found again by a later Agent Control run. Process groups let a signal reach an
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
-use super::{GroupId, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
 use cgroup_tracker::CgroupName;
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
@@ -39,7 +39,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
     /// starts escapes it.
     fn spawn_process_in_new_group(
         &self,
-        id: &GroupId,
+        prefix: &GroupPrefix,
         mut command: Command,
     ) -> Result<(UnixProcessGroup, Child), ProcessGroupTrackerError> {
         match self {
@@ -49,25 +49,25 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                     .spawn()
                     .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
                 let group = UnixProcessGroup {
-                    id: id.clone(),
+                    prefix: prefix.clone(),
                     kind: UnixGroupKind::Passthrough,
                 };
                 Ok((group, child))
             }
             Self::Cgroup(cgroup_tracker) => {
-                let name = CgroupName::try_from(id)?;
+                let name = CgroupName::try_from(prefix)?;
                 let child = match cgroup_tracker.spawn_in_new_cgroup(&name, command) {
                     Ok((_cgroup, child)) => child,
                     Err(err) => {
                         // A failed spawn can leave the cgroup behind.
                         if let Err(kill_err) = cgroup_tracker.cgroup(&name).kill_and_remove() {
-                            warn!(agent_id = %id.agent_id(), exec_id = %id.exec_id(), "Failed to remove the cgroup after the executable failed to spawn: {kill_err}");
+                            warn!(agent_id = %prefix.agent_id(), exec_id = %prefix.exec_id(), "Failed to remove the cgroup after the executable failed to spawn: {kill_err}");
                         }
                         return Err(ProcessGroupTrackerError(err.to_string()));
                     }
                 };
                 let group = UnixProcessGroup {
-                    id: id.clone(),
+                    prefix: prefix.clone(),
                     kind: UnixGroupKind::Cgroup(Cgroup {
                         tracker: cgroup_tracker.clone(),
                         name,
@@ -80,7 +80,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
 
     fn filter_tracked_groups(
         &self,
-        filter: impl Fn(&GroupId) -> bool,
+        filter: impl Fn(&GroupPrefix) -> bool,
     ) -> Result<Vec<UnixProcessGroup>, ProcessGroupTrackerError> {
         match self {
             Self::Passthrough => Ok(Vec::new()),
@@ -91,9 +91,9 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let id = GroupId::from_name(name.as_ref()).filter(&filter)?;
+                        let prefix = GroupPrefix::parse(name.as_ref()).filter(&filter)?;
                         Some(UnixProcessGroup {
-                            id,
+                            prefix,
                             kind: UnixGroupKind::Cgroup(Cgroup {
                                 tracker: tracker.clone(),
                                 name,
@@ -108,11 +108,11 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
 
 /// The name is always valid, as any `ExecId` and `AgentID` make a valid one. The error is kept
 /// because `CgroupName` is the one that decides.
-impl TryFrom<&GroupId> for CgroupName {
+impl TryFrom<&GroupPrefix> for CgroupName {
     type Error = ProcessGroupTrackerError;
 
-    fn try_from(id: &GroupId) -> Result<Self, Self::Error> {
-        CgroupName::try_from(id.to_string())
+    fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
+        CgroupName::try_from(prefix.to_string())
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))
     }
 }
@@ -121,7 +121,7 @@ impl TryFrom<&GroupId> for CgroupName {
 /// mechanism, only what keeps its processes together depends on the [`UnixGroupKind`].
 #[derive(Debug)]
 pub struct UnixProcessGroup {
-    id: GroupId,
+    prefix: GroupPrefix,
     kind: UnixGroupKind,
 }
 
@@ -133,8 +133,8 @@ enum UnixGroupKind {
 }
 
 impl TrackedProcessGroup for UnixProcessGroup {
-    fn id(&self) -> &GroupId {
-        &self.id
+    fn prefix(&self) -> &GroupPrefix {
+        &self.prefix
     }
 
     fn kill(self) -> Result<(), ProcessGroupTrackerError> {
@@ -236,8 +236,8 @@ mod tests {
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
 
-    fn group_id(exec: &str) -> GroupId {
-        GroupId::new(&agent_id(), &exec_id(exec))
+    fn group_prefix(exec: &str) -> GroupPrefix {
+        GroupPrefix::new(&agent_id(), &exec_id(exec))
     }
 
     fn agent_id() -> AgentID {
@@ -246,7 +246,7 @@ mod tests {
 
     fn passthrough_group() -> UnixProcessGroup {
         UnixProcessGroup {
-            id: group_id("exec-b"),
+            prefix: group_prefix("exec-b"),
             kind: UnixGroupKind::Passthrough,
         }
     }
@@ -280,7 +280,7 @@ mod tests {
     fn sorted_agent_ids(groups: &[impl TrackedProcessGroup]) -> Vec<String> {
         let mut agent_ids: Vec<_> = groups
             .iter()
-            .map(|group| group.id().agent_id().to_string())
+            .map(|group| group.prefix().agent_id().to_string())
             .collect();
         agent_ids.sort();
         agent_ids
@@ -315,7 +315,7 @@ mod tests {
         create_cgroup(&dir, "agent-b_exec");
 
         let groups = cgroup_tracker_in(&dir)
-            .filter_tracked_groups(|id| id.agent_id() == &agent_id())
+            .filter_tracked_groups(|prefix| prefix.agent_id() == &agent_id())
             .unwrap();
 
         assert_eq!(sorted_agent_ids(&groups), ["agent-a"]);
@@ -331,7 +331,7 @@ mod tests {
             .unwrap();
         let group = groups
             .into_iter()
-            .find(|group| group.id().agent_id() == &agent_id())
+            .find(|group| group.prefix().agent_id() == &agent_id())
             .unwrap();
 
         group.kill().unwrap();
@@ -362,22 +362,22 @@ mod tests {
                 ..
             }]
         ));
-        assert_eq!(groups[0].id().agent_id(), &agent_id());
+        assert_eq!(groups[0].prefix().agent_id(), &agent_id());
     }
 
     #[test]
     fn passthrough_group_knows_its_agent() {
-        assert_eq!(passthrough_group().id().agent_id(), &agent_id());
+        assert_eq!(passthrough_group().prefix().agent_id(), &agent_id());
     }
 
     #[test]
     fn passthrough_group_knows_its_executable() {
-        assert_eq!(passthrough_group().id().exec_id(), &exec_id("exec-b"));
+        assert_eq!(passthrough_group().prefix().exec_id(), &exec_id("exec-b"));
     }
 
     #[test]
     fn cgroup_name_joins_agent_and_executable() {
-        let name = CgroupName::try_from(&group_id("exec-b")).unwrap();
+        let name = CgroupName::try_from(&group_prefix("exec-b")).unwrap();
 
         assert_eq!(name.to_string(), "agent-a_exec-b");
     }
@@ -390,11 +390,11 @@ mod tests {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        let id = GroupId::new(&longest_agent_id, &exec_id);
+        let prefix = GroupPrefix::new(&longest_agent_id, &exec_id);
 
-        let name = CgroupName::try_from(&id).unwrap();
+        let name = CgroupName::try_from(&prefix).unwrap();
 
-        assert_eq!(GroupId::from_name(name.as_ref()), Some(id));
+        assert_eq!(GroupPrefix::parse(name.as_ref()), Some(prefix));
     }
 
     struct CgroupFixture {
@@ -415,7 +415,7 @@ mod tests {
                     self.dir.path(),
                     CgroupVersion::V1,
                 ),
-                name: CgroupName::try_from(&group_id("exec-b")).unwrap(),
+                name: CgroupName::try_from(&group_prefix("exec-b")).unwrap(),
             }
         }
 
@@ -423,7 +423,7 @@ mod tests {
         /// child joins must exist, see [Self::set_members].
         fn spawn(&self, command: Command) -> (Cgroup, Child) {
             let (group, child) = cgroup_tracker_in(&self.dir)
-                .spawn_process_in_new_group(&group_id("exec-b"), command)
+                .spawn_process_in_new_group(&group_prefix("exec-b"), command)
                 .unwrap();
             (cgroup_group_of(group), child)
         }
@@ -560,7 +560,7 @@ mod tests {
         let tracker = UnixProcessGroupTracker::default();
 
         let (group, mut child) = tracker
-            .spawn_process_in_new_group(&group_id("exec-b"), Command::new("true"))
+            .spawn_process_in_new_group(&group_prefix("exec-b"), Command::new("true"))
             .unwrap();
         child.wait().unwrap();
 
@@ -575,7 +575,7 @@ mod tests {
         command.arg("5");
 
         let (_group, mut child) = tracker
-            .spawn_process_in_new_group(&group_id("exec-b"), command)
+            .spawn_process_in_new_group(&group_prefix("exec-b"), command)
             .unwrap();
 
         assert!(leads_its_process_group(child.id() as i32).unwrap());
@@ -591,7 +591,7 @@ mod tests {
         child.wait().unwrap();
 
         let groups = cgroup_tracker_in(&fixture.dir)
-            .filter_tracked_groups(|id| id == &group_id("exec-b"))
+            .filter_tracked_groups(|prefix| prefix == &group_prefix("exec-b"))
             .unwrap();
 
         assert_eq!(groups.len(), 1);
@@ -601,8 +601,10 @@ mod tests {
     fn cgroup_tracker_removes_the_cgroup_when_the_spawn_fails() {
         let dir = TempDir::new().unwrap();
 
-        let result = cgroup_tracker_in(&dir)
-            .spawn_process_in_new_group(&group_id("exec-b"), Command::new("/nonexistent/binary"));
+        let result = cgroup_tracker_in(&dir).spawn_process_in_new_group(
+            &group_prefix("exec-b"),
+            Command::new("/nonexistent/binary"),
+        );
 
         assert!(result.is_err());
         assert!(!dir.path().join("_nr-ac/agent-a_exec-b").exists());

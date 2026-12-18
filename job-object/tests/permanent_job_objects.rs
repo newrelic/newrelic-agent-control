@@ -22,7 +22,7 @@ use assert_matches::assert_matches;
 use common::{
     PING, Processes, REMOVE_ACCESS, TIMEOUT, TestJobName, assert_still_running,
     child_and_grandchild, ensure_job_directory, gated_cmd, grow_tree_in, three_generations,
-    unique_job_name, wait_until,
+    unique_job_name, unique_job_name_prefix, wait_until,
 };
 use job_object::{
     DELETE, JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE,
@@ -100,32 +100,6 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
         adopted.accounting().unwrap().active_processes == 0
     });
     // The job stops counting a process slightly before the process has fully exited.
-    wait_until("every process of the tree to exit", || tree.running() == 0);
-}
-
-#[test]
-#[ignore = "requires SeCreatePermanentPrivilege"]
-fn open_or_create_creates_the_job_once_and_then_reuses_it_with_privilege() {
-    let name = TestJobName::new();
-    assert!(
-        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
-            .unwrap()
-            .is_none()
-    );
-
-    let created = PermanentJobObject::open_or_create(&name).unwrap();
-    let (_root, tree) = grow_tree_in(&created, child_and_grandchild());
-    let mut pids = created.process_ids().unwrap();
-    drop(created);
-
-    // Where `new` would fail because the name is taken, the existing job is reused, with the
-    // rights to manage it.
-    let reused = PermanentJobObject::open_or_create(&name).unwrap();
-    let mut reused_pids = reused.process_ids().unwrap();
-    pids.sort();
-    reused_pids.sort();
-    assert_eq!(reused_pids, pids);
-    reused.terminate_processes().unwrap();
     wait_until("every process of the tree to exit", || tree.running() == 0);
 }
 
@@ -289,12 +263,15 @@ fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privil
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege() {
-    let name = TestJobName::new();
+    let prefix = unique_job_name_prefix();
     let (job, mut child) = PermanentJobObject::new_with_spawned_process(
-        &name,
+        &prefix,
         Command::new("cmd").raw_arg("/C exit 7"),
     )
     .unwrap();
+    // The job is named after the pid of its process.
+    let name = TestJobName::with_pid(&prefix, child.id());
+    assert!(is_listed(&name));
 
     // A suspended process runs none of its code, so it could neither exit by itself nor with the
     // code of its own command: getting 7 means it was resumed.

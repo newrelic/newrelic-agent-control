@@ -9,7 +9,7 @@ mod windows;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, ProcessGroupTracker, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, TrackedProcessGroup,
 };
 use spawned_process::{
     error::CommandError, executable_data::ExecutableData, log_files::std_streams,
@@ -96,15 +96,20 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
-        let group_id = GroupId::new(agent_id, &executable.id);
-        match Self::adopt_previous_group(process_group_tracker, &group_id, agent_id, executable)? {
+        let group_prefix = GroupPrefix::new(agent_id, &executable.id);
+        match Self::adopt_previous_group(
+            process_group_tracker,
+            &group_prefix,
+            agent_id,
+            executable,
+        )? {
             Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
             }
             None => Self::spawn_in_new_group(
                 process_group_tracker,
-                &group_id,
+                &group_prefix,
                 agent_id,
                 executable,
                 maybe_log_dir,
@@ -112,21 +117,22 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Adopts the process a previous run left in the group `group_id`, returning its pid together
-    /// with the group. Only a single group is adopted: nothing tells which one of several groups
-    /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
+    /// Adopts the process a previous run left in a group with the prefix `group_prefix`, returning
+    /// its pid together with the group. Only a single group is adopted: nothing tells which one of
+    /// several groups runs the executable. Every group that is not adopted is killed, and `None` is returned when
     /// none is.
-    // TODO: groups are named after the agent and the executable, so there is at most one. Once the
-    // name also holds the pid of the process, several groups can exist, and killing all of them
-    // restarts the executable: decide which one to adopt.
+    // TODO: the Job Objects on Windows are also named after the pid of the process, so several
+    // groups can exist, and killing all of them restarts the executable: decide which one to
+    // adopt. The cgroups on Linux are named after the agent and the executable alone, so there is
+    // at most one.
     fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
-        group_id: &GroupId,
+        group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         executable: &ExecutableData,
     ) -> Result<Option<(u32, G)>, CommandError> {
         let mut previous_groups = process_group_tracker
-            .filter_tracked_groups(|id| id == group_id)
+            .filter_tracked_groups(|prefix| prefix == group_prefix)
             .map_err(CommandError::Tracker)?;
 
         if previous_groups.len() > 1 {
@@ -187,7 +193,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 
     fn spawn_in_new_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
-        group_id: &GroupId,
+        group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
@@ -201,7 +207,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             .stderr(stderr);
         // The tracker removes the new group itself when the spawn fails.
         let (group, child) = process_group_tracker
-            .spawn_process_in_new_group(group_id, command)
+            .spawn_process_in_new_group(group_prefix, command)
             .map_err(CommandError::Tracker)?;
         Self::new(child.id(), agent_id, executable.shutdown_timeout, group)
     }
