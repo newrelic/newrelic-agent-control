@@ -32,7 +32,7 @@ jobs:
 
       - uses: ./.github/actions/rust-cache
         with:
-          identifier: 'docs'
+          identifier: 'docs'-cold-1-1797602610
           restore-strategy: 'exact'
           save-cache: true
 
