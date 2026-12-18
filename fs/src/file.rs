@@ -6,6 +6,8 @@ pub mod deleter;
 pub mod reader;
 /// Renaming/moving files on disk.
 pub mod renamer;
+/// Replacing files on disk without writing them in place.
+pub mod replacer;
 /// Writing files to disk.
 pub mod writer;
 
