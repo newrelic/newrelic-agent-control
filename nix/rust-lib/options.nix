@@ -49,6 +49,18 @@ in
         readOnly = true;
         description = "Arguments shared by all crane derivations.";
       };
+
+      workspaceDevArgs = mkOption {
+        type = types.lazyAttrsOf types.raw;
+        readOnly = true;
+        description = "Arguments of the dev-profile workspace builds (clippy, tests) on the host.";
+      };
+
+      depsHostDev = mkOption {
+        type = types.package;
+        readOnly = true;
+        description = "Dependencies of the host dev-profile workspace builds, shared by clippy and the tests.";
+      };
     };
   };
 }

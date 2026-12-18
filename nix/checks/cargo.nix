@@ -11,12 +11,8 @@ _: {
     let
       inherit (config) rustLib;
       inherit (rustLib) craneLib;
-      workspaceArgs = rustLib.commonArgs // {
-        cargoExtraArgs = "--workspace";
-        # Tests rely on debug assertions, as in CI.
-        CARGO_PROFILE = "dev";
-      };
-      cargoArtifacts = craneLib.buildDepsOnly workspaceArgs;
+      workspaceArgs = rustLib.workspaceDevArgs;
+      cargoArtifacts = rustLib.depsHostDev;
       # These tests count reports or elapsed time over real timers, which tick late in the macOS build
       # sandbox while passing in the dev shell.
       darwinExclusions = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin " and not test(=agent_control::uptime_report::tests::test_uptime_report) and not test(/retry::tests::retry_with_backoff_no_sleep_after_final_attempt/)";

@@ -42,9 +42,16 @@
         nativeBuildInputs = [ ];
         buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
       };
+
+      workspaceDevArgs = commonArgs // {
+        cargoExtraArgs = "--workspace";
+        # Tests rely on debug assertions, as in CI.
+        CARGO_PROFILE = "dev";
+      };
     in
     {
       config.rustLib = {
+        depsHostDev = craneLib.buildDepsOnly workspaceDevArgs;
         inherit
           rustVersion
           toolchain
@@ -53,6 +60,7 @@
           craneLib
           src
           commonArgs
+          workspaceDevArgs
           ;
       };
     };

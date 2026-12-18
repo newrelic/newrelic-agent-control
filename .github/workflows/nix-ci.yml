@@ -1,0 +1,65 @@
+name: Nix CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Stage 1: dependency derivations, keyed on Cargo.lock, the toolchain and the features.
+  deps-host-dev:
+    name: stage 1 deps (host, dev)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          # renovate: datasource=github-tags depName=NixOS/nix
+          installer-version: 2.36.1
+
+      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          version: v3.1.0
+          upstream-cache-filter: true
+
+      - run: nix build .#deps-host-dev -L
+
+  # Stage 2: workspace builds on top of the stage 1 outputs, fetched from Hestia.
+  clippy:
+    name: stage 2 clippy
+    needs: deps-host-dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          # renovate: datasource=github-tags depName=NixOS/nix
+          installer-version: 2.36.1
+
+      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          version: v3.1.0
+          upstream-cache-filter: true
+
+      # The dependencies must come from the cache: only the workspace derivation may be built.
+      - name: Check that no dependency is rebuilt
+        run: |
+          nix build .#checks.x86_64-linux.cargo-clippy --dry-run 2>&1 | tee dry-run.txt
+          # Only the derivations listed as "will be built" count: fetched paths are cache hits.
+          if awk '/will be built/{on=1;next} /will be fetched/{on=0} on' dry-run.txt | grep -q -- '-deps-'; then
+            echo "::error::the dependency derivation would be rebuilt"
+            exit 1
+          fi
+
+      - run: nix build .#checks.x86_64-linux.cargo-clippy -L
