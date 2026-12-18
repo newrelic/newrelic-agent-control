@@ -58,26 +58,24 @@ _: {
           workspaceArgs
           // {
             inherit cargoArtifacts;
-            cargoDocExtraArgs = "--no-deps --workspace";
+            cargoDocExtraArgs = "--no-deps";
             # As in CI: rustdoc lints are errors.
             RUSTDOCFLAGS = "--cfg docsrs -D warnings";
           }
         );
 
-        # Unused dependencies. Reads the manifests only: no build, no network.
-        cargo-shear =
-          pkgs.runCommand "cargo-shear"
-            {
-              nativeBuildInputs = [
-                rustLib.toolchain
-                pkgs.cargo-shear
-              ];
-            }
-            ''
-              cp -r --no-preserve=mode ${rustLib.src}/. .
-              cargo shear
-              touch $out
-            '';
+        # Unused dependencies. Reads the manifests and the vendored sources: no build.
+        cargo-shear = craneLib.mkCargoDerivation (
+          rustLib.commonArgs
+          // {
+            pnameSuffix = "-shear";
+            cargoArtifacts = null;
+            doInstallCargoArtifacts = false;
+            nativeBuildInputs = rustLib.commonArgs.nativeBuildInputs ++ [ pkgs.cargo-shear ];
+            buildPhaseCargoCommand = "cargo shear";
+            installPhaseCommand = "touch $out";
+          }
+        );
 
         cargo-fmt = craneLib.cargoFmt {
           inherit (rustLib) src;
