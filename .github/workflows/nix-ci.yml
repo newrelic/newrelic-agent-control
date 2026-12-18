@@ -92,3 +92,50 @@ jobs:
             echo "Dependency crates compiled again by cargo: $(grep -cE 'Compiling [^ ]+ v[0-9][^ ]*$' build.log || true)"
             echo "Dependency crates checked again by cargo: $(grep -cE 'Checking [^ ]+ v[0-9][^ ]*$' build.log || true)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Stage 3: the tests of the workspace from the nextest archive built in stage 2: no compilation.
+  # They run on the runner, not in the Nix sandbox, so none of the sandbox exclusions apply.
+  # Not covered: the doctests, the root-required, cgroup and OCI registry suites.
+  tests:
+    name: stage 3 tests from the archive
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NEXTEST_PROFILE: ci
+      TEST_MACHINE_ID_PATH: /tmp/machine-id
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1.1.0
+        with:
+          # renovate: datasource=github-tags depName=NixOS/nix
+          installer-version: 2.36.1
+
+      - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+        with:
+          version: v3.1.0
+          upstream-cache-filter: true
+
+
+      - name: Fetch the archive
+        id: archive
+        run: echo "path=$(nix build .#nextest-archive --no-link --print-out-paths)/archive.tar.zst" >> "$GITHUB_OUTPUT"
+
+      - name: Run the tests
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: |
+          echo testing-machine-id > /tmp/machine-id
+          run() {
+            echo "::group::$1"
+            shift
+            nix develop .#dev -c cargo nextest run --archive-file "$ARCHIVE" --workspace-remap . "$@"
+            echo "::endgroup::"
+          }
+          run "workspace crates except agent-control, cgroup-tracker and job-object" \
+            -E 'not (package(newrelic_agent_control) | package(cgroup-tracker) | package(job-object))' --run-ignored all
+          run "cgroup-tracker unit tests" -E 'package(cgroup-tracker) & kind(lib)'
+          run "agent-control lib" -E 'package(newrelic_agent_control) & kind(lib)'
+          run "agent-control integration tests" -E 'package(newrelic_agent_control) & binary(integration_tests)'
+          run "agent-control k8s unit tests" -E 'package(newrelic_agent_control)' -- --skip on_host
