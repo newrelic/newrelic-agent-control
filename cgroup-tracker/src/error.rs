@@ -17,21 +17,12 @@ pub enum CgroupTrackerError {
         #[source]
         source: std::io::Error,
     },
-    /// The cgroup path cannot be passed to the kernel.
-    #[error("invalid cgroup path '{path}': {source}")]
-    InvalidPath {
-        /// Offending path.
-        path: PathBuf,
-        /// Underlying error.
-        #[source]
-        source: std::ffi::NulError,
-    },
     /// Spawning the command inside the cgroup failed.
-    #[error("spawning '{program}' in cgroup '{path}': {source}")]
+    #[error("spawning '{program}' in a new cgroup under '{path}': {source}")]
     Spawn {
         /// Program that could not be spawned.
         program: String,
-        /// Path of the cgroup involved.
+        /// Directory holding the cgroup the child creates, whose pid is unknown.
         path: PathBuf,
         /// Underlying I/O error.
         #[source]

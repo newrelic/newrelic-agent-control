@@ -48,7 +48,7 @@ pub fn platform_process_group_tracker(
 pub struct ProcessGroupTrackerError(String);
 
 /// What identifies the group of an executable: the agent and the executable. Trackers with named
-/// groups name them `<agent_id>_<exec_id>`, so they get the same group on every run.
+/// groups put `<agent_id>_<exec_id>` in their name, so a later run finds them again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupId {
     agent_id: AgentID,
@@ -82,7 +82,8 @@ impl GroupId {
     }
 }
 
-/// The name of the group, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
+/// The part of the name of a group that identifies it, for the trackers whose groups are named:
+/// `<agent_id>_<exec_id>`.
 impl fmt::Display for GroupId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}_{}", self.agent_id, self.exec_id)

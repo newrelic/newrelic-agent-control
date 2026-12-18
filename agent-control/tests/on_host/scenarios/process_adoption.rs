@@ -315,11 +315,18 @@ impl Drop for Scenario {
                 kill_processes(&find_processes_by_pattern(&format!("{agent_id} {marker}")));
             }
             #[cfg(target_family = "unix")]
-            if let Ok(tracker) = CgroupTracker::detect() {
-                for exec_id in &self.exec_ids {
-                    if let Ok(name) = CgroupName::try_from(format!("{agent_id}_{exec_id}")) {
-                        let _ = tracker.cgroup(&name).kill_and_remove();
-                    }
+            if let Ok(tracker) = CgroupTracker::detect()
+                && let Ok(cgroups) = tracker.list()
+            {
+                let names: Vec<CgroupName> = self
+                    .exec_ids
+                    .iter()
+                    .filter_map(|exec_id| {
+                        CgroupName::try_from(format!("{agent_id}_{exec_id}")).ok()
+                    })
+                    .collect();
+                for (name, pid) in cgroups.iter().filter(|(name, _)| names.contains(name)) {
+                    let _ = tracker.cgroup(name, *pid).kill_and_remove();
                 }
             }
         }
