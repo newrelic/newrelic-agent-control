@@ -55,6 +55,11 @@ pub struct OhiAgentArgs {
     #[arg(long, ignore_case = true)]
     pub nr_region: Region,
 
+    /// Do not run the infrastructure agent next to the agent under test. Use it for agents that do not
+    /// need the infra agent as a host (e.g. nrdot)
+    #[arg(long)]
+    pub without_infra_agent: bool,
+
     /// Agent versions resolved by the `agent-versions` action (its `json` output)
     #[arg(long, env = "AGENT_METADATA")]
     pub agent_metadata: AgentMetadataSet,
