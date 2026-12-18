@@ -30,9 +30,12 @@ impl OnHostHealthCheckers {
     ///
     /// Returns `Ok(None)` when the list is empty: health reporting is then disabled for the
     /// sub-agent. Returns `Err` only when a specific checker (e.g. `Http`) fails to initialize.
+    ///
+    /// `http_client` is only needed by `Http` checks. Building one loads the platform's CA bundle,
+    /// so callers should only provide it when such a check is declared.
     pub(crate) fn try_new(
         exec_health_consumer: EventConsumer<(String, HealthWithStartTime)>,
-        http_client: HttpClient,
+        http_client: Option<HttpClient>,
         checks: &[OnHostHealthCheckDefinition],
         start_time: StartTime,
     ) -> Result<Option<Self>, HealthCheckerError> {
@@ -57,8 +60,13 @@ impl OnHostHealthCheckers {
                     }
                 }
                 OnHostHealthCheckDefinition::Http(http_config) => {
+                    let http_client = http_client.clone().ok_or_else(|| {
+                        HealthCheckerError::Generic(
+                            "an http health check needs an http client".to_string(),
+                        )
+                    })?;
                     health_checkers.push(OnHostHealthChecker::Http(HttpHealthChecker::new(
-                        http_client.clone(),
+                        http_client,
                         http_config.clone(),
                         start_time,
                     )?));
@@ -343,16 +351,40 @@ status_time_unix_nano: 1725444001
     #[test]
     fn try_new_returns_none_for_empty_checks() {
         let (_publisher, consumer) = pub_sub();
-        let http_client = HttpClient::new(HttpConfig::new(
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            ProxyConfig::default(),
-        ))
-        .unwrap();
 
-        let result =
-            OnHostHealthCheckers::try_new(consumer, http_client, &[], StartTime::now()).unwrap();
+        let result = OnHostHealthCheckers::try_new(consumer, None, &[], StartTime::now()).unwrap();
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn try_new_builds_process_and_file_checks_without_an_http_client() {
+        let (_publisher, consumer) = pub_sub();
+        let checks = vec![
+            OnHostHealthCheckDefinition::Process,
+            OnHostHealthCheckDefinition::File(FileHealth {
+                path: "/tmp/health.yaml".to_string(),
+            }),
+        ];
+
+        let result = OnHostHealthCheckers::try_new(consumer, None, &checks, StartTime::now())
+            .unwrap()
+            .expect("should build");
+        assert_eq!(result.health_checkers.len(), 2);
+    }
+
+    #[test]
+    fn try_new_fails_on_an_http_check_without_an_http_client() {
+        let (_publisher, consumer) = pub_sub();
+        let checks = vec![OnHostHealthCheckDefinition::Http(HttpHealth {
+            host: HttpHost::from("127.0.0.1".to_string()),
+            path: HttpPath::from("/healthz".to_string()),
+            port: HttpPort::from(8080u16),
+            headers: HashMap::new(),
+            healthy_status_codes: vec![],
+        })];
+
+        let result = OnHostHealthCheckers::try_new(consumer, None, &checks, StartTime::now());
+        assert!(result.is_err());
     }
 
     #[test]
@@ -382,7 +414,7 @@ status_time_unix_nano: 1725444001
         ];
 
         let result =
-            OnHostHealthCheckers::try_new(consumer, http_client, &checks, StartTime::now())
+            OnHostHealthCheckers::try_new(consumer, Some(http_client), &checks, StartTime::now())
                 .unwrap()
                 .expect("should build");
 
