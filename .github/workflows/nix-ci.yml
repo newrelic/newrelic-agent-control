@@ -2,6 +2,11 @@ name: Nix CI
 
 on:
   pull_request:
+  # Pushes to these branches seed the Nix cache in their own scope. GitHub only lets a pull request
+  # restore caches written by its base branch or the default branch, so without this a PR would
+  # start from an empty Nix store.
+  push:
+    branches: [main, build/nix-ci]
   workflow_dispatch:
 
 permissions:
