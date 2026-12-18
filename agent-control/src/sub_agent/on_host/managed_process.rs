@@ -104,13 +104,17 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
             }
-            None => Self::spawn_in_new_group(
-                process_group_tracker,
-                &group_id,
-                agent_id,
-                executable,
-                maybe_log_dir,
-            ),
+            None => {
+                let command = Self::executable_command(executable, maybe_log_dir)?;
+                Self::spawn(
+                    process_group_tracker,
+                    &group_id,
+                    agent_id,
+                    executable.shutdown_timeout,
+                    command,
+                )
+                .map(|(process, _)| process)
+            }
         }
     }
 
@@ -187,13 +191,12 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         })
     }
 
-    fn spawn_in_new_group<T: ProcessGroupTracker<Group = G>>(
-        process_group_tracker: &T,
-        group_id: &GroupId,
-        agent_id: &AgentID,
+    /// The command that runs `executable`, with its output going to the log files in
+    /// `maybe_log_dir`.
+    fn executable_command(
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
-    ) -> Result<Self, CommandError> {
+    ) -> Result<Command, CommandError> {
         let (stdout, stderr) = std_streams(&maybe_log_dir)?;
         let mut command = Command::new(&executable.bin);
         command
@@ -201,19 +204,12 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             .envs(&executable.env)
             .stdout(stdout)
             .stderr(stderr);
-        Self::spawn_command(
-            process_group_tracker,
-            group_id,
-            agent_id,
-            executable.shutdown_timeout,
-            command,
-        )
-        .map(|(process, _)| process)
+        Ok(command)
     }
 
     /// Starts `command` in a new group and supervises it. The `Child` is returned to let the
     /// caller take what it needs from it, as its streams, before dropping it.
-    fn spawn_command<T: ProcessGroupTracker<Group = G>>(
+    fn spawn<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
         group_id: &GroupId,
         agent_id: &AgentID,

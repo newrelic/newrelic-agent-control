@@ -100,6 +100,10 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
 
     /// Creates a new group for the executable and starts the command as its first member. If the
     /// command fails to start, the group is removed before returning the error.
+    ///
+    /// On Unix the command also leads a new OS process group, so its process group id equals its
+    /// pid: signaling `-pid` reaches it and everything it spawns. Implementations must keep this,
+    /// as it is what [`TrackedProcessGroup::try_adopt`] relies on to tell the main process apart.
     fn spawn_process_in_new_group(
         &self,
         id: &GroupId,

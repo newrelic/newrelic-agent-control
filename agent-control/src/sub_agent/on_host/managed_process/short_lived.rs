@@ -7,7 +7,8 @@ use crate::sub_agent::on_host::process_group_tracker::{
     GroupId, ProcessGroupTracker, TrackedProcessGroup,
 };
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// The piped output streams of a [`ShortLivedProcess`].
 pub struct PipedOutput {
@@ -31,7 +32,7 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
     ) -> Result<(Self, PipedOutput), CommandError> {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         // The shutdown timeout is only used by the graceful shutdown, which this type lacks.
-        let (process, mut child) = SupervisedProcess::spawn_command(
+        let (process, mut child) = SupervisedProcess::spawn(
             process_group_tracker,
             group_id,
             agent_id,
@@ -51,6 +52,31 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         match self.0.try_wait() {
             ProcessState::Exited(exit) => ProcessState::Exited(exit),
             ProcessState::Running(process) => ProcessState::Running(Self(process)),
+        }
+    }
+
+    /// Waits for the process to exit for at most `timeout`, checking it every `poll_interval`:
+    /// `Some` with how it ended, or `None` if the time ran out, in which case the process and
+    /// everything it spawned were killed.
+    pub fn wait_timeout(
+        self,
+        timeout: Duration,
+        poll_interval: Duration,
+    ) -> Result<Option<ProcessExit>, CommandError> {
+        let deadline = Instant::now() + timeout;
+        let mut process = self;
+        loop {
+            match process.try_wait() {
+                ProcessState::Exited(exit) => return Ok(Some(exit)),
+                ProcessState::Running(running) => {
+                    if Instant::now() >= deadline {
+                        running.force_kill()?;
+                        return Ok(None);
+                    }
+                    thread::sleep(poll_interval);
+                    process = running;
+                }
+            }
         }
     }
 
