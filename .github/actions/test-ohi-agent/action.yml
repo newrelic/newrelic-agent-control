@@ -58,7 +58,10 @@ runs:
       with:
         cargo-toml: ${{ env.AC_REPO_ROOT }}/Cargo.toml
 
+    # Only the infrastructure agent versions come from Instrumentation Metadata. Skipping the load keeps callers
+    # that opt out of the infra agent from needing access to the snapshot artifact of the Agent Control repository.
     - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@4d44c5b4c0983e13615f4be6df3f07056f657c8f # main
+      if: inputs.infra-agent != 'false'
       id: agent-versions
 
     - name: Build the e2e-runner
@@ -79,7 +82,7 @@ runs:
         PACKAGE_FILE: ${{ inputs.package-file }}
         CONFIG_FILE: ${{ inputs.config-file }}
         NRQL_ASSERTION: ${{ inputs.nrql-assertion }}
-        AGENT_METADATA: ${{ steps.agent-versions.outputs.json }}
+        AGENT_METADATA: ${{ steps.agent-versions.outputs.json || '[]' }}
       run: |
         extra_args=()
         if [ "$INFRA_AGENT" = "false" ]; then extra_args+=(--without-infra-agent); fi
@@ -109,7 +112,7 @@ runs:
         PACKAGE_FILE: ${{ inputs.package-file }}
         CONFIG_FILE: ${{ inputs.config-file }}
         NRQL_ASSERTION: ${{ inputs.nrql-assertion }}
-        AGENT_METADATA: ${{ steps.agent-versions.outputs.json }}
+        AGENT_METADATA: ${{ steps.agent-versions.outputs.json || '[]' }}
       run: |
         extra_args=()
         if [ "$INFRA_AGENT" = "false" ]; then extra_args+=(--without-infra-agent); fi
