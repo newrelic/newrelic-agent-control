@@ -10,7 +10,7 @@ pub use replacer::{BinaryReplacer, ReplaceError};
 
 /// File extension appended to the original binary's name when a backup copy is created
 /// (e.g. `agent-control.bak`). Backups are not removed automatically.
-pub const BACKUP_SUFFIX: &str = "bak";
+pub use ::fs::file::replacer::BACKUP_SUFFIX;
 
 /// Trait for platform-agnostic binary self-replacement.
 pub trait SelfReplacer {

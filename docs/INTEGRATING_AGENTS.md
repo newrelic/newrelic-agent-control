@@ -493,7 +493,7 @@ logging.d/
 | `text`           | *        | —       | Inline file body. May reference `${nr-var:…}` / `${nr-sub:…}`. Mutually exclusive with `copy_from_file`.         |
 | `copy_from_file` | *        | —       | Path of a source file whose bytes are copied into this entry (e.g. a binary from a package dir). Mutually exclusive with `text`. |
 
-*Exactly one of `text` or `copy_from_file` is required. `copy_from_file` copies the source byte-for-byte, preserving its permissions (e.g. the executable bit on Unix), and its source must resolve to a path within `${nr-sub:remote_dir}`.
+*Exactly one of `text` or `copy_from_file` is required. `copy_from_file` copies the source byte-for-byte, preserving its permissions (e.g. the executable bit on Unix), and its source must resolve to a path within `${nr-sub:remote_dir}`. An existing destination is replaced (the copy is staged next to it and renamed over it) rather than overwritten in place, so it can be the binary of a running process. Replacing the file does not restart that process.
 
 **`dir`** — an explicitly declared directory. Its children, if any, live under `entries:`.
 
@@ -544,6 +544,8 @@ shared_filesystem:
         kind: file
         copy_from_file: ${nr-sub:packages.nri-redis.dir}/nri-redis
 ```
+
+> **Restarting an integration after a binary update.** Replacing a binary does not restart the integration running it. In the case of the infrastructure agent, it restarts an integration when its config file is written, and Agent Control writes every declared file on each apply, even if its content is unchanged. Entries are written in alphabetical order, so to achieve that behavior, we declare the config under a name that sorts after the binary's (e.g. `infra-agent-ohi-binaries` before `infra-agent-ohi-configs`): the config is then rewritten right after the new binary is in place.
 
 > **Cleanup.** When a sub-agent is uninstalled, Agent Control removes the shared paths it declares: `kind: file` entries and whole `dir_content_from_map` directories. A `kind: dir` is treated as a co-owned drop-zone shared with other agents and is never removed. Files left behind by an agent that was removed while Agent Control was stopped are reclaimed at the next startup.
 
