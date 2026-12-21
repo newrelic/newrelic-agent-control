@@ -162,23 +162,21 @@ Limitations while this is experimental:
   Job Objects left behind: it skips them with a warning, so their processes keep running next to the new ones.
 - The flag only decides what Agent Control does when it stops. It cannot prevent a service manager from killing the
   processes afterwards.
-- On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own (it fails to
-  start if the host cannot create cgroups). The cgroup is removed, with everything left in it, when the executable
-  ends, is restarted or its sub-agent is stopped, but not when Agent Control exits.
+- On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own, named
+  `<agent_id>_<exec_id>_<pid>` after its main process (it fails to start if the host cannot create cgroups). The
+  cgroup is removed, with everything left in it, when the executable ends, is restarted or its sub-agent is stopped,
+  but not when Agent Control exits.
 - At startup, Agent Control also removes what the flag left behind for agents that are no longer in the configuration
   (the cgroups on Linux, the Job Objects on Windows). When it starts the executables of a sub-agent, it removes the
   groups left for executables that sub-agent no longer declares, whether they hold processes or not.
-- When a new Agent Control instance starts an executable whose cgroup still has its main process (the first member
-  that leads its own process group), it adopts that process instead of starting another: it is supervised and stopped
-  like any other. It is not a child of the new instance, so its exit status is unknown and its exit is handled as a
-  failure (unhealthy report and restart policy). If the cgroup has members but no main process, they are killed and
-  the executable is started from scratch.
+- When a new Agent Control instance starts an executable whose cgroup still has its main process (the member the
+  cgroup is named after, still leading its own process group), it adopts that process instead of starting another: it
+  is supervised and stopped like any other. It is not a child of the new instance, so its exit status is unknown and
+  its exit is handled as a failure (unhealthy report and restart policy). A cgroup whose main process is gone is
+  killed with whatever is left in it, and the executable is started from scratch. If several cgroups of the
+  executable are left, they are all killed and the executable is started from scratch.
 - An adopted process keeps the definition it was started with: if the executable (binary, arguments or environment)
   changes while Agent Control is stopped, the new definition takes effect when the process restarts.
-- Known limitation, to be fixed in a follow-up: a descendant that leads a process group of its own (for example one
-  that calls `setsid`) is mistaken for the main process. If the main process dies while such a descendant survives,
-  the executable is adopted as running although its main process is gone. Which of several matching members is chosen
-  is not guaranteed.
 
 ### Kubernetes
 

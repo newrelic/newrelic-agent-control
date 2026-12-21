@@ -1,6 +1,6 @@
 //! Helpers for the cgroupfs tests.
 
-use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion, PidCgroupPrefix};
+use cgroup_tracker::{CgroupHandle, CgroupName, CgroupTracker, CgroupVersion};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,11 +15,11 @@ static BASE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Cgroup base private to a single test, so tests can run in parallel.
 ///
-/// On drop, every cgroup handed out by [TestBase::cgroup] is killed and removed, so a failing test
-/// doesn't leave processes behind.
+/// On drop, every cgroup spawned through [TestBase::spawn_command] is killed
+/// and removed, so a failing test doesn't leave processes behind.
 pub struct TestBase {
     tracker: CgroupTracker,
-    names: RefCell<Vec<CgroupName>>,
+    cgroups: RefCell<Vec<(CgroupName, u32)>>,
 }
 
 impl TestBase {
@@ -34,7 +34,7 @@ impl TestBase {
         );
         Self {
             tracker: CgroupTracker::from_parts(detected.base().join(unique), detected.version()),
-            names: RefCell::default(),
+            cgroups: RefCell::default(),
         }
     }
 
@@ -42,40 +42,13 @@ impl TestBase {
         &self.tracker
     }
 
-    /// Returns a cgroup name that is cleaned up when the base is dropped.
-    pub fn cgroup(&self, name: &str) -> CgroupName {
+    /// Spawns `command` in a new cgroup `name`, which is cleaned up when the base is dropped.
+    /// Returns the name and the child, whose pid completes the cgroup.
+    pub fn spawn_command(&self, name: &str, command: Command) -> (CgroupName, Child) {
         let name = CgroupName::try_from(name).unwrap();
-        self.names.borrow_mut().push(name.clone());
-        name
-    }
-
-    /// Spawns `sh -c <script>` inside the cgroup.
-    pub fn spawn(&self, name: &CgroupName, script: &str) -> Child {
-        let (_cgroup, child) = self.tracker.spawn_in_new_cgroup(name, sh(script)).unwrap();
-        child
-    }
-
-    /// Spawns `command` in a cgroup named after its pid, which is cleaned up when the base is
-    /// dropped. Returns the child and the name of its cgroup.
-    pub fn spawn_named_after_pid(&self, prefix: &str, command: Command) -> (Child, CgroupName) {
-        let prefix = PidCgroupPrefix::try_from(prefix).unwrap();
-        let (child, name) = self
-            .tracker
-            .spawn_named_after_pid(&prefix, command)
-            .unwrap();
-        self.names.borrow_mut().push(name.clone());
-        (child, name)
-    }
-
-    /// Waits until the cgroup has exactly `count` members and returns them sorted.
-    pub fn wait_for_members(&self, name: &CgroupName, count: usize) -> Vec<i32> {
-        let mut members = Vec::new();
-        wait_until(&format!("{count} members in cgroup {name}"), || {
-            members = self.tracker.cgroup(name).members().unwrap();
-            members.len() == count
-        });
-        members.sort_unstable();
-        members
+        let (_, child) = self.tracker.spawn_in_new_cgroup(&name, command).unwrap();
+        self.cgroups.borrow_mut().push((name.clone(), child.id()));
+        (name, child)
     }
 
     /// Whether the process belongs to the cgroup at `path`.
@@ -112,9 +85,9 @@ impl TestBase {
 
 impl Drop for TestBase {
     fn drop(&mut self) {
-        for name in self.names.take() {
-            if let Err(err) = self.tracker.cgroup(&name).kill_and_remove() {
-                eprintln!("cleaning up cgroup {name}: {err}");
+        for (name, pid) in self.cgroups.take() {
+            if let Err(err) = self.tracker.cgroup(&name, pid).kill_and_remove() {
+                eprintln!("cleaning up cgroup {name} of {pid}: {err}");
             }
         }
         if let Err(err) = fs::remove_dir(self.tracker.base())
@@ -123,6 +96,20 @@ impl Drop for TestBase {
             eprintln!("removing {}: {err}", self.tracker.base().display());
         }
     }
+}
+
+/// Waits until the cgroup has exactly `count` members and returns them sorted.
+pub fn wait_for_members(cgroup: &CgroupHandle, count: usize) -> Vec<i32> {
+    let mut members = Vec::new();
+    wait_until(
+        &format!("{count} members in cgroup {}", cgroup.path().display()),
+        || {
+            members = cgroup.members().unwrap();
+            members.len() == count
+        },
+    );
+    members.sort_unstable();
+    members
 }
 
 /// `sh -c <script>` with its stdio detached.
