@@ -780,4 +780,23 @@ mod adoption {
 
         assert_processes_unchanged(&[(&pattern, &pid)]);
     }
+
+    #[rstest]
+    #[case::blank_line("used_variable: value\n\nunused_variable: one\n")]
+    #[case::whitespace("used_variable:   value  \n   \nunused_variable:\tone\t\n")]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_adopted_when_the_local_config_only_changed_its_formatting(
+        #[case] reformatted_config: &str,
+    ) {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+
+        scenario.change_local_config(reformatted_config);
+        scenario.start_agent_control();
+
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+    }
 }
