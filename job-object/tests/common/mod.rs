@@ -3,7 +3,8 @@
 #![allow(dead_code)]
 
 use job_object::{
-    DELETE, JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
+    DELETE, JobHandle, JobName, JobNamePrefix, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE,
+    enable_privilege,
 };
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
@@ -155,11 +156,29 @@ impl TestJobName {
 
     /// Like [TestJobName::new], with `suffix` added to the name, e.g. the pid of a process.
     pub fn with_suffix(suffix: &str) -> Self {
-        enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
-            "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
-        );
+        enable_permanent_privilege();
         Self(unique_job_name_with(suffix))
     }
+
+    /// The name [PermanentJobObject::new_with_spawned_process] gives the job of the process `pid`
+    /// it started with `prefix`, see [unique_job_name_prefix].
+    pub fn with_pid(prefix: &JobNamePrefix, pid: u32) -> Self {
+        Self(JobName::with_pid(prefix, pid))
+    }
+}
+
+/// Prefix unique to each call, like [unique_job_name], for the jobs that
+/// [PermanentJobObject::new_with_spawned_process] names after the pid of their process. Wrap the
+/// resulting name in [TestJobName::with_pid] to remove the job on drop.
+pub fn unique_job_name_prefix() -> JobNamePrefix {
+    enable_permanent_privilege();
+    JobNamePrefix::try_from(unique_job_name().as_ref()).unwrap()
+}
+
+fn enable_permanent_privilege() {
+    enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
+        "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
+    );
 }
 
 impl Deref for TestJobName {
