@@ -152,7 +152,8 @@ impl TrackedProcessGroup for UnixProcessGroup {
             UnixGroupKind::Passthrough => Err(ProcessGroupTrackerError(
                 "leader is not supported by passthrough groups".to_string(),
             )),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.is_leader(pid),
+            // Only the main process, the one the cgroup is named after, can be the leader.
+            UnixGroupKind::Cgroup(cgroup) => Ok(pid == cgroup.pid && cgroup.main_process_runs()?),
         }
     }
 }
@@ -176,23 +177,20 @@ impl Cgroup {
 
     /// The main process, the one the cgroup is named after, while it is still running.
     fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-        Ok(self.is_leader(self.pid)?.then_some(self.pid))
+        Ok(self.main_process_runs()?.then_some(self.pid))
     }
 
-    /// Whether `pid` is the main process and still runs as it. A member of the cgroup can't be an
-    /// unrelated process that reused the pid, and `spawn_process_in_new_group` makes the main
-    /// process lead its own process group, which a descendant reusing the pid only does if it
-    /// starts a group of its own.
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-        if pid != self.pid {
-            return Ok(false);
-        }
+    /// Whether the main process is still a member and runs as such. A member of the cgroup can't
+    /// be an unrelated process that reused the pid, and `spawn_process_in_new_group` makes the
+    /// main process lead its own process group, which a descendant reusing the pid only does if
+    /// it starts a group of its own.
+    fn main_process_runs(&self) -> Result<bool, ProcessGroupTrackerError> {
         let members = self
             .tracker
             .cgroup(&self.name, self.pid)
             .members()
             .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-        let pid = pid as i32;
+        let pid = self.pid as i32;
         if !members.contains(&pid) {
             return Ok(false);
         }
@@ -496,6 +494,13 @@ mod tests {
         stop(descendant);
     }
 
+    fn group_of(cgroup: Cgroup) -> UnixProcessGroup {
+        UnixProcessGroup {
+            prefix: group_prefix("exec-b"),
+            kind: UnixGroupKind::Cgroup(cgroup),
+        }
+    }
+
     #[test]
     fn is_leader_is_true_for_the_main_process_that_leads_its_process_group() {
         let dir = TempDir::new().unwrap();
@@ -503,7 +508,7 @@ mod tests {
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[child.id()]);
 
-        assert!(cgroup.is_leader(child.id()).unwrap());
+        assert!(group_of(cgroup).is_leader(child.id()).unwrap());
         stop(child);
     }
 
@@ -514,19 +519,19 @@ mod tests {
         let cgroup = cgroup_of(&dir, main.id());
         set_members(&cgroup, &[main.id(), other.id()]);
 
-        assert!(!cgroup.is_leader(other.id()).unwrap());
+        assert!(!group_of(cgroup).is_leader(other.id()).unwrap());
         stop(main);
         stop(other);
     }
 
     #[test]
-    fn is_leader_is_false_when_the_process_is_not_a_member() {
+    fn is_leader_is_false_when_the_main_process_is_not_a_member() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[]);
 
-        assert!(!cgroup.is_leader(child.id()).unwrap());
+        assert!(!group_of(cgroup).is_leader(child.id()).unwrap());
         stop(child);
     }
 
