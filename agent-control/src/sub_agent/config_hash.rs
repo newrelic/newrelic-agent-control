@@ -24,8 +24,12 @@ impl ConfigHash {
     pub fn new(values: &YAMLConfig, agent_type_id: &AgentTypeID) -> Self {
         let mut context = Context::new(&SHA256);
         context.update(agent_type_id.to_string().as_bytes());
+
+        let sorted: BTreeMap<&String, &serde_json::Value> = values.iter().collect();
         context.update(
-            serde_json::to_string(&BTreeMap::from(values.clone()))
+            serde_json::to_string(&sorted)
+                // Serialization cannot fail, as we are serializing the data
+                // from a YAMLConfig, which is already parsed and valid.
                 .unwrap_or_default()
                 .as_bytes(),
         );

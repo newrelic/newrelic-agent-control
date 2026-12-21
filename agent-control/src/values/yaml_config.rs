@@ -10,7 +10,7 @@ use opamp_client::opamp::proto::AgentCapabilities;
 use opamp_client::operation::capabilities::Capabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use thiserror::Error;
 
 /// The YAMLConfig represent any YAML config that the AgentControl can read and store.
@@ -22,6 +22,10 @@ impl YAMLConfig {
     /// Returns true if the YAMLConfig is empty.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter()
     }
 
     /// Removes a key from the YAMLConfig returning it if it exists.
@@ -222,12 +226,6 @@ impl Templateable for HashMap<String, serde_json::Value> {
 impl From<YAMLConfig> for HashMap<String, serde_json::Value> {
     fn from(values: YAMLConfig) -> Self {
         values.0
-    }
-}
-
-impl From<YAMLConfig> for BTreeMap<String, serde_json::Value> {
-    fn from(values: YAMLConfig) -> Self {
-        BTreeMap::from_iter(values.0)
     }
 }
 
