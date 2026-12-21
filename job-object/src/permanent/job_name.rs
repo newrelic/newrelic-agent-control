@@ -128,7 +128,8 @@ impl Display for JobName {
 }
 
 /// Prefix of the name of the job of a spawned process, which [JobName::with_pid] completes with
-/// the pid. It follows the rules of a [JobName], but is at most [`PREFIX_MAX_LEN`] long.
+/// the pid. It follows the rules of a [JobName], but is short enough for the name built with any
+/// pid to be a valid [JobName].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobNamePrefix(String);
 
