@@ -127,10 +127,6 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// returning its pid together with the group. Only a single group is adopted: nothing tells
     /// which one of several groups runs the executable. Every group that is not adopted is killed,
     /// and `None` is returned when none is.
-    // TODO: the Job Objects on Windows are also named after the pid of the process, so several
-    // groups can exist, and killing all of them restarts the executable: decide which one to
-    // adopt. The cgroups on Linux are named after the agent and the executable alone, so there is
-    // at most one.
     fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
         group_prefix: &GroupPrefix,
