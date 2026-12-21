@@ -522,6 +522,7 @@ mod adoption {
     use super::*;
     use nix::sys::wait::waitpid;
     use nix::unistd::Pid;
+    use rstest::rstest;
 
     /// Waits until the only process matching the pattern is not `old_pid`, and returns its PID.
     fn wait_for_replacement(pattern: &str, old_pid: &str) -> String {
@@ -695,9 +696,14 @@ mod adoption {
         wait_for_no_process(&old_pattern);
     }
 
-    #[test]
+    #[rstest]
+    #[case::used_value_changed("used_variable: another-value\nunused_variable: one")]
+    #[case::unused_value_changed("used_variable: value\nunused_variable: two")]
+    #[case::undefined_value_added("used_variable: value\nunused_variable: one\nundefined: 1")]
     #[ignore = "run by the detached-processes integration target"]
-    fn test_process_is_replaced_when_a_used_value_changed_while_agent_control_was_stopped() {
+    fn test_process_is_replaced_when_the_local_config_changed_while_agent_control_was_stopped(
+        #[case] changed_config: &str,
+    ) {
         let mut scenario = Scenario::new(&[Executable::sleeping()]);
         let pattern = scenario.pattern();
         scenario.start_agent_control();
@@ -705,7 +711,7 @@ mod adoption {
         scenario.stop_agent_control();
         assert_processes_unchanged(&[(&pattern, &pid)]);
 
-        scenario.change_local_config("used_variable: another-value\nunused_variable: one");
+        scenario.change_local_config(changed_config);
         scenario.start_agent_control();
 
         wait_for_replacement(&pattern, &pid);
@@ -713,31 +719,14 @@ mod adoption {
 
     #[test]
     #[ignore = "run by the detached-processes integration target"]
-    fn test_process_is_replaced_when_an_unused_value_changed_while_agent_control_was_stopped() {
-        let mut scenario = Scenario::new(&[Executable::sleeping()]);
-        let pattern = scenario.pattern();
-        scenario.start_agent_control();
-        let pid = wait_for_single_process(&pattern);
-        scenario.stop_agent_control();
-        assert_processes_unchanged(&[(&pattern, &pid)]);
-
-        scenario.change_local_config("used_variable: value\nunused_variable: two");
-        scenario.start_agent_control();
-
-        wait_for_replacement(&pattern, &pid);
-    }
-
-    #[test]
-    #[ignore = "run by the detached-processes integration target"]
-    fn test_process_is_replaced_when_an_undefined_value_was_added_while_agent_control_was_stopped()
-    {
+    fn test_process_is_replaced_when_a_remote_config_with_other_values_was_applied() {
         let mut scenario = Scenario::new(&[Executable::sleeping()]);
         let pattern = scenario.pattern();
         scenario.start_agent_control();
         let pid = wait_for_single_process(&pattern);
         scenario.stop_agent_control();
 
-        scenario.change_local_config("used_variable: value\nunused_variable: one\nundefined: 1");
+        scenario.store_remote_config("used_variable: remote-value\nunused_variable: one");
         scenario.start_agent_control();
 
         wait_for_replacement(&pattern, &pid);
@@ -756,21 +745,6 @@ mod adoption {
         scenario.start_agent_control();
 
         assert_processes_unchanged(&[(&pattern, &pid)]);
-    }
-
-    #[test]
-    #[ignore = "run by the detached-processes integration target"]
-    fn test_process_is_replaced_when_a_remote_config_with_other_values_was_applied() {
-        let mut scenario = Scenario::new(&[Executable::sleeping()]);
-        let pattern = scenario.pattern();
-        scenario.start_agent_control();
-        let pid = wait_for_single_process(&pattern);
-        scenario.stop_agent_control();
-
-        scenario.store_remote_config("used_variable: remote-value\nunused_variable: one");
-        scenario.start_agent_control();
-
-        wait_for_replacement(&pattern, &pid);
     }
 
     #[test]
