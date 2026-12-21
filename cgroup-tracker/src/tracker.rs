@@ -313,10 +313,6 @@ impl CgroupHandle<'_> {
                 attempts: MAX_KILL_ATTEMPTS,
             });
         }
-        // Best effort: the shared root cgroup is only removed once no other cgroup is left in it.
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir(parent);
-        }
         Ok(())
     }
 
@@ -516,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_and_remove_deletes_cgroup_and_empty_root_dir() {
+    fn kill_and_remove_deletes_cgroup_and_keeps_the_root_dir() {
         let (_dir, tracker) = tracker();
         let name = name("agent-exec");
         let cgroup = tracker.cgroup(&name, 1);
@@ -525,7 +521,7 @@ mod tests {
         cgroup.kill_and_remove().unwrap();
 
         assert!(!cgroup.path().exists());
-        assert!(!cgroup.path().parent().unwrap().exists());
+        assert!(cgroup.path().parent().unwrap().is_dir());
     }
 
     #[test]

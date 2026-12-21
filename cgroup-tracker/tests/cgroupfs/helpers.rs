@@ -1,7 +1,6 @@
 //! Helpers for the cgroupfs tests.
 
 use cgroup_tracker::{CgroupHandle, CgroupName, CgroupTracker, CgroupVersion};
-use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,11 +14,9 @@ static BASE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Cgroup base private to a single test, so tests can run in parallel.
 ///
-/// On drop, every cgroup spawned through [TestBase::spawn_command] is killed
-/// and removed, so a failing test doesn't leave processes behind.
+/// On drop, every cgroup of the base is killed and removed, so a failing test doesn't leave processes behind.
 pub struct TestBase {
     tracker: CgroupTracker,
-    cgroups: RefCell<Vec<(CgroupName, u32)>>,
 }
 
 impl TestBase {
@@ -34,7 +31,6 @@ impl TestBase {
         );
         Self {
             tracker: CgroupTracker::from_parts(detected.base().join(unique), detected.version()),
-            cgroups: RefCell::default(),
         }
     }
 
@@ -42,12 +38,11 @@ impl TestBase {
         &self.tracker
     }
 
-    /// Spawns `command` in a new cgroup `name`, which is cleaned up when the base is dropped.
+    /// Spawns `command` in a new cgroup `name`, cleaned up when the base is dropped.
     /// Returns the name and the child, whose pid completes the cgroup.
     pub fn spawn_command(&self, name: &str, command: Command) -> (CgroupName, Child) {
         let name = CgroupName::try_from(name).unwrap();
         let (_, child) = self.tracker.spawn_in_new_cgroup(&name, command).unwrap();
-        self.cgroups.borrow_mut().push((name.clone(), child.id()));
         (name, child)
     }
 
@@ -85,10 +80,18 @@ impl TestBase {
 
 impl Drop for TestBase {
     fn drop(&mut self) {
-        for (name, pid) in self.cgroups.take() {
+        // Sweeps every cgroup of the base, however it was spawned.
+        for (name, pid) in self.tracker.list().unwrap_or_default() {
             if let Err(err) = self.tracker.cgroup(&name, pid).kill_and_remove() {
                 eprintln!("cleaning up cgroup {name} of {pid}: {err}");
             }
+        }
+        // The tracker keeps its (empty) root cgroup, so remove it before the base.
+        let root = self.tracker.base().join("_nr-ac");
+        if let Err(err) = fs::remove_dir(&root)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("removing {}: {err}", root.display());
         }
         if let Err(err) = fs::remove_dir(self.tracker.base())
             && err.kind() != std::io::ErrorKind::NotFound

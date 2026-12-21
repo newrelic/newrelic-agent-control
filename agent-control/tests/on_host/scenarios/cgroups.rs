@@ -5,7 +5,8 @@
 //! Except for the first one they write to the cgroup filesystem, so they are ignored by default
 //! and need a delegated cgroup. Run them with
 //! `make -C agent-control test/onhost/detached-processes/integration`, which wraps the test binary
-//! in a delegated scope. They deliberately avoid the `_as_root` suffix:
+//! in a delegated scope. They share the cgroup root of the delegated scope, so they must not run in parallel
+//! (the target passes `--test-threads 1`). They deliberately avoid the `_as_root` suffix:
 //! the root test job has no delegated scope and writing cgroups there can confuse systemd.
 
 use crate::common::agent_control::{
@@ -20,10 +21,11 @@ use crate::common::util::unique_agent_id;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
-use cgroup_tracker::{CgroupName, CgroupTracker};
+use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
+use nix::unistd::{Pid, getpgid};
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,6 +254,10 @@ impl ExecutableCgroups {
             .trim()
             .parse()
             .unwrap();
+        // `$!` is printed before `setsid` runs, and adoption requires the process to lead its group.
+        wait_until("the leftover to lead its process group", || {
+            getpgid(Some(Pid::from_raw(pid as i32))).is_ok_and(|pgid| pgid.as_raw() == pid as i32)
+        });
         let path = self.tracker.cgroup(&self.name, pid).path();
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("cgroup.procs"), pid.to_string()).unwrap();
@@ -290,11 +296,23 @@ fn is_alive(pid: i32) -> bool {
     })
 }
 
+/// Path of the cgroup of the process in the hierarchy the tracker uses: the unified one on v2, or
+/// `name=systemd` on v1. A host may list several hierarchies in `/proc/<pid>/cgroup`.
 fn cgroup_of(pid: i32) -> String {
-    fs::read_to_string(format!("/proc/{pid}/cgroup"))
-        .unwrap()
-        .trim()
-        .to_string()
+    let controllers = match CgroupTracker::detect().unwrap().version() {
+        CgroupVersion::V2 => "",
+        CgroupVersion::V1 => "name=systemd",
+    };
+    let content = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ':');
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .find(|(_, c, _)| *c == controllers)
+        .map(|(_, _, path)| path.to_string())
+        .unwrap_or_else(|| panic!("no `{controllers}` hierarchy in:\n{content}"))
 }
 
 #[test]
