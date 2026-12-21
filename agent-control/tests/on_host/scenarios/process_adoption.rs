@@ -39,8 +39,6 @@ use std::time::Duration;
 #[cfg(target_family = "unix")]
 use tempfile::TempDir;
 
-/// The variables of the agent type. The executables run with the used one, and none uses the unused
-/// one.
 const VARIABLES_YAML: &str = r#"
 used_variable:
   description: "variable the executables run with"
@@ -54,7 +52,6 @@ unused_variable:
   default: "default"
 "#;
 
-/// The local config of the sub-agent, which sets both variables.
 const DEFAULT_LOCAL_CONFIG: &str = "used_variable: value\nunused_variable: one";
 
 const RESTART_POLICY_YAML: &str =
@@ -236,7 +233,6 @@ impl Scenario {
             .iter()
             .map(|arg| format!("    - \"{arg}\"\n"))
             .collect();
-        // The executable runs with the value of the used variable.
         let args = format!("{args}    - \"${{nr-var:used_variable}}\"\n");
         format!(
             "- id: {}\n  path: {path}\n  args:\n{args}  restart_policy:\n{RESTART_POLICY_YAML}",
@@ -297,7 +293,6 @@ impl Scenario {
         self.start_agent_control();
     }
 
-    /// Replaces the local config of the sub-agent, which takes effect when Agent Control starts.
     #[cfg(target_family = "unix")]
     fn change_local_config(&self, config: &str) {
         create_local_config(
@@ -307,8 +302,6 @@ impl Scenario {
         );
     }
 
-    /// Stores a remote config with the values as the last one Fleet Control applied, which a new
-    /// Agent Control runs the sub-agent with instead of the local config.
     #[cfg(target_family = "unix")]
     fn store_remote_config(&self, values: &str) {
         let values: String = values.lines().map(|line| format!("  {line}\n")).collect();
@@ -702,9 +695,6 @@ mod adoption {
         wait_for_no_process(&old_pattern);
     }
 
-    /// Given Agent Control left a sub-agent process running, when the value of a variable the
-    /// executable uses changes in the local config while Agent Control is stopped, then a new Agent
-    /// Control does not adopt the old process: it is terminated and a new one is started.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_replaced_when_a_used_value_changed_while_agent_control_was_stopped() {
@@ -721,10 +711,6 @@ mod adoption {
         wait_for_replacement(&pattern, &pid);
     }
 
-    /// Given Agent Control left a sub-agent process running, when the value of a variable no
-    /// executable uses changes in the local config while Agent Control is stopped, then a new Agent
-    /// Control still does not adopt the old process: the config hash covers the values and not what
-    /// they render to.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_replaced_when_an_unused_value_changed_while_agent_control_was_stopped() {
@@ -741,9 +727,6 @@ mod adoption {
         wait_for_replacement(&pattern, &pid);
     }
 
-    /// Given Agent Control left a sub-agent process running, when a value no variable defines is
-    /// added to the local config while Agent Control is stopped, then a new Agent Control does not
-    /// adopt the old process either.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_replaced_when_an_undefined_value_was_added_while_agent_control_was_stopped()
@@ -760,9 +743,6 @@ mod adoption {
         wait_for_replacement(&pattern, &pid);
     }
 
-    /// Given Agent Control left a sub-agent process running with the local config, when a remote
-    /// config with the same values was applied while Agent Control is stopped, then a new Agent
-    /// Control adopts the old process: where the values come from does not matter.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_adopted_when_a_remote_config_has_the_values_of_the_local_one() {
@@ -778,9 +758,6 @@ mod adoption {
         assert_processes_unchanged(&[(&pattern, &pid)]);
     }
 
-    /// Given Agent Control left a sub-agent process running with the local config, when a remote
-    /// config with other values was applied while Agent Control is stopped, then a new Agent
-    /// Control does not adopt the old process.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_replaced_when_a_remote_config_with_other_values_was_applied() {
@@ -796,9 +773,6 @@ mod adoption {
         wait_for_replacement(&pattern, &pid);
     }
 
-    /// Given Agent Control left a sub-agent process running with a remote config, when Agent
-    /// Control is stopped and the same remote config is stored with its values in another order,
-    /// then a new Agent Control adopts the old process.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_adopted_when_the_remote_values_are_in_another_order() {
@@ -815,9 +789,6 @@ mod adoption {
         assert_processes_unchanged(&[(&pattern, &pid)]);
     }
 
-    /// Given Agent Control left a sub-agent process running, when the values of the local config
-    /// are written in another order while Agent Control is stopped, then a new Agent Control adopts
-    /// the old process: they are the same values.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_process_is_adopted_when_the_values_are_in_another_order() {
