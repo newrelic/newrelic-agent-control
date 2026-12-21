@@ -47,15 +47,16 @@ pub fn platform_process_group_tracker(
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
 
-/// What identifies the group of an executable: the agent and the executable. Trackers with named
-/// groups name them `<agent_id>_<exec_id>`, so they get the same group on every run.
+/// The part of the identity of a group known before its process is spawned: the agent and the
+/// executable. Trackers with named groups start their names with it, `<agent_id>_<exec_id>`, so
+/// they get the same group on every run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupId {
+pub struct GroupPrefix {
     agent_id: AgentID,
     exec_id: ExecId,
 }
 
-impl GroupId {
+impl GroupPrefix {
     pub fn new(agent_id: &AgentID, exec_id: &ExecId) -> Self {
         Self {
             agent_id: agent_id.clone(),
@@ -71,10 +72,11 @@ impl GroupId {
         &self.exec_id
     }
 
-    /// The id of a group named `<agent_id>_<exec_id>`. Agent ids contain no `_`, so the first one
-    /// splits the name. A name that does not follow that format is not one of ours.
-    fn from_name(name: &str) -> Option<Self> {
-        let (agent_id, exec_id) = name.split_once('_')?;
+    /// Parses a prefix written as [fmt::Display] writes it, `<agent_id>_<exec_id>`. Agent ids
+    /// contain no `_`, so the first one splits it. A string that does not follow that format is
+    /// not one of ours.
+    fn parse(prefix: &str) -> Option<Self> {
+        let (agent_id, exec_id) = prefix.split_once('_')?;
         Some(Self {
             agent_id: AgentID::try_from(agent_id).ok()?,
             exec_id: ExecId::try_from(exec_id).ok()?,
@@ -82,8 +84,9 @@ impl GroupId {
     }
 }
 
-/// The name of the group, for the trackers whose groups are named: `<agent_id>_<exec_id>`.
-impl fmt::Display for GroupId {
+/// The prefix as it starts the name of a group, for the trackers whose groups are named:
+/// `<agent_id>_<exec_id>`.
+impl fmt::Display for GroupPrefix {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}_{}", self.agent_id, self.exec_id)
     }
@@ -106,23 +109,23 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
     /// as it is what [`TrackedProcessGroup::try_adopt`] relies on to tell the main process apart.
     fn spawn_process_in_new_group(
         &self,
-        id: &GroupId,
+        prefix: &GroupPrefix,
         command: Command,
     ) -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
 
     /// Gets the groups ever created with [`Self::spawn_process_in_new_group`] that still exist
-    /// and whose id `filter` accepts. Trackers whose groups cannot be found again return none. The
-    /// groups the filter rejects are never opened.
+    /// and whose prefix `filter` accepts. Trackers whose groups cannot be found again return none.
+    /// The groups the filter rejects are never opened.
     fn filter_tracked_groups(
         &self,
-        filter: impl Fn(&GroupId) -> bool,
+        filter: impl Fn(&GroupPrefix) -> bool,
     ) -> Result<Vec<Self::Group>, ProcessGroupTrackerError>;
 }
 
 /// The processes of one executable, kept together by the operating system.
 pub trait TrackedProcessGroup {
-    /// The agent and executable the group was created for.
-    fn id(&self) -> &GroupId;
+    /// The prefix of the group: the agent and executable it was created for.
+    fn prefix(&self) -> &GroupPrefix;
 
     /// Kills every member and removes the group.
     fn kill(self) -> Result<(), ProcessGroupTrackerError>;
@@ -146,12 +149,13 @@ pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
     agent_id: &AgentID,
     is_declared: impl Fn(&ExecId) -> bool,
 ) -> Result<(), ProcessGroupTrackerError> {
-    let stale_groups = tracker
-        .filter_tracked_groups(|id| id.agent_id() == agent_id && !is_declared(id.exec_id()))?;
+    let stale_groups = tracker.filter_tracked_groups(|prefix| {
+        prefix.agent_id() == agent_id && !is_declared(prefix.exec_id())
+    })?;
 
     for group in stale_groups {
-        // Cloned because `kill` consumes the group and the failure log still needs the id.
-        let exec_id = group.id().exec_id().clone();
+        // Cloned because `kill` consumes the group and the failure log still needs the exec id.
+        let exec_id = group.prefix().exec_id().clone();
         info!(%agent_id, %exec_id, "Killing the process group of an executable the agent no longer declares");
         if let Err(err) = group.kill() {
             warn!(%agent_id, %exec_id, %err, "Failed to kill a process group");
@@ -207,7 +211,7 @@ pub mod tests {
 
         fn spawn_process_in_new_group(
             &self,
-            _id: &GroupId,
+            _prefix: &GroupPrefix,
             _command: Command,
         ) -> Result<(Self::Group, Child), ProcessGroupTrackerError> {
             Err(ProcessGroupTrackerError("invalid name".to_string()))
@@ -215,7 +219,7 @@ pub mod tests {
 
         fn filter_tracked_groups(
             &self,
-            _filter: impl Fn(&GroupId) -> bool,
+            _filter: impl Fn(&GroupPrefix) -> bool,
         ) -> Result<Vec<Self::Group>, ProcessGroupTrackerError> {
             Ok(Vec::new())
         }
@@ -332,7 +336,7 @@ pub mod tests {
 
         fn spawn_process_in_new_group(
             &self,
-            id: &GroupId,
+            prefix: &GroupPrefix,
             mut command: Command,
         ) -> Result<(CountingProcessGroup, Child), ProcessGroupTrackerError> {
             #[cfg(target_family = "unix")]
@@ -342,23 +346,23 @@ pub mod tests {
                 .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
             let group = CountingProcessGroup {
                 tracker: self.clone(),
-                id: id.clone(),
+                prefix: prefix.clone(),
             };
             Ok((group, child))
         }
 
         fn filter_tracked_groups(
             &self,
-            filter: impl Fn(&GroupId) -> bool,
+            filter: impl Fn(&GroupPrefix) -> bool,
         ) -> Result<Vec<CountingProcessGroup>, ProcessGroupTrackerError> {
             Ok(self
                 .tracked_groups
                 .iter()
-                .map(|(agent_id, exec_id)| GroupId::new(agent_id, exec_id))
-                .filter(|id| filter(id))
-                .map(|id| CountingProcessGroup {
+                .map(|(agent_id, exec_id)| GroupPrefix::new(agent_id, exec_id))
+                .filter(|prefix| filter(prefix))
+                .map(|prefix| CountingProcessGroup {
                     tracker: self.clone(),
-                    id,
+                    prefix,
                 })
                 .collect())
         }
@@ -366,21 +370,20 @@ pub mod tests {
 
     pub struct CountingProcessGroup {
         tracker: CountingProcessGroupTracker,
-        id: GroupId,
+        prefix: GroupPrefix,
     }
 
     impl TrackedProcessGroup for CountingProcessGroup {
-        fn id(&self) -> &GroupId {
-            &self.id
+        fn prefix(&self) -> &GroupPrefix {
+            &self.prefix
         }
 
         fn kill(self) -> Result<(), ProcessGroupTrackerError> {
             self.tracker.kills.fetch_add(1, Ordering::SeqCst);
-            self.tracker
-                .killed_groups
-                .lock()
-                .unwrap()
-                .push((self.id.agent_id().clone(), self.id.exec_id().clone()));
+            self.tracker.killed_groups.lock().unwrap().push((
+                self.prefix.agent_id().clone(),
+                self.prefix.exec_id().clone(),
+            ));
             if self.tracker.kill_fails.load(Ordering::SeqCst) {
                 return Err(tracker_error("kill failed"));
             }
@@ -424,18 +427,18 @@ pub mod tests {
 
     #[test]
     fn a_group_name_gives_back_its_agent_and_executable() {
-        let id = GroupId::new(&agent("agent-a"), &exec("exec-1"));
+        let prefix = GroupPrefix::new(&agent("agent-a"), &exec("exec-1"));
 
-        assert_eq!(id.to_string(), "agent-a_exec-1");
-        assert_eq!(GroupId::from_name(&id.to_string()), Some(id));
+        assert_eq!(prefix.to_string(), "agent-a_exec-1");
+        assert_eq!(GroupPrefix::parse(&prefix.to_string()), Some(prefix));
     }
 
     #[test]
     fn names_that_are_not_ours_are_not_parsed() {
-        assert_eq!(GroupId::from_name("noseparator"), None);
-        assert_eq!(GroupId::from_name("agent-a_"), None);
-        assert_eq!(GroupId::from_name("_exec"), None);
-        assert_eq!(GroupId::from_name("agent-a_Not-Valid"), None);
+        assert_eq!(GroupPrefix::parse("noseparator"), None);
+        assert_eq!(GroupPrefix::parse("agent-a_"), None);
+        assert_eq!(GroupPrefix::parse("_exec"), None);
+        assert_eq!(GroupPrefix::parse("agent-a_Not-Valid"), None);
     }
 
     fn declared(ids: &[&str]) -> impl Fn(&ExecId) -> bool {
