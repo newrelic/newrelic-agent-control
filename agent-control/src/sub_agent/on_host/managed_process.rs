@@ -10,7 +10,7 @@ mod windows;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, ProcessGroupTracker, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, TrackedProcessGroup,
 };
 use spawned_process::{
     error::CommandError, executable_data::ExecutableData, log_files::std_streams,
@@ -98,8 +98,13 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         executable: &ExecutableData,
         maybe_log_dir: Option<PathBuf>,
     ) -> Result<Self, CommandError> {
-        let group_id = GroupId::new(agent_id, &executable.id);
-        match Self::adopt_previous_group(process_group_tracker, &group_id, agent_id, executable)? {
+        let group_prefix = GroupPrefix::new(agent_id, &executable.id);
+        match Self::adopt_previous_group(
+            process_group_tracker,
+            &group_prefix,
+            agent_id,
+            executable,
+        )? {
             Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
                 Self::new(pid, agent_id, executable.shutdown_timeout, group)
@@ -108,7 +113,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 let command = Self::executable_command(executable, maybe_log_dir)?;
                 Self::spawn(
                     process_group_tracker,
-                    &group_id,
+                    &group_prefix,
                     agent_id,
                     executable.shutdown_timeout,
                     command,
@@ -118,21 +123,21 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Adopts the process a previous run left in the group `group_id`, returning its pid together
-    /// with the group. Only a single group is adopted: nothing tells which one of several groups
-    /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
-    /// none is.
+    /// Adopts the process a previous run left in the group with the prefix `group_prefix`,
+    /// returning its pid together with the group. Only a single group is adopted: nothing tells
+    /// which one of several groups runs the executable. Every group that is not adopted is killed,
+    /// and `None` is returned when none is.
     // TODO: groups are named after the agent and the executable, so there is at most one. Once the
     // name also holds the pid of the process, several groups can exist, and killing all of them
     // restarts the executable: decide which one to adopt.
     fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
-        group_id: &GroupId,
+        group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         executable: &ExecutableData,
     ) -> Result<Option<(u32, G)>, CommandError> {
         let mut previous_groups = process_group_tracker
-            .filter_tracked_groups(|id| id == group_id)
+            .filter_tracked_groups(|prefix| prefix == group_prefix)
             .map_err(CommandError::Tracker)?;
 
         if previous_groups.len() > 1 {
@@ -211,14 +216,14 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// caller take what it needs from it, as its streams, before dropping it.
     fn spawn<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
-        group_id: &GroupId,
+        group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         shutdown_timeout: Duration,
         command: Command,
     ) -> Result<(Self, Child), CommandError> {
         // The tracker removes the new group itself when the spawn fails.
         let (group, child) = process_group_tracker
-            .spawn_process_in_new_group(group_id, command)
+            .spawn_process_in_new_group(group_prefix, command)
             .map_err(CommandError::Tracker)?;
         Self::new(child.id(), agent_id, shutdown_timeout, group).map(|process| (process, child))
     }

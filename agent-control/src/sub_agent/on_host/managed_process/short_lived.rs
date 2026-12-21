@@ -4,7 +4,7 @@ use super::spawned_process::error::CommandError;
 use super::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupId, ProcessGroupTracker, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, TrackedProcessGroup,
 };
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::thread;
@@ -26,7 +26,7 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
     /// Starts `command` in a new group of the tracker, returning its piped output streams.
     pub fn spawn<T: ProcessGroupTracker<Group = G>>(
         process_group_tracker: &T,
-        group_id: &GroupId,
+        group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         mut command: Command,
     ) -> Result<(Self, PipedOutput), CommandError> {
@@ -34,7 +34,7 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         // The shutdown timeout is only used by the graceful shutdown, which this type lacks.
         let (process, mut child) = SupervisedProcess::spawn(
             process_group_tracker,
-            group_id,
+            group_prefix,
             agent_id,
             Duration::ZERO,
             command,
