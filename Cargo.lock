@@ -3248,9 +3248,9 @@ dependencies = [
 
 [[package]]
 name = "oci-client"
-version = "0.19.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d22abccbc96480ebf1d78128974ee8b2c4af4643eaca25b2f72694b4bd352ac"
+checksum = "3084bc9129524aab3b4b4264959e83829eb526729797203c0115ffcbffdb581b"
 dependencies = [
  "base64 0.23.1",
  "bytes",
