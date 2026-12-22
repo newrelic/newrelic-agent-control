@@ -313,6 +313,7 @@ fn a_job_named_after_the_pid_of_its_process_is_found_by_name_with_privilege() {
     let reopened = PermanentJobObject::open(&name, name.pid(), REMOVE_ACCESS)
         .unwrap()
         .expect("the job should keep its name");
+    assert_eq!(reopened.pid(), process.id());
     assert_eq!(reopened.process_ids().unwrap(), vec![process.id()]);
     assert!(is_listed(&name, name.pid()));
 

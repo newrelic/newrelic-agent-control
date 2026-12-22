@@ -1,0 +1,2 @@
+type: enhancement
+message: "On-host Windows: with the experimental `--experimental-detach-sub-agents-on-stop` flag, Agent Control adopts the sub-agent processes a previous run left running instead of terminating and restarting them, as on Linux."
