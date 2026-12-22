@@ -11,7 +11,7 @@ use thiserror::Error;
 ///
 /// Unlike the [`Hash`](crate::opamp::remote_config::hash::Hash) of a remote config, which Fleet Control computes from the raw files and Agent
 /// Control cannot compute again, it only depends on the parsed values and the agent type: it is the
-/// same for local and remote configs with the same values and agent type, however they are written.
+/// same for local and remote configs with the same values and agent type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigHash([u8; ConfigHash::DIGEST_LENGTH]);
 
@@ -42,8 +42,8 @@ impl ConfigHash {
 }
 
 #[derive(Debug, Error, PartialEq)]
-#[error("invalid config hash")]
-pub struct InvalidConfigHash;
+#[error("invalid config hash: {0}")]
+pub struct InvalidConfigHash(String);
 
 impl TryFrom<&str> for ConfigHash {
     type Error = InvalidConfigHash;
@@ -51,14 +51,20 @@ impl TryFrom<&str> for ConfigHash {
     /// Tries to create a `ConfigHash` from a Hex encoded SHA-256 digest.
     fn try_from(hash: &str) -> Result<Self, Self::Error> {
         let is_lower_hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
-        if hash.len() != Self::HEX_DIGEST_LENGTH || !hash.bytes().all(is_lower_hex) {
-            return Err(InvalidConfigHash);
+        if hash.len() != Self::HEX_DIGEST_LENGTH {
+            return Err(InvalidConfigHash("invalid length".to_string()));
+        }
+
+        if !hash.bytes().all(is_lower_hex) {
+            return Err(InvalidConfigHash("invalid hex characters".to_string()));
         }
 
         let mut digest = [0; Self::DIGEST_LENGTH];
         for (byte, pair) in digest.iter_mut().zip(hash.as_bytes().chunks(2)) {
-            let pair = std::str::from_utf8(pair).map_err(|_| InvalidConfigHash)?;
-            *byte = u8::from_str_radix(pair, 16).map_err(|_| InvalidConfigHash)?;
+            let pair =
+                std::str::from_utf8(pair).map_err(|err| InvalidConfigHash(err.to_string()))?;
+            *byte =
+                u8::from_str_radix(pair, 16).map_err(|err| InvalidConfigHash(err.to_string()))?;
         }
 
         Ok(Self(digest))
@@ -121,15 +127,28 @@ pub mod tests {
     fn test_same_values_give_the_same_hash_whatever_the_order_of_nested_keys() {
         let agent_type = agent_type("ns/test:0.1.0");
 
+        let values_in_order = values(
+            "
+nested:
+  one: 1
+  two:
+    a: 1
+    b: 2
+",
+        );
+        let values_reordered = values(
+            "
+nested:
+  two:
+    b: 2
+    a: 1
+  one: 1
+",
+        );
+
         assert_eq!(
-            ConfigHash::new(
-                &values("nested:\n  one: 1\n  two:\n    a: 1\n    b: 2\n"),
-                &agent_type
-            ),
-            ConfigHash::new(
-                &values("nested:\n  two:\n    b: 2\n    a: 1\n  one: 1\n"),
-                &agent_type
-            ),
+            ConfigHash::new(&values_in_order, &agent_type),
+            ConfigHash::new(&values_reordered, &agent_type),
         );
     }
 
@@ -159,6 +178,9 @@ pub mod tests {
     #[case::uppercase(&"A".repeat(ConfigHash::HEX_DIGEST_LENGTH))]
     #[case::not_hexadecimal(&"g".repeat(ConfigHash::HEX_DIGEST_LENGTH))]
     fn test_try_from_rejects_what_is_not_a_hash(#[case] hash: &str) {
-        assert_eq!(ConfigHash::try_from(hash), Err(InvalidConfigHash));
+        assert!(matches!(
+            ConfigHash::try_from(hash),
+            Err(InvalidConfigHash(_))
+        ));
     }
 }

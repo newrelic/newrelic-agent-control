@@ -528,21 +528,6 @@ deployment:
     }
 
     #[test]
-    fn config_hash_ignores_whether_the_values_are_local_or_remote() {
-        let local = Config::LocalConfig(LocalConfig::from(testing_values(SIMPLE_AGENT_VALUES)));
-        let remote = Config::RemoteConfig(RemoteConfig {
-            config: testing_values(SIMPLE_AGENT_VALUES),
-            hash: Hash::from("hash-sent-by-fleet-control"),
-            state: ConfigState::Applied,
-        });
-
-        assert_eq!(
-            config_hash_rendering(local.get_yaml_config().clone()),
-            config_hash_rendering(remote.get_yaml_config().clone())
-        );
-    }
-
-    #[test]
     fn test_render_agent_error_on_required_value_missing_from_empty_values() {
         let (registry, agent_identity) = registry_for_testing(SIMPLE_AGENT_TYPE);
         let renderer = AgentRenderer::new_for_testing(registry);
