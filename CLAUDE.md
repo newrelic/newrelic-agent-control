@@ -43,6 +43,7 @@ Rules worth keeping top of mind while writing code:
 - **Logs (`tracing`)**: messages start with a capital letter, no trailing period, with the error included in the message text even though it's otherwise static. Use structured, `snake_case` fields for dynamic content, not format strings. Spans are short-lived and always level `INFO`; a `DEBUG` span silently drops context from its child `INFO` events.
 - **Constants**: declare them either scoped to the function or `impl` that uses them, or grouped at the top of the file (after the imports). Don't leave module-level constants in the middle of a file, see [`structure.md`](docs/style/structure.md#constants).
 - **Test-only code**: goes inside `#[cfg(test)] mod tests`, including `impl` blocks on production types. No `#[cfg(test)]` items in production code, see [`testing.md`](docs/style/testing.md#test-module).
+- **No repeated code**: before writing a helper, test double or test, look for one that already exists and reuse it, in tests too. Repeat code only when sharing it would take a complex abstraction built just for that, see [`structure.md`](docs/style/structure.md#abstractions): weigh both and keep the simpler result.
 
 - **No internal ticket references**: never add Jira ticket IDs (e.g. `NR-12345`) to code, comments, tests, docs, or changelog entries. Explain the *why* in the text itself; ticket links belong in the PR description or commit message only if the user asks.
 
