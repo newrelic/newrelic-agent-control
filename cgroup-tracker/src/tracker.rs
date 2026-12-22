@@ -3,12 +3,10 @@ use crate::naming::CGROUP_ROOT;
 use crate::{CgroupName, CgroupOperation, CgroupTrackerError, CgroupVersion};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
-use nix::sys::stat::Mode;
-use nix::unistd::{Pid, write};
-use std::ffi::CString;
+use nix::unistd::Pid;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -67,65 +65,198 @@ impl CgroupTracker {
         self.version
     }
 
-    /// Handle to the cgroup for `name`. The cgroup is not created until needed.
-    pub fn cgroup<'a>(&'a self, name: &'a CgroupName) -> CgroupHandle<'a> {
+    /// Handle to the cgroup `name` of the process `pid`. The cgroup may not exist.
+    pub fn cgroup<'a>(&'a self, name: &'a CgroupName, pid: u32) -> CgroupHandle<'a> {
         CgroupHandle {
             tracker: self,
             name,
+            pid,
         }
     }
 
-    /// Creates the cgroup `name` and spawns `command` inside it, see [CgroupHandle::prepare].
-    /// Returns the cgroup together with the child. A cgroup that already exists is joined.
+    /// The cgroups the tracker has created, as their name and the pid of the process each one
+    /// was created for, in no particular order. Descendant cgroups are not listed, and entries
+    /// that are not named `<name>_<pid>` are skipped. Empty if no cgroup was ever created.
+    pub fn list(&self) -> Result<Vec<(CgroupName, u32)>, CgroupTrackerError> {
+        let cgroups = read_subdirs(&self.base.join(CGROUP_ROOT))?
+            .iter()
+            .filter_map(|path| {
+                let entry = path.file_name()?.to_str()?;
+                let cgroup = CgroupName::parse_dir_name(entry);
+                if cgroup.is_none() {
+                    debug!(entry, "Skipping a directory that is not a tracked cgroup");
+                }
+                cgroup
+            })
+            .collect();
+        Ok(cgroups)
+    }
+
+    /// Spawns `command` in a new cgroup `name` of the child, `<name>_<pid>`, and returns the
+    /// cgroup together with the child.
     ///
-    /// If the spawn fails, the cgroup is left in place (empty if it was created by this call).
-    /// Callers should clean it up with [CgroupHandle::kill_and_remove] if they do not retry.
+    /// The child creates the cgroup and joins it before `exec`, so it never runs outside of it.
+    /// It also leads its own process group.
+    ///
+    /// It fails if the cgroup already exists, e.g. a leftover of an earlier process with the same
+    /// pid, since it may still hold that process' descendants.
+    ///
+    /// The pid of a child that fails to spawn is unknown, so there is no cgroup to report.
+    /// Instead, every empty cgroup `name` is removed, populated ones are kept. The `path` of the
+    /// returned [CgroupTrackerError::Spawn] is the directory holding these cgroups.
+    ///
+    /// That cleanup can also remove the empty cgroup of a concurrent spawn with the same name
+    /// that has not joined it yet, so don't spawn with the same name concurrently.
     pub fn spawn_in_new_cgroup<'a>(
         &'a self,
         name: &'a CgroupName,
         mut command: Command,
     ) -> Result<(CgroupHandle<'a>, Child), CgroupTrackerError> {
-        let cgroup = self.cgroup(name);
-        cgroup.prepare(&mut command)?;
-        let child = command
-            .spawn()
-            .map_err(|source| CgroupTrackerError::Spawn {
-                program: command.get_program().to_string_lossy().into_owned(),
-                path: cgroup.path(),
-                source,
-            })?;
-        Ok((cgroup, child))
+        let root = self.base.join(CGROUP_ROOT);
+        fs::create_dir_all(&root)
+            .map_err(CgroupTrackerError::io(CgroupOperation::Create, &root))?;
+        // The child creates its cgroup relative to this directory. std opens it with
+        // `O_CLOEXEC`, so the executable never inherits it.
+        let root_dir =
+            File::open(&root).map_err(CgroupTrackerError::io(CgroupOperation::Open, &root))?;
+        // Built before the fork, so the child only appends its pid (without allocation).
+        let name_prefix = name.dir_name_prefix();
+        // Moves the child into its own process group (id == child pid), so group signals
+        // reach it and its descendants without also hitting the parent process.
+        command.process_group(0);
+        // SAFETY: the closure only calls async-signal-safe syscalls (getpid, mkdirat, openat,
+        // write, close) and formats a `&str` and a `u32` into a stack buffer, so it neither
+        // allocates nor takes locks. See the rules in the `pre_exec` module.
+        unsafe {
+            command.pre_exec(move || {
+                // Not cached by libc, a plain `getpid` syscall.
+                pre_exec::create_and_attach(root_dir.as_fd(), &name_prefix, std::process::id())
+            });
+        }
+        match command.spawn() {
+            Ok(child) => Ok((self.cgroup(name, child.id()), child)),
+            Err(source) => {
+                self.remove_empty_cgroups(name);
+                Err(CgroupTrackerError::Spawn {
+                    program: command.get_program().to_string_lossy().into_owned(),
+                    path: root,
+                    source,
+                })
+            }
+        }
     }
 
-    /// Names of the cgroups the tracker has created, in no particular order. Descendant cgroups
-    /// are not listed, and entries that are not valid [CgroupName]s are skipped.
-    /// Empty if no cgroup was ever created.
-    pub fn list(&self) -> Result<Vec<CgroupName>, CgroupTrackerError> {
-        let names = read_subdirs(&self.base.join(CGROUP_ROOT))?
-            .iter()
-            .filter_map(|path| {
-                let entry = path.file_name()?.to_str()?;
-                CgroupName::try_from(entry)
-                    .inspect_err(|err| debug!(entry, %err, "Skipping an invalid cgroup name"))
-                    .ok()
-            })
-            .collect();
-        Ok(names)
+    /// Removes the empty cgroups `name`, such as the one of a child that failed to exec. Best
+    /// effort: the kernel refuses to remove populated ones, so those are kept.
+    fn remove_empty_cgroups(&self, name: &CgroupName) {
+        let cgroups = match self.list() {
+            Ok(cgroups) => cgroups,
+            Err(err) => {
+                debug!("Failed to list cgroups to remove the empty ones: {err}");
+                return;
+            }
+        };
+        for (_, pid) in cgroups.iter().filter(|(n, _)| n == name) {
+            let path = self.cgroup(name, *pid).path();
+            if let Err(err) = fs::remove_dir(&path) {
+                debug!(path = %path.display(), "Kept a cgroup after a failed spawn: {err}");
+            }
+        }
     }
 }
 
-/// Cheap, short-lived handle to the cgroup named [CgroupName] under a [CgroupTracker].
-/// It borrows both, so build it where it is used. The cgroup may not exist on disk yet.
+/// Code that runs in the forked child, between `fork` and `exec`, as a `pre_exec` hook.
+///
+/// # Async-signal safety
+///
+/// After `fork` the child only has the calling thread, so anything that allocates or takes a
+/// lock can deadlock if another thread of the parent held it at the time. Everything in here,
+/// and anything it calls, must therefore:
+/// - not allocate, so no `String`, `Vec`, `format!` or `to_string`;
+/// - not take locks, so no `tracing` events (the subscriber may do both), `println!` or `Mutex`;
+/// - not panic, since the child can't unwind safely;
+/// - only use async-signal-safe syscalls, see `signal-safety(7)`;
+/// - return allocation-free errors: an `Errno` or a plain `io::ErrorKind`, never a formatted
+///   message.
+///
+/// Whatever is needed is built before the fork and moved into the closure.
+///
+/// Check <https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec>.
+mod pre_exec {
+    use super::{CgroupName, PROCS_FILE};
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::{Mode, mkdirat};
+    use nix::unistd::write;
+    use std::ffi::CStr;
+    use std::fmt;
+    use std::io::{self, Write};
+    use std::os::fd::BorrowedFd;
+
+    /// Fits `<name>_<pid>/cgroup.procs` and a NUL byte for any valid [CgroupName] and pid.
+    const PATH_BUF_LEN: usize = CgroupName::DIR_NAME_MAX_LEN + 1 + PROCS_FILE.len() + 1;
+
+    /// Creates the cgroup `<name_prefix><pid>` in the `root` directory and moves the calling
+    /// process into it. An existing cgroup is an error, see
+    /// [CgroupTracker::spawn_in_new_cgroup](super::CgroupTracker::spawn_in_new_cgroup).
+    ///
+    /// `name_prefix` must come from [CgroupName::dir_name_prefix], so the paths fit
+    /// [PATH_BUF_LEN].
+    pub(super) fn create_and_attach(
+        root: BorrowedFd<'_>,
+        name_prefix: &str,
+        pid: u32,
+    ) -> io::Result<()> {
+        // Only a `&str` and a `u32` are formatted, with the non-allocating impls of core. Don't
+        // format types of this crate here, their `Display` may change.
+        let mut buf = [0u8; PATH_BUF_LEN];
+        let cgroup = c_str_in(&mut buf, format_args!("{name_prefix}{pid}\0"))?;
+        // The same permissions `fs::create_dir_all` uses, subject to the umask.
+        mkdirat(root, cgroup, Mode::S_IRWXU | Mode::S_IRWXG | Mode::S_IRWXO)?;
+        let procs = c_str_in(&mut buf, format_args!("{name_prefix}{pid}/{PROCS_FILE}\0"))?;
+        // Moves the calling process into the cgroup of the `procs` file by writing `0` to it.
+        let fd = openat(
+            root,
+            procs,
+            OFlag::O_WRONLY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )?;
+        write(&fd, b"0")?;
+        Ok(())
+    }
+
+    /// Formats `args`, which must end in a NUL byte, into `buf` as a C string. A `buf` too small
+    /// is a constant `WriteZero` error. `args` must only format core types.
+    /// It can be used instead of `format!(...)` for code that cannot call the allocator.
+    pub(super) fn c_str_in<'a>(
+        buf: &'a mut [u8],
+        args: fmt::Arguments<'_>,
+    ) -> io::Result<&'a CStr> {
+        let mut cursor = io::Cursor::new(&mut *buf);
+        cursor.write_fmt(args)?;
+        let len = cursor.position() as usize;
+        CStr::from_bytes_with_nul(&buf[..len]).map_err(|_| Errno::EINVAL.into())
+    }
+}
+
+/// Cheap, short-lived handle to the cgroup [CgroupName] of a process under a [CgroupTracker].
+/// It borrows both, so build it where it is used. The cgroup may not exist on disk.
 #[derive(Debug, Clone, Copy)]
 pub struct CgroupHandle<'a> {
     tracker: &'a CgroupTracker,
     name: &'a CgroupName,
+    pid: u32,
 }
 
 impl CgroupHandle<'_> {
-    /// Absolute path of the cgroup. It may not exist yet, see [Self::prepare].
+    /// Pid of the process the cgroup was created for. It may have exited.
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Absolute path of the cgroup. It may not exist.
     pub fn path(&self) -> PathBuf {
-        self.tracker.base.join(self.name.relative_path())
+        self.tracker.base.join(self.name.relative_path(self.pid))
     }
 
     /// Pids of every process in the cgroup and its descendant cgroups.
@@ -133,46 +264,6 @@ impl CgroupHandle<'_> {
     /// reader's PID namespace) are omitted, so every returned pid is safe to signal.
     pub fn members(&self) -> Result<Vec<i32>, CgroupTrackerError> {
         member_pids(&self.path())
-    }
-
-    /// Creates the cgroup. Idempotent.
-    pub fn create(&self) -> Result<(), CgroupTrackerError> {
-        let path = self.path();
-        fs::create_dir_all(&path).map_err(CgroupTrackerError::io(CgroupOperation::Create, &path))
-    }
-
-    /// Creates the cgroup and configures `command` so the child joins it before `exec` and
-    /// leads its own process group, keeping both invariants in a single place.
-    pub fn prepare(&self, command: &mut Command) -> Result<(), CgroupTrackerError> {
-        self.create()?;
-        let procs_path = self.path().join(PROCS_FILE);
-        // Built before the fork so the child does not allocate.
-        let procs = CString::new(procs_path.as_os_str().as_bytes()).map_err(|source| {
-            CgroupTrackerError::InvalidPath {
-                path: procs_path.clone(),
-                source,
-            }
-        })?;
-        // Moves the child into its own process group (id == child pid), so group signals
-        // reach it and its descendants without also hitting the parent process.
-        command.process_group(0);
-        // SAFETY: the closure only calls async-signal-safe syscalls (open, write, close) on a
-        // `CString` built before the fork, so it neither allocates nor takes locks. Writing `0`
-        // to `cgroup.procs` moves the calling process, so the child never execs outside the cgroup.
-        // NOTE: any change on the closure passed to `pre_exec` needs to keep it free of
-        // locks and/or allocations, otherwise it could cause deadlocks on the child.
-        unsafe {
-            command.pre_exec(move || {
-                let fd = nix::fcntl::open(
-                    procs.as_c_str(),
-                    nix::fcntl::OFlag::O_WRONLY | nix::fcntl::OFlag::O_CLOEXEC,
-                    Mode::empty(),
-                )?;
-                write(&fd, b"0")?;
-                Ok(())
-            });
-        }
-        Ok(())
     }
 
     /// Kills every process in the cgroup (and its descendants), then removes it along with
@@ -210,10 +301,6 @@ impl CgroupHandle<'_> {
                 path,
                 attempts: MAX_KILL_ATTEMPTS,
             });
-        }
-        // Best effort: the shared root cgroup is only removed once no other cgroup is left in it.
-        if let Some(parent) = path.parent() {
-            let _ = fs::remove_dir(parent);
         }
         Ok(())
     }
@@ -260,7 +347,7 @@ fn signal_members(path: &Path, signaller: &impl Signaller) -> Result<(), CgroupT
             // The process exited in the meantime.
             Err(Errno::ESRCH) => {}
             Err(errno) => {
-                tracing::debug!(pid, %errno, "Failed to kill cgroup member");
+                tracing::debug!(pid, "Failed to kill cgroup member: {errno}");
                 first_error.get_or_insert((pid, errno));
             }
         }
@@ -339,6 +426,7 @@ fn read_subdirs(path: &Path) -> Result<Vec<PathBuf>, CgroupTrackerError> {
 
 #[cfg(test)]
 mod tests {
+    use super::pre_exec::{c_str_in, create_and_attach};
     use super::*;
     use assert_matches::assert_matches;
     use rstest::rstest;
@@ -357,34 +445,37 @@ mod tests {
         (dir, tracker)
     }
 
-    #[test]
-    fn path_of_joins_base_and_name() {
-        let tracker = CgroupTracker::from_parts("/sys/fs/cgroup/test", CgroupVersion::V2);
-        assert_eq!(
-            tracker.cgroup(&name("agent-exec")).path(),
-            PathBuf::from("/sys/fs/cgroup/test/_nr-ac/agent-exec")
-        );
+    fn sorted(mut cgroups: Vec<(CgroupName, u32)>) -> Vec<(CgroupName, u32)> {
+        cgroups.sort_by_key(|(name, pid)| (name.to_string(), *pid));
+        cgroups
+    }
+
+    impl CgroupHandle<'_> {
+        /// Creates the cgroup directory, as a stand-in for the one a spawned child creates.
+        fn create(&self) {
+            fs::create_dir_all(self.path()).unwrap();
+        }
     }
 
     #[test]
-    fn create_is_idempotent() {
-        let (_dir, tracker) = tracker();
-        let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        tracker.cgroup(&name).create().unwrap();
-        assert!(tracker.cgroup(&name).path().is_dir());
+    fn path_joins_base_name_and_pid() {
+        let tracker = CgroupTracker::from_parts("/sys/fs/cgroup/test", CgroupVersion::V2);
+        assert_eq!(
+            tracker.cgroup(&name("agent-exec"), 42).path(),
+            PathBuf::from("/sys/fs/cgroup/test/_nr-ac/agent-exec_42")
+        );
     }
 
     #[test]
     fn list_returns_the_existing_cgroups() {
         let (_dir, tracker) = tracker();
-        tracker.cgroup(&name("agent-a_exec")).create().unwrap();
-        tracker.cgroup(&name("agent-b_exec")).create().unwrap();
+        tracker.cgroup(&name("agent-a_exec"), 1).create();
+        tracker.cgroup(&name("agent-b_exec"), 2).create();
 
-        let mut names = tracker.list().unwrap();
-        names.sort_by_key(|name| name.to_string());
-
-        assert_eq!(names, vec![name("agent-a_exec"), name("agent-b_exec")]);
+        assert_eq!(
+            sorted(tracker.list().unwrap()),
+            vec![(name("agent-a_exec"), 1), (name("agent-b_exec"), 2)]
+        );
     }
 
     #[test]
@@ -398,85 +489,69 @@ mod tests {
     fn list_excludes_descendant_cgroups() {
         let (_dir, tracker) = tracker();
         let name = name("agent-a_exec");
-        tracker.cgroup(&name).create().unwrap();
-        fs::create_dir_all(tracker.cgroup(&name).path().join("child")).unwrap();
+        tracker.cgroup(&name, 1).create();
+        fs::create_dir_all(tracker.cgroup(&name, 1).path().join("child_2")).unwrap();
 
-        assert_eq!(tracker.list().unwrap(), vec![name]);
+        assert_eq!(tracker.list().unwrap(), vec![(name, 1)]);
     }
 
     #[test]
-    fn list_skips_files_and_invalid_names() {
+    fn list_skips_files_and_dirs_not_named_after_a_pid() {
         let (_dir, tracker) = tracker();
-        tracker.cgroup(&name("agent-a_exec")).create().unwrap();
+        tracker.cgroup(&name("agent-a_exec"), 1).create();
         let root = tracker.base().join(CGROUP_ROOT);
-        fs::write(root.join("not-a-cgroup"), "").unwrap();
-        fs::create_dir(root.join("invalid.name")).unwrap();
+        fs::write(root.join("not-a-cgroup_2"), "").unwrap();
+        fs::create_dir(root.join("invalid.name_3")).unwrap();
+        fs::create_dir(root.join("no-pid")).unwrap();
 
-        assert_eq!(tracker.list().unwrap(), vec![name("agent-a_exec")]);
+        assert_eq!(tracker.list().unwrap(), vec![(name("agent-a_exec"), 1)]);
     }
 
     #[test]
-    fn spawn_failure_returns_spawn_error_and_keeps_cgroup() {
+    fn kill_and_remove_deletes_cgroup_and_keeps_the_root_dir() {
         let (_dir, tracker) = tracker();
         let name = name("agent-exec");
+        let cgroup = tracker.cgroup(&name, 1);
+        cgroup.create();
 
-        let err = tracker
-            .spawn_in_new_cgroup(&name, Command::new("/nonexistent/binary"))
-            .unwrap_err();
+        cgroup.kill_and_remove().unwrap();
 
-        assert_matches!(err, CgroupTrackerError::Spawn { program, path, .. } => {
-            assert_eq!(program, "/nonexistent/binary");
-            assert_eq!(path, tracker.cgroup(&name).path());
-        });
-        assert!(tracker.cgroup(&name).path().is_dir());
-    }
-
-    #[test]
-    fn kill_and_remove_deletes_cgroup_and_empty_root_dir() {
-        let (_dir, tracker) = tracker();
-        let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-
-        tracker.cgroup(&name).kill_and_remove().unwrap();
-
-        assert!(!tracker.cgroup(&name).path().exists());
-        assert!(!tracker.cgroup(&name).path().parent().unwrap().exists());
+        assert!(!cgroup.path().exists());
+        assert!(cgroup.path().parent().unwrap().is_dir());
     }
 
     #[test]
     fn kill_and_remove_keeps_root_dir_with_other_cgroups() {
         let (_dir, tracker) = tracker();
-        let (a, b) = (name("agent-a"), name("agent-b"));
-        tracker.cgroup(&a).create().unwrap();
-        tracker.cgroup(&b).create().unwrap();
+        let name = name("agent");
+        let (a, b) = (tracker.cgroup(&name, 1), tracker.cgroup(&name, 2));
+        a.create();
+        b.create();
 
-        tracker.cgroup(&a).kill_and_remove().unwrap();
+        a.kill_and_remove().unwrap();
 
-        assert!(tracker.cgroup(&b).path().is_dir());
+        assert!(!a.path().exists());
+        assert!(b.path().is_dir());
     }
 
     #[test]
     fn kill_and_remove_deletes_descendant_cgroups() {
         let (_dir, tracker) = tracker();
         let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        let nested = tracker
-            .cgroup(&name)
-            .path()
-            .join("child")
-            .join("grandchild");
-        fs::create_dir_all(&nested).unwrap();
+        let cgroup = tracker.cgroup(&name, 1);
+        cgroup.create();
+        fs::create_dir_all(cgroup.path().join("child").join("grandchild")).unwrap();
 
-        tracker.cgroup(&name).kill_and_remove().unwrap();
+        cgroup.kill_and_remove().unwrap();
 
-        assert!(!tracker.cgroup(&name).path().exists());
+        assert!(!cgroup.path().exists());
     }
 
     #[test]
     fn kill_and_remove_missing_cgroup_is_ok() {
         let (_dir, tracker) = tracker();
         tracker
-            .cgroup(&name("agent-exec"))
+            .cgroup(&name("agent-exec"), 1)
             .kill_and_remove()
             .unwrap();
     }
@@ -487,12 +562,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let tracker = CgroupTracker::from_parts(dir.path(), CgroupVersion::V2);
         let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        assert!(!tracker.cgroup(&name).path().join(KILL_FILE).exists());
+        let cgroup = tracker.cgroup(&name, 1);
+        cgroup.create();
+        assert!(!cgroup.path().join(KILL_FILE).exists());
 
-        tracker.cgroup(&name).kill_and_remove().unwrap();
+        cgroup.kill_and_remove().unwrap();
 
-        assert!(!tracker.cgroup(&name).path().exists());
+        assert!(!cgroup.path().exists());
     }
 
     /// Records the signalled pids and fails the configured ones.
@@ -553,14 +629,15 @@ mod tests {
     fn members_includes_descendant_cgroups() {
         let (_dir, tracker) = tracker();
         let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        let path = tracker.cgroup(&name).path();
+        let cgroup = tracker.cgroup(&name, 10);
+        cgroup.create();
+        let path = cgroup.path();
         let child = path.join("child");
         fs::create_dir(&child).unwrap();
         fs::write(path.join(PROCS_FILE), "10\n11\n").unwrap();
         fs::write(child.join(PROCS_FILE), "12\n").unwrap();
 
-        let mut pids = tracker.cgroup(&name).members().unwrap();
+        let mut pids = cgroup.members().unwrap();
         pids.sort_unstable();
 
         assert_eq!(pids, vec![10, 11, 12]);
@@ -606,54 +683,112 @@ mod tests {
     fn members_is_empty_when_cgroup_does_not_exist() {
         let (_dir, tracker) = tracker();
 
-        let pids = tracker.cgroup(&name("missing")).members().unwrap();
+        let pids = tracker.cgroup(&name("missing"), 1).members().unwrap();
 
         assert!(pids.is_empty());
     }
 
-    #[test]
-    fn prepare_attaches_child_before_exec() {
-        let (_dir, tracker) = tracker();
-        let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        // A regular file stands in for the kernel interface file.
-        let procs = tracker.cgroup(&name).path().join(PROCS_FILE);
-        fs::write(&procs, "").unwrap();
+    #[rstest]
+    #[case::fits(16, "abc_42\0", "abc_42")]
+    #[case::exact_fit(7, "abc_42\0", "abc_42")]
+    #[case::empty(1, "\0", "")]
+    fn c_str_in_formats_a_c_string(
+        #[case] len: usize,
+        #[case] input: &str,
+        #[case] expected: &str,
+    ) {
+        let mut buf = vec![b'x'; len];
 
-        let mut command = Command::new("true");
-        tracker.cgroup(&name).prepare(&mut command).unwrap();
-        assert!(command.status().unwrap().success());
+        let c_str = c_str_in(&mut buf, format_args!("{input}")).unwrap();
 
-        assert_eq!(fs::read_to_string(procs).unwrap(), "0");
+        assert_eq!(c_str.to_str().unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::too_long(6, "abc_42\0", io::ErrorKind::WriteZero)]
+    #[case::missing_nul(16, "abc_42", io::ErrorKind::InvalidInput)]
+    #[case::inner_nul(16, "abc\0_42\0", io::ErrorKind::InvalidInput)]
+    fn c_str_in_fails_without_panicking(
+        #[case] len: usize,
+        #[case] input: &str,
+        #[case] expected: io::ErrorKind,
+    ) {
+        let mut buf = vec![0u8; len];
+
+        let err = c_str_in(&mut buf, format_args!("{input}")).unwrap_err();
+
+        assert_eq!(err.kind(), expected);
+    }
+
+    /// Creates the root cgroup of `tracker` and opens it, as `spawn_in_new_cgroup` does.
+    fn open_root(tracker: &CgroupTracker) -> File {
+        let root = tracker.base().join(CGROUP_ROOT);
+        fs::create_dir_all(&root).unwrap();
+        File::open(root).unwrap()
     }
 
     #[test]
-    fn spawn_runs_command_attached_to_the_cgroup() {
+    fn create_and_attach_fails_if_the_cgroup_exists() {
         let (_dir, tracker) = tracker();
-        let name = name("agent-exec");
-        tracker.cgroup(&name).create().unwrap();
-        // A regular file stands in for the kernel interface file.
-        let procs = tracker.cgroup(&name).path().join(PROCS_FILE);
-        fs::write(&procs, "").unwrap();
+        let root = open_root(&tracker);
+        let name = name("agent_exec");
+        let existing = tracker.cgroup(&name, 42);
+        existing.create();
+        fs::write(existing.path().join(PROCS_FILE), "").unwrap();
 
-        let (cgroup, mut child) = tracker
-            .spawn_in_new_cgroup(&name, Command::new("true"))
-            .unwrap();
+        let err = create_and_attach(root.as_fd(), "agent_exec_", 42).unwrap_err();
 
-        assert_eq!(cgroup.path(), tracker.cgroup(&name).path());
-        assert!(child.wait().unwrap().success());
-        assert_eq!(fs::read_to_string(procs).unwrap(), "0");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        // The existing cgroup is not joined.
+        assert_eq!(
+            fs::read_to_string(existing.path().join(PROCS_FILE)).unwrap(),
+            ""
+        );
+    }
+
+    #[rstest]
+    #[case::short("agent_exec", 42)]
+    // The longest name, so the paths must fit `PATH_BUF_LEN`.
+    #[case::longest(&"a".repeat(CgroupName::MAX_LEN), u32::MAX)]
+    fn create_and_attach_creates_the_cgroup_of_the_pid(
+        #[case] cgroup_name: &str,
+        #[case] pid: u32,
+    ) {
+        let (_dir, tracker) = tracker();
+        let root = open_root(&tracker);
+
+        // A tempdir has no `cgroup.procs` in the new cgroup, so attaching fails after creating it.
+        let err = create_and_attach(root.as_fd(), &format!("{cgroup_name}_"), pid).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(tracker.list().unwrap(), vec![(name(cgroup_name), pid)]);
     }
 
     #[test]
-    fn prepare_fails_to_spawn_when_attach_fails() {
+    fn spawn_failure_removes_only_the_empty_cgroups_of_the_name() {
         let (_dir, tracker) = tracker();
-        let mut command = Command::new("true");
-        // No `cgroup.procs` file, so attaching fails and the command must not run.
-        tracker
-            .cgroup(&name("agent-exec"))
-            .prepare(&mut command)
-            .unwrap();
-        assert!(command.spawn().is_err());
+        let spawned = name("agent_exec");
+        // Populated (a tempdir stand-in), of another name, and empty.
+        let populated = tracker.cgroup(&spawned, 1);
+        populated.create();
+        fs::write(populated.path().join(PROCS_FILE), "1\n").unwrap();
+        let other_name = name("agent_other");
+        tracker.cgroup(&other_name, 2).create();
+        tracker.cgroup(&spawned, 3).create();
+
+        // The child creates its cgroup, then fails to attach to it, as a tempdir has no
+        // `cgroup.procs` in it.
+        let err = tracker
+            .spawn_in_new_cgroup(&spawned, Command::new("true"))
+            .unwrap_err();
+
+        assert_matches!(err, CgroupTrackerError::Spawn { program, path, .. } => {
+            assert_eq!(program, "true");
+            assert_eq!(path, tracker.base().join(CGROUP_ROOT));
+        });
+        assert_eq!(
+            sorted(tracker.list().unwrap()),
+            vec![(spawned, 1), (other_name, 2)]
+        );
     }
 }

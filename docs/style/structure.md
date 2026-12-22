@@ -68,6 +68,29 @@ Return `None` to denote the absence of the value. Only deviate when the absence 
 - General rule: expose as little as necessary.
 - Struct fields should be private; expose only public methods.
 
+## Constants
+
+Declare a constant either scoped to the function or `impl` that uses it, or grouped with the other module-level constants at the top of the file, after the imports. Don't leave module-level constants in the middle of a file.
+
+```rust
+// 👍 Good: grouped at the top, or scoped to the `impl` that uses it
+use std::time::Duration;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl Retrier {
+    const MAX_ATTEMPTS: u32 = 3;
+    ...
+}
+
+// 👎 Bad: a module-level constant between items
+fn start() { ... }
+
+const MAX_ATTEMPTS: u32 = 3;
+
+fn retry() { ... }
+```
+
 ## Size
 
 Functions and methods should be small. If a method has many responsibilities, it should delegate to other methods:

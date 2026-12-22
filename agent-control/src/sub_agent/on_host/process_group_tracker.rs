@@ -49,8 +49,8 @@ pub struct ProcessGroupTrackerError(String);
 
 /// The part of the identity of a group known before its process is spawned: the agent and the
 /// executable. Trackers with named groups start their names with it, `<agent_id>_<exec_id>`, and
-/// may complete them with what is only known later: the Windows tracker adds the pid of the
-/// process, `<agent_id>_<exec_id>_<pid>`, so several groups can share the same prefix.
+/// may complete them with what is only known later: the trackers add the pid of the process,
+/// `<agent_id>_<exec_id>_<pid>`, so several groups can share the same prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupPrefix {
     agent_id: AgentID,

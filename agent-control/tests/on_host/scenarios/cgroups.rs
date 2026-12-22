@@ -5,7 +5,8 @@
 //! Except for the first one they write to the cgroup filesystem, so they are ignored by default
 //! and need a delegated cgroup. Run them with
 //! `make -C agent-control test/onhost/detached-processes/integration`, which wraps the test binary
-//! in a delegated scope. They deliberately avoid the `_as_root` suffix:
+//! in a delegated scope. They share the cgroup root of the delegated scope, so they must not run in parallel
+//! (the target passes `--test-threads 1`). They deliberately avoid the `_as_root` suffix:
 //! the root test job has no delegated scope and writing cgroups there can confuse systemd.
 
 use crate::common::agent_control::{
@@ -20,10 +21,11 @@ use crate::common::util::unique_agent_id;
 use crate::on_host::tools::config::{OnHostAgentControlConfigBuilder, create_local_config};
 use crate::on_host::tools::custom_agent_type::OnHostCustomAgentTypeBuilder;
 use crate::on_host::tools::instance_id::get_instance_id;
-use cgroup_tracker::{CgroupName, CgroupTracker};
+use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
+use nix::unistd::{Pid, getpgid};
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -172,19 +174,19 @@ impl Drop for Scenario {
     fn drop(&mut self) {
         self.stop();
         for exec_id in &self.exec_ids {
-            let cgroup = ExecutableCgroup::new(&self.agent_id, exec_id);
-            let _ = cgroup.tracker.cgroup(&cgroup.name).kill_and_remove();
+            TestExecutableCgroups::new(&self.agent_id, exec_id).kill_and_remove();
         }
     }
 }
 
-/// The cgroup Agent Control creates for an executable of an agent.
-struct ExecutableCgroup {
+/// The cgroups Agent Control creates for an executable of an agent, one for each process it
+/// starts, named after its pid.
+struct TestExecutableCgroups {
     tracker: CgroupTracker,
     name: CgroupName,
 }
 
-impl ExecutableCgroup {
+impl TestExecutableCgroups {
     fn new(agent_id: &str, exec_id: &str) -> Self {
         Self {
             tracker: CgroupTracker::detect().unwrap(),
@@ -192,14 +194,27 @@ impl ExecutableCgroup {
         }
     }
 
-    fn members(&self) -> Result<Vec<i32>, String> {
-        self.tracker
-            .cgroup(&self.name)
-            .members()
-            .map_err(|err| err.to_string())
+    /// Pids the existing cgroups are named after.
+    fn pids(&self) -> Result<Vec<u32>, String> {
+        let cgroups = self.tracker.list().map_err(|err| err.to_string())?;
+        Ok(cgroups
+            .into_iter()
+            .filter(|(name, _)| name == &self.name)
+            .map(|(_, pid)| pid)
+            .collect())
     }
 
-    /// Pids in the cgroup once it has at least `expected` of them.
+    /// Pids in every cgroup of the executable.
+    fn members(&self) -> Result<Vec<i32>, String> {
+        let mut members = Vec::new();
+        for pid in self.pids()? {
+            let cgroup = self.tracker.cgroup(&self.name, pid);
+            members.extend(cgroup.members().map_err(|err| err.to_string())?);
+        }
+        Ok(members)
+    }
+
+    /// Pids in the cgroups once there are at least `expected` of them.
     fn wait_for_members(&self, expected: usize) -> Vec<i32> {
         retry(30, Duration::from_secs(1), || {
             let members = self.members()?;
@@ -211,7 +226,7 @@ impl ExecutableCgroup {
         })
     }
 
-    /// Pid of the only process in the cgroup, once there is exactly one.
+    /// Pid of the only process in the cgroups, once there is exactly one.
     fn wait_for_single_member(&self) -> i32 {
         retry(30, Duration::from_secs(1), || {
             let members = self.members()?;
@@ -222,29 +237,42 @@ impl ExecutableCgroup {
         })
     }
 
-    /// Starts a process in the cgroup that leads its own process group and whose parent has
-    /// already exited, so it is not a child of this process, like the process a previous Agent
-    /// Control run left behind. Returns its pid.
-    fn spawn_orphan(&self) -> i32 {
-        let mut command = Command::new("sh");
-        command
+    /// Starts a process like the one a previous Agent Control run left behind, and returns its
+    /// pid. It leads its own process group, is in a cgroup of the executable named after it, and
+    /// its parent has already exited. Agent Control runs in the test process, so a child of it
+    /// would be reaped by `waitpid` instead of being watched through its cgroup.
+    fn spawn_leftover(&self) -> i32 {
+        // `setsid` does not fork, as the backgrounded shell does not lead a process group, so
+        // `$!` is the pid of `sleep`.
+        let output = Command::new("sh")
             .args(["-c", "setsid sleep 3600 >/dev/null 2>&1 & echo $!"])
-            .stdout(Stdio::piped());
-        let (_cgroup, child) = self
-            .tracker
-            .spawn_in_new_cgroup(&self.name, command)
+            .stdout(Stdio::piped())
+            .output()
             .unwrap();
-        let output = child.wait_with_output().unwrap();
-        String::from_utf8(output.stdout)
+        let pid: u32 = String::from_utf8(output.stdout)
             .unwrap()
             .trim()
             .parse()
-            .unwrap()
+            .unwrap();
+        // `$!` is printed before `setsid` runs, and adoption requires the process to lead its group.
+        wait_until("the leftover to lead its process group", || {
+            getpgid(Some(Pid::from_raw(pid as i32))).is_ok_and(|pgid| pgid.as_raw() == pid as i32)
+        });
+        let path = self.tracker.cgroup(&self.name, pid).path();
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("cgroup.procs"), pid.to_string()).unwrap();
+        pid as i32
+    }
+
+    fn kill_and_remove(&self) {
+        for pid in self.pids().unwrap_or_default() {
+            let _ = self.tracker.cgroup(&self.name, pid).kill_and_remove();
+        }
     }
 
     fn wait_until_removed(&self) {
-        wait_until("the cgroup to be removed", || {
-            !self.tracker.cgroup(&self.name).path().exists()
+        wait_until("the cgroups to be removed", || {
+            self.pids().is_ok_and(|pids| pids.is_empty())
         });
     }
 }
@@ -268,11 +296,23 @@ fn is_alive(pid: i32) -> bool {
     })
 }
 
+/// Path of the cgroup of the process in the hierarchy the tracker uses: the unified one on v2, or
+/// `name=systemd` on v1. A host may list several hierarchies in `/proc/<pid>/cgroup`.
 fn cgroup_of(pid: i32) -> String {
-    fs::read_to_string(format!("/proc/{pid}/cgroup"))
-        .unwrap()
-        .trim()
-        .to_string()
+    let controllers = match CgroupTracker::detect().unwrap().version() {
+        CgroupVersion::V2 => "",
+        CgroupVersion::V1 => "name=systemd",
+    };
+    let content = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, ':');
+            Some((parts.next()?, parts.next()?, parts.next()?))
+        })
+        .find(|(_, c, _)| *c == controllers)
+        .map(|(_, _, path)| path.to_string())
+        .unwrap_or_else(|| panic!("no `{controllers}` hierarchy in:\n{content}"))
 }
 
 #[test]
@@ -288,14 +328,14 @@ fn flag_off_creates_no_cgroups() {
 #[ignore = "run by the detached-processes integration target"]
 fn spawn_places_the_executable_in_its_cgroup() {
     let scenario = Scenario::start(&[(EXEC_ID, PID_FILE_SLEEP)], true);
-    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
 
-    let member = cgroup.wait_for_single_member();
+    let member = cgroups.wait_for_single_member();
 
     let pid = scenario.pid_of(EXEC_ID);
     assert_eq!(member, pid);
     assert!(
-        cgroup_of(pid).ends_with(&format!("_nr-ac/{}_{EXEC_ID}", scenario.agent_id)),
+        cgroup_of(pid).ends_with(&format!("_nr-ac/{}_{EXEC_ID}_{pid}", scenario.agent_id)),
         "unexpected cgroup: {}",
         cgroup_of(pid)
     );
@@ -305,45 +345,39 @@ fn spawn_places_the_executable_in_its_cgroup() {
 #[ignore = "run by the detached-processes integration target"]
 fn removing_the_sub_agent_sweeps_descendants_that_left_the_process_group() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
-    let members = cgroup.wait_for_members(2);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let members = cgroups.wait_for_members(2);
 
     scenario.remove_sub_agent();
 
     wait_until("every member to exit", || {
         members.iter().all(|pid| !is_alive(*pid))
     });
-    cgroup.wait_until_removed();
+    cgroups.wait_until_removed();
 }
 
-/// Given a process in the cgroup of an executable that leads its own process group and is not a
-/// child of this Agent Control, when a new Agent Control starts, then it takes that process for the
-/// main process of the executable: it adopts it and does not start the real executable. When the
-/// sub-agent is removed, the adopted process is stopped and the cgroup removed.
+/// Given a process left in a cgroup of an executable, which is named after it, when a new Agent
+/// Control starts, then it takes that process for the main process of the executable: it adopts it
+/// and does not start the real executable. When the sub-agent is removed, the adopted process is
+/// stopped and the cgroup removed.
 ///
 /// `waitpid` cannot observe a process that is not our child, so Agent Control asks the cgroup: the
-/// main process is the member that leads its own process group, and it runs while it is still a
-/// member.
-///
-/// Known issue of this leader detection: a descendant that calls `setsid` also leads a process
-/// group of its own, so it cannot be told apart from the main process. The process here is started
-/// with `setsid` for that same reason, and this test relies on that detection: it has to change
-/// when the detection is replaced.
+/// main process runs while it is a member of its cgroup and leads its own process group.
 #[test]
 #[ignore = "run by the detached-processes integration target"]
-fn a_process_that_leads_its_own_process_group_is_taken_for_the_main_process() {
+fn the_process_a_cgroup_is_named_after_is_adopted_as_the_main_process() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
-    let orphan_pid = cgroup.spawn_orphan();
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();
 
-    // It is adopted: the real executable is not started, so nothing else joins the cgroup and the
+    // It is adopted: the real executable is not started, so no other cgroup is created and the
     // executable never writes its pid.
     retry_never(5, Duration::from_secs(1), || {
-        let members = cgroup.members()?;
-        if members != vec![orphan_pid] {
-            return Err(format!("expected members [{orphan_pid}], found {members:?}").into());
+        let members = cgroups.members()?;
+        if members != vec![leftover_pid] {
+            return Err(format!("expected members [{leftover_pid}], found {members:?}").into());
         }
         if scenario.pid_file(&format!("{EXEC_ID}.pid")).exists() {
             return Err("the real executable was started".into());
@@ -353,8 +387,8 @@ fn a_process_that_leads_its_own_process_group_is_taken_for_the_main_process() {
 
     // It is supervised like the main process: stopping the sub-agent stops it and notices its exit.
     scenario.remove_sub_agent();
-    wait_until("the adopted process to exit", || !is_alive(orphan_pid));
-    cgroup.wait_until_removed();
+    wait_until("the adopted process to exit", || !is_alive(leftover_pid));
+    cgroups.wait_until_removed();
 }
 
 /// Given Agent Control left a sub-agent running, when the sub-agent is removed from the config
@@ -364,8 +398,8 @@ fn a_process_that_leads_its_own_process_group_is_taken_for_the_main_process() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
-    let members = cgroup.wait_for_members(2);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let members = cgroups.wait_for_members(2);
     scenario.stop();
     assert!(members.iter().all(|pid| is_alive(*pid)));
 
@@ -375,10 +409,10 @@ fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
     wait_until("every member to exit", || {
         members.iter().all(|pid| !is_alive(*pid))
     });
-    cgroup.wait_until_removed();
+    cgroups.wait_until_removed();
 }
 
-/// Given a process left in the cgroup of a sub-agent, when the sub-agent is removed by a remote
+/// Given a process left in a cgroup of a sub-agent, when the sub-agent is removed by a remote
 /// config right after a new Agent Control starts, then the process is killed and the cgroup removed
 /// whether or not the new Agent Control had adopted the process yet. It does not wait for the
 /// adoption, so it covers the stop that arrives before the supervisor started the executable.
@@ -386,12 +420,12 @@ fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_right_after_start_leaves_no_process_or_cgroup() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroup = ExecutableCgroup::new(&scenario.agent_id, EXEC_ID);
-    let orphan_pid = cgroup.spawn_orphan();
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();
     scenario.remove_sub_agent();
 
-    wait_until("the process to exit", || !is_alive(orphan_pid));
-    cgroup.wait_until_removed();
+    wait_until("the process to exit", || !is_alive(leftover_pid));
+    cgroups.wait_until_removed();
 }
