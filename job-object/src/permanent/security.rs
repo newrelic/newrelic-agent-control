@@ -60,17 +60,6 @@ impl LocalMemory {
         let memory: &HLOCAL = &self.0;
         memory.0
     }
-
-    /// Copies the NUL-terminated wide string the memory holds.
-    ///
-    /// # Safety
-    ///
-    /// The memory must hold a NUL-terminated wide string.
-    #[cfg(test)]
-    pub(super) unsafe fn copy_wide_string(&self) -> String {
-        let string = windows::core::PWSTR(self.as_ptr().cast());
-        String::from_utf16_lossy(unsafe { string.as_wide() })
-    }
 }
 
 #[cfg(test)]

@@ -279,6 +279,18 @@ mod tests {
     use windows::core::PWSTR;
     use windows_sid::current_user_sid;
 
+    impl LocalMemory {
+        /// Copies the NUL-terminated wide string the memory holds.
+        ///
+        /// # Safety
+        ///
+        /// The memory must hold a NUL-terminated wide string.
+        unsafe fn copy_wide_string(&self) -> String {
+            let string = PWSTR(self.as_ptr().cast());
+            String::from_utf16_lossy(unsafe { string.as_wide() })
+        }
+    }
+
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn test_new_permanent_sets_the_restrictive_security_descriptor_with_privilege() {

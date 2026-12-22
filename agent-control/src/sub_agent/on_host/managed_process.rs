@@ -281,18 +281,20 @@ mod tests {
     use std::collections::HashMap;
     use std::time::Instant;
 
-    /// Blocking wait used only in Windows tests to verify exit-code retrieval via `ProcessHandle`.
-    #[cfg(target_family = "windows")]
-    impl SupervisedProcess<TestProcessGroup> {
-        pub(crate) fn wait(self) -> Result<ProcessExit, spawned_process::error::CommandError> {
-            let mut current = self;
-            loop {
-                match current.try_wait() {
-                    ProcessState::Exited(exit_status) => break Ok(exit_status),
-                    ProcessState::Running(running) => {
-                        std::thread::sleep(POLL_INTERVAL);
-                        current = running;
-                    }
+    /// Polls the process with [`SupervisedProcess::try_wait`] until it exits, failing the test if
+    /// it is still running after 10 seconds.
+    fn wait_for_exit_in_tests<G: TrackedProcessGroup>(
+        process: SupervisedProcess<G>,
+    ) -> ProcessExit {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut current = process;
+        loop {
+            match current.try_wait() {
+                ProcessState::Exited(exit_status) => break exit_status,
+                ProcessState::Running(running) => {
+                    assert!(Instant::now() < deadline, "process did not exit in time");
+                    std::thread::sleep(POLL_INTERVAL);
+                    current = running;
                 }
             }
         }
@@ -356,7 +358,7 @@ mod tests {
     fn spawned_wait_returns_the_exit_status() {
         let (process, _) = ExecutableData::short_lived().spawn();
 
-        let exited = process.wait().unwrap();
+        let exited = wait_for_exit_in_tests(process);
 
         assert!(exited.success());
     }
@@ -378,18 +380,8 @@ mod tests {
     fn spawned_exits_naturally() {
         // Verifies that try_wait correctly detects a process that exits on its own.
         let (process, _) = ExecutableData::short_lived().spawn();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut current = process;
-        loop {
-            match current.try_wait() {
-                ProcessState::Exited(_) => return,
-                ProcessState::Running(running) => {
-                    assert!(Instant::now() < deadline, "process did not exit in time");
-                    std::thread::sleep(POLL_INTERVAL);
-                    current = running;
-                }
-            }
-        }
+
+        wait_for_exit_in_tests(process);
     }
 
     /// Prints `late-output` to stdout after a short delay.
@@ -482,27 +474,12 @@ mod tests {
             process
         }
 
-        fn wait_for_exit(process: SupervisedProcess<CountingProcessGroup>) -> ProcessExit {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut current = process;
-            loop {
-                match current.try_wait() {
-                    ProcessState::Exited(exit_status) => break exit_status,
-                    ProcessState::Running(running) => {
-                        assert!(Instant::now() < deadline, "process did not exit in time");
-                        std::thread::sleep(POLL_INTERVAL);
-                        current = running;
-                    }
-                }
-            }
-        }
-
         #[test]
         fn natural_exit_kills_the_group_once() {
             let tracker = CountingProcessGroupTracker::default();
             let process = spawn_in_group(&ExecutableData::short_lived(), &tracker);
 
-            let exit_status = wait_for_exit(process);
+            let exit_status = wait_for_exit_in_tests(process);
 
             assert!(exit_status.success());
             assert_eq!(tracker.kills(), 1);
@@ -548,7 +525,7 @@ mod tests {
             let process = spawn_in_group(&ExecutableData::short_lived(), &tracker);
             tracker.fail_kills();
 
-            let exit_status = wait_for_exit(process);
+            let exit_status = wait_for_exit_in_tests(process);
 
             assert!(exit_status.success());
             assert_eq!(tracker.kills(), 1);
