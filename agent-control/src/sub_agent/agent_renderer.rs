@@ -279,8 +279,6 @@ pub(crate) mod tests {
     };
     use crate::agent_type::variable::namespace::{Namespace, VariableName};
     use crate::agent_type::variable::value::VariableValue;
-    use crate::opamp::remote_config::hash::{ConfigState, Hash};
-    use crate::values::config::{Config, LocalConfig, RemoteConfig};
     use crate::values::yaml_config::YAMLConfig;
     use assert_matches::assert_matches;
     use fs::directory_manager::DirectoryManagerFs;
