@@ -4,7 +4,10 @@ use clap::{CommandFactory, Parser, error::ErrorKind};
 use newrelic_agent_control::cli::common::agent_type_validation;
 #[cfg(windows)]
 use newrelic_agent_control::cli::on_host::{data_dir_trust, repair_permissions};
-use newrelic_agent_control::cli::{common::logs, on_host::config_gen};
+use newrelic_agent_control::cli::{
+    common::logs,
+    on_host::{check_connectivity, config_gen},
+};
 use tracing::{Level, error};
 
 #[derive(Debug, clap::Parser)]
@@ -32,6 +35,9 @@ enum Commands {
     /// directories. Stop the Agent Control service before running it.
     #[cfg(windows)]
     RepairPermissions(repair_permissions::Args),
+    /// Checks that the New Relic endpoints needed by Agent Control are reachable, through the proxy
+    /// when there is one, and reports why when they are not.
+    CheckConnectivity(check_connectivity::Args),
     /// Operations on agent type definitions.
     #[command(subcommand)]
     AgentType(AgentTypeCommand),
@@ -66,6 +72,7 @@ fn main() -> ExitCode {
         Commands::VerifyDataDir(args) => data_dir_trust::verify(args),
         #[cfg(windows)]
         Commands::RepairPermissions(args) => repair_permissions::repair(args),
+        Commands::CheckConnectivity(args) => check_connectivity::check(args),
         Commands::AgentType(AgentTypeCommand::Validate(args)) => {
             agent_type_validation::validate(args)
         }
