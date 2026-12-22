@@ -39,8 +39,11 @@ const MAX_LEN: usize = 200;
 /// Separates the [JobNamePrefix] from the pid in the name of the job of a spawned process.
 const PID_SEPARATOR: char = '_';
 
-/// Maximum length of the `_<pid>` suffix: the separator and the 10 digits of `u32::MAX`.
-const PID_SUFFIX_MAX_LEN: usize = 1 + 10;
+/// Number of decimal digits of the longest pid, `u32::MAX`.
+const PID_MAX_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
+
+/// Maximum length of the `_<pid>` suffix: the separator and the digits of the longest pid.
+const PID_SUFFIX_MAX_LEN: usize = PID_SEPARATOR.len_utf8() + PID_MAX_DIGITS;
 
 /// Maximum length of a [JobNamePrefix], so that the name with the pid suffix fits in [`MAX_LEN`].
 const PREFIX_MAX_LEN: usize = MAX_LEN - PID_SUFFIX_MAX_LEN;
@@ -71,9 +74,9 @@ impl TryFrom<String> for JobName {
     type Error = InvalidJobName;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        match invalid_reason(&name, MAX_LEN) {
-            None => Ok(Self(name)),
-            Some(reason) => Err(InvalidJobName { name, reason }),
+        match check_name(&name, MAX_LEN) {
+            Ok(()) => Ok(Self(name)),
+            Err(reason) => Err(InvalidJobName { name, reason }),
         }
     }
 }
@@ -138,9 +141,9 @@ impl TryFrom<String> for JobNamePrefix {
     type Error = InvalidJobNamePrefix;
 
     fn try_from(prefix: String) -> Result<Self, Self::Error> {
-        match invalid_reason(&prefix, PREFIX_MAX_LEN) {
-            None => Ok(Self(prefix)),
-            Some(reason) => Err(InvalidJobNamePrefix { prefix, reason }),
+        match check_name(&prefix, PREFIX_MAX_LEN) {
+            Ok(()) => Ok(Self(prefix)),
+            Err(reason) => Err(InvalidJobNamePrefix { prefix, reason }),
         }
     }
 }
@@ -165,18 +168,19 @@ impl Display for JobNamePrefix {
     }
 }
 
-/// Why `value` is not valid as a name, or a prefix, at most `max_len` long, or `None` if it is.
-fn invalid_reason(value: &str, max_len: usize) -> Option<String> {
+/// Checks that `value` is valid as a name, or a prefix, at most `max_len` long. The error is why
+/// it is not.
+fn check_name(value: &str, max_len: usize) -> Result<(), String> {
     if value.is_empty() {
-        return Some("it is empty".to_string());
+        return Err("it is empty".to_string());
     }
     if value.len() > max_len {
-        return Some(format!("it is longer than {max_len} characters"));
+        return Err(format!("it is longer than {max_len} characters"));
     }
     if !value.chars().all(is_valid_char) {
-        return Some("only ASCII alphanumerics, `-` and `_` are allowed".to_string());
+        return Err("only ASCII alphanumerics, `-` and `_` are allowed".to_string());
     }
-    None
+    Ok(())
 }
 
 fn is_valid_char(c: char) -> bool {

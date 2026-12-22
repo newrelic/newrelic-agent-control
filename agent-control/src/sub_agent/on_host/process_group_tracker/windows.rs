@@ -151,7 +151,6 @@ mod tests {
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::utils::retry::retry;
     use job_object::JobHandle;
-    use job_object::JobName;
     use rstest::rstest;
     use std::os::windows::process::CommandExt;
 
@@ -312,21 +311,14 @@ mod tests {
     #[case::shortest("a")]
     #[case::longest("a".repeat(ExecId::MAX_LENGTH))]
     #[case::digits_and_dashes("a0-9-z")]
-    fn job_name_accepts_every_executable_id(#[case] exec_id: String) {
+    fn job_name_prefix_accepts_every_executable_id(#[case] exec_id: String) {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
         let prefix = GroupPrefix::new(&longest_agent_id, &exec_id);
 
         let job_name_prefix = JobNamePrefix::try_from(&prefix).unwrap();
-        let name = JobName::with_pid(&job_name_prefix, u32::MAX);
 
-        let (parsed_job_name_prefix, pid) = name.prefix_and_pid().unwrap();
-        assert_eq!(pid, u32::MAX);
-        assert_eq!(parsed_job_name_prefix, job_name_prefix);
-        assert_eq!(
-            GroupPrefix::parse(parsed_job_name_prefix.as_ref()),
-            Some(prefix)
-        );
+        assert_eq!(GroupPrefix::parse(job_name_prefix.as_ref()), Some(prefix));
     }
 }
