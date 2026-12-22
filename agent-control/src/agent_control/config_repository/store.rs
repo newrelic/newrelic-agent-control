@@ -4,6 +4,7 @@
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_control::config::{
     AgentControlConfig, AgentControlConfigError, AgentControlDynamicConfig,
+    warn_ignored_config_fields,
 };
 use crate::agent_control::config_repository::repository::{
     AgentControlConfigLoader, AgentControlDynamicConfigRepository,
@@ -102,7 +103,7 @@ where
     /// From the remote config only the AgentControlDynamicConfig is retrieve and if available applied
     /// on top of the local config
     fn _load_config(&self) -> Result<AgentControlConfig, AgentControlConfigError> {
-        let local_config_string: String = self
+        let local_yaml_config = self
             .values_repository
             .load_local(&self.agent_control_id)
             .map_err(|e| {
@@ -112,7 +113,9 @@ where
                 "missing local agent control config".to_string(),
             ))?
             .get_yaml_config()
-            .clone()
+            .clone();
+        warn_ignored_config_fields(&local_yaml_config, "Agent Control local config");
+        let local_config_string: String = local_yaml_config
             .try_into()
             .map_err(|e: YAMLConfigError| AgentControlConfigError(e.to_string()))?;
 
@@ -423,5 +426,57 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    #[parallel]
+    #[tracing_test::traced_test]
+    fn load_local_warns_on_unexpected_fields() {
+        let config_repository = InMemoryConfigRepository::default();
+        let local_config = "agents: {}\nunknown_top: 1\nserver:\n  typo_field: 1\n"
+            .try_into()
+            .unwrap();
+        config_repository
+            .store_local(&AgentID::AgentControl, &local_config)
+            .unwrap();
+
+        let store = AgentControlConfigStore::new(Arc::new(config_repository));
+        AgentControlConfigLoader::load(&store).unwrap();
+
+        assert!(logs_contain("unknown_top"));
+        assert!(logs_contain("server.typo_field"));
+    }
+
+    #[test]
+    #[parallel]
+    #[tracing_test::traced_test]
+    fn load_remote_warns_on_unexpected_fields() {
+        let config_repository = InMemoryConfigRepository::default();
+        let local_config = "agents: {}\nhost_id: some\n".try_into().unwrap();
+        config_repository
+            .store_local(&AgentID::AgentControl, &local_config)
+            .unwrap();
+        let remote_config: YAMLConfig = r#"
+        agents:
+          rolldice:
+            agent_type: "namespace/name:0.0.2"
+            typo_agent: 1
+        unknown_remote: 1
+        "#
+        .try_into()
+        .unwrap();
+        config_repository
+            .store_remote(
+                &AgentID::AgentControl,
+                ResourceOwnership::AgentControl,
+                &remote_config.into(),
+            )
+            .unwrap();
+
+        let store = AgentControlConfigStore::new(Arc::new(config_repository));
+        AgentControlConfigLoader::load(&store).unwrap();
+
+        assert!(logs_contain("agents.rolldice.typo_agent"));
+        assert!(logs_contain("unknown_remote"));
     }
 }

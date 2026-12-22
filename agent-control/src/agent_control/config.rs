@@ -34,73 +34,132 @@ use std::num::NonZeroUsize;
 use std::str::FromStr;
 use std::time::Duration;
 use thiserror::Error;
-use tracing::info;
+use tracing::{info, warn};
 use url::Url;
 use wrapper_with_default::WrapperWithDefault;
 
 /// AgentControlConfig represents the configuration for the agent control.
-#[derive(Debug, Deserialize, Default, PartialEq, Clone)]
+#[derive(Debug, Default, PartialEq, Clone)]
 pub struct AgentControlConfig {
     /// Logging configuration.
-    #[serde(default)]
     pub log: LoggingConfig,
 
     /// Identifier of the host running Agent Control.
-    #[serde(default)]
     pub host_id: String,
 
     /// this is the only part of the config that can be changed with opamp.
-    #[serde(flatten)]
     pub dynamic: AgentControlDynamicConfig,
 
     /// fleet_control contains the OpAMP client configuration
     pub fleet_control: Option<OpAMPClientConfig>,
 
     /// kubernetes-specific settings
-    #[serde(default)]
     pub k8s: Option<K8sConfig>,
 
     /// Local status HTTP server configuration.
-    #[serde(default)]
     pub server: ServerConfig,
 
     /// Proxy configuration for outbound connections.
-    #[serde(default)]
     pub proxy: ProxyConfig,
 
     /// Self-instrumentation (telemetry about Agent Control itself) configuration.
-    #[serde(default)]
     pub self_instrumentation: InstrumentationConfig,
 
     /// Uptime report configuration.
-    #[serde(default)]
     pub uptime_report: UptimeReportConfig,
 
     /// Health-checker configuration.
-    #[serde(default)]
     pub health_check: AgentControlHealthCheckerConfig,
 
     /// Configuration for every value provider that the current AgentControl instance should be able to access.
     /// `secrets_providers` is accepted as a legacy alias for backward compatibility.
-    #[serde(default, alias = "secrets_providers")]
     pub value_providers: Option<ValueProvidersConfig>,
 
     /// Contains the configuration related to host agent packages
-    #[serde(default)]
     pub agent_packages: PackagesConfig,
 
     /// Contains configuration for on-host self-update mechanism
-    #[serde(default)]
     pub self_update: SelfUpdateConfig,
 
     /// Oci configuration (used for AC and agents packages)
-    #[serde(default)]
     pub oci: OciConfig,
 
     /// Configuration for the agent type registry remote source.
     /// Reuses the global `oci` registry/auth; see [AgentTypeConfig].
-    #[serde(default)]
     pub agent_types: AgentTypeConfig,
+}
+
+impl<'de> Deserialize<'de> for AgentControlConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Intermediate type with the dynamic fields inline instead of `flatten`, which would hide
+        // the unknown keys from `serde_ignored`. Keep it in sync with the fields of the config.
+        #[derive(Deserialize)]
+        struct IntermediateAgentControlConfig {
+            #[serde(default)]
+            log: LoggingConfig,
+            #[serde(default)]
+            host_id: String,
+            // Dynamic config fields
+            agents: SubAgentsMap,
+            #[serde(default, deserialize_with = "deserialize_version")]
+            version: Option<Version>,
+            #[serde(default, deserialize_with = "deserialize_chart_version")]
+            chart_version: Option<String>,
+            #[serde(default, deserialize_with = "deserialize_chart_version")]
+            cd_chart_version: Option<String>,
+            fleet_control: Option<OpAMPClientConfig>,
+            #[serde(default)]
+            k8s: Option<K8sConfig>,
+            #[serde(default)]
+            server: ServerConfig,
+            #[serde(default)]
+            proxy: ProxyConfig,
+            #[serde(default)]
+            self_instrumentation: InstrumentationConfig,
+            #[serde(default)]
+            uptime_report: UptimeReportConfig,
+            #[serde(default)]
+            health_check: AgentControlHealthCheckerConfig,
+            #[serde(default, alias = "secrets_providers")]
+            value_providers: Option<ValueProvidersConfig>,
+            #[serde(default)]
+            agent_packages: PackagesConfig,
+            #[serde(default)]
+            self_update: SelfUpdateConfig,
+            #[serde(default)]
+            oci: OciConfig,
+            #[serde(default)]
+            agent_types: AgentTypeConfig,
+        }
+
+        let config = IntermediateAgentControlConfig::deserialize(deserializer)?;
+
+        Ok(AgentControlConfig {
+            log: config.log,
+            host_id: config.host_id,
+            dynamic: AgentControlDynamicConfig {
+                agents: config.agents,
+                version: config.version,
+                chart_version: config.chart_version,
+                cd_chart_version: config.cd_chart_version,
+            },
+            fleet_control: config.fleet_control,
+            k8s: config.k8s,
+            server: config.server,
+            proxy: config.proxy,
+            self_instrumentation: config.self_instrumentation,
+            uptime_report: config.uptime_report,
+            health_check: config.health_check,
+            value_providers: config.value_providers,
+            agent_packages: config.agent_packages,
+            self_update: config.self_update,
+            oci: config.oci,
+            agent_types: config.agent_types,
+        })
+    }
 }
 
 /// Configuration for the on-host self-update mechanism.
@@ -427,6 +486,62 @@ impl Default for DefaultAgentTypeRemote {
     }
 }
 
+/// Renders a path without the `?` segments `serde_ignored` adds for `Option` values,
+/// so it matches the keys as written in the config.
+fn clean_path(path: &serde_ignored::Path) -> String {
+    use serde_ignored::Path;
+
+    fn collect(path: &Path, segments: &mut Vec<String>) {
+        match path {
+            Path::Root => {}
+            Path::Seq { parent, index } => {
+                collect(parent, segments);
+                segments.push(index.to_string());
+            }
+            Path::Map { parent, key } => {
+                collect(parent, segments);
+                segments.push(key.clone());
+            }
+            Path::Some { parent }
+            | Path::NewtypeStruct { parent }
+            | Path::NewtypeVariant { parent } => collect(parent, segments),
+        }
+    }
+
+    let mut segments = Vec::new();
+    collect(path, &mut segments);
+    segments.join(".")
+}
+
+/// Returns the paths of the fields in `value` that `T` ignores when deserializing.
+/// Best effort: if the probe deserialization fails, only the paths found so far are returned.
+fn ignored_fields<T: de::DeserializeOwned>(value: &YAMLConfig) -> Vec<String> {
+    let mut ignored = Vec::new();
+    if let Ok(json) = serde_json::to_value(value) {
+        let _ = serde_ignored::deserialize::<_, _, T>(json, |path| ignored.push(clean_path(&path)));
+    }
+    ignored
+}
+
+/// Like [ignored_fields] for [AgentControlConfig], sorted and without duplicates.
+fn ignored_local_config_fields(value: &YAMLConfig) -> Vec<String> {
+    let mut ignored = ignored_fields::<AgentControlConfig>(value);
+    ignored.sort();
+    ignored.dedup();
+    ignored
+}
+
+/// Logs a warning for every field of `value` ignored by the full [AgentControlConfig] schema.
+pub fn warn_ignored_config_fields(value: &YAMLConfig, config_name: &str) {
+    warn_ignored(ignored_local_config_fields(value), config_name);
+}
+
+fn warn_ignored(ignored: Vec<String>, config_name: &str) {
+    for path in ignored {
+        warn!(field = %path, config = config_name, "Unexpected field will be ignored");
+    }
+}
+
 impl TryFrom<YAMLConfig> for AgentControlConfig {
     type Error = AgentControlConfigError;
 
@@ -551,8 +666,12 @@ fn try_append_agents(
     merged_agents: SubAgentsMap,
     agents_value: serde_json::Value,
 ) -> Result<SubAgentsMap, AgentControlConfigError> {
-    let sub_agents_map: SubAgentsMap = serde_json::from_value(agents_value)
-        .map_err(|err| AgentControlConfigError(format!("invalid agents: {}", err)))?;
+    let mut ignored = Vec::new();
+    let sub_agents_map: SubAgentsMap = serde_ignored::deserialize(agents_value, |path| {
+        ignored.push(format!("{AGENTS_KEY}.{}", clean_path(&path)))
+    })
+    .map_err(|err| AgentControlConfigError(format!("invalid agents: {}", err)))?;
+    warn_ignored(ignored, "Agent Control dynamic config");
 
     let mut merged_agents = merged_agents;
 
@@ -575,6 +694,10 @@ impl TryFrom<YAMLConfig> for AgentControlDynamicConfig {
     type Error = AgentControlConfigError;
 
     fn try_from(value: YAMLConfig) -> Result<Self, Self::Error> {
+        warn_ignored(
+            ignored_fields::<Self>(&value),
+            "Agent Control dynamic config",
+        );
         let value_string = serde_saphyr::to_string(&value)
             .map_err(|e| AgentControlConfigError(format!("deserializing: {e}")))?;
         serde_saphyr::from_str(&value_string)
@@ -1886,5 +2009,89 @@ agent_types:
                 .to_string()
                 .contains("cannot specify both")
         );
+    }
+
+    fn yaml_config(yaml: &str) -> YAMLConfig {
+        YAMLConfig::try_from(yaml).unwrap()
+    }
+
+    #[rstest]
+    #[case::k8s(EXAMPLE_K8S_CONFIG)]
+    #[case::subagents(EXAMPLE_SUBAGENTS_CONFIG)]
+    #[case::legacy_alias("agents: {}\nsecrets_providers: {}\n")]
+    #[case::shipped_default(include_str!("../../../build/package/config.yaml"))]
+    fn test_no_ignored_fields(#[case] yaml: &str) {
+        assert!(ignored_local_config_fields(&yaml_config(yaml)).is_empty());
+    }
+
+    #[rstest]
+    #[case::top_level("unknown_top: 1", "unknown_top")]
+    #[case::key_with_question_mark("'a.?b': 1", "a.?b")]
+    #[case::agent(
+        "agents:\n  a1:\n    agent_type: ns/t:0.0.1\n    typo: 1",
+        "agents.a1.typo"
+    )]
+    #[case::log("log: {zz: 1}", "log.zz")]
+    #[case::server("server: {zz: 1}", "server.zz")]
+    #[case::proxy("proxy: {zz: 1}", "proxy.zz")]
+    #[case::self_instrumentation("self_instrumentation: {zz: 1}", "self_instrumentation.zz")]
+    #[case::uptime_report("uptime_report: {zz: 1}", "uptime_report.zz")]
+    #[case::health_check("health_check: {zz: 1}", "health_check.zz")]
+    #[case::agent_packages("agent_packages: {zz: 1}", "agent_packages.zz")]
+    #[case::self_update("self_update: {zz: 1}", "self_update.zz")]
+    #[case::oci("oci: {zz: 1}", "oci.zz")]
+    #[case::agent_types("agent_types: {zz: 1}", "agent_types.zz")]
+    #[case::value_providers("value_providers: {zz: 1}", "value_providers.zz")]
+    #[case::fleet_control("fleet_control: {endpoint: 'https://a.b', zz: 1}", "fleet_control.zz")]
+    #[case::fleet_control_signature(
+        "fleet_control: {endpoint: 'https://a.b', signature_validation: {zz: 1}}",
+        "fleet_control.signature_validation.zz"
+    )]
+    #[case::k8s(
+        "k8s: {namespace: d, cluster_name: c, namespace_agents: d, zz: 1}",
+        "k8s.zz"
+    )]
+    #[case::k8s_auth_secret(
+        "k8s: {namespace: d, cluster_name: c, namespace_agents: d, auth_secret: {secret_name: a, secret_key_name: b, zz: 1}}",
+        "k8s.auth_secret.zz"
+    )]
+    fn test_ignored_local_fields(#[case] extra: &str, #[case] expected: &str) {
+        // `agents` is required, so it is always present.
+        let yaml = if extra.starts_with("agents:") {
+            extra.to_string()
+        } else {
+            format!("agents: {{}}\n{extra}\n")
+        };
+        assert_eq!(
+            ignored_local_config_fields(&yaml_config(&yaml)),
+            vec![expected.to_string()]
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn test_dynamic_try_from_warns_on_ignored_fields() {
+        let cfg = yaml_config(
+            "agents:\n  a1:\n    agent_type: ns/t:0.0.1\n    typo: 1\nunknown_top: 1\n",
+        );
+        AgentControlDynamicConfig::try_from(cfg).unwrap();
+        assert!(logs_contain("agents.a1.typo"));
+        assert!(logs_contain("unknown_top"));
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn test_remote_config_warns_on_ignored_agent_fields() {
+        let remote = OpampRemoteConfig::new(
+            AgentID::try_from("test-agent").unwrap(),
+            Hash::default(),
+            crate::opamp::remote_config::hash::ConfigState::Applying,
+            ConfigurationMap::new(HashMap::from([(
+                format!("{AGENT_CONFIG_PREFIX}-c"),
+                "agents:\n  agent-1:\n    agent_type: ns/t:0.0.1\n    typo: 1\n".to_string(),
+            )])),
+        );
+        AgentControlDynamicConfig::try_from(&remote).unwrap();
+        assert!(logs_contain("agents.agent-1.typo"));
     }
 }
