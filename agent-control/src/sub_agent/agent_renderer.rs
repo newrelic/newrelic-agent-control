@@ -11,6 +11,7 @@ use crate::agent_type::runtime_config::{Runtime, rendered};
 use crate::agent_type::templates::Templateable;
 use crate::agent_type::variable::dynamic_variables::{DynamicVariables, DynamicVariablesError};
 use crate::agent_type::variable::value::VariableValues;
+use crate::sub_agent::config_hash::ConfigHash;
 use crate::sub_agent::identity::AgentIdentity;
 use crate::sub_agent::on_host::managed_process::spawned_process::log_files::agent_log_dir;
 use crate::value_provider::{Registry, ValueProvider, ValueProviderType};
@@ -49,6 +50,7 @@ pub enum AgentRendererError {
 pub struct RenderedAgent {
     agent_identity: AgentIdentity,
     runtime_config: rendered::Runtime,
+    config_hash: ConfigHash,
 }
 
 impl Display for RenderedAgent {
@@ -58,11 +60,27 @@ impl Display for RenderedAgent {
 }
 
 impl RenderedAgent {
-    pub(crate) fn new(agent_identity: AgentIdentity, runtime_config: rendered::Runtime) -> Self {
+    pub(crate) fn new(
+        agent_identity: AgentIdentity,
+        runtime_config: rendered::Runtime,
+        config_hash: ConfigHash,
+    ) -> Self {
         Self {
             agent_identity,
             runtime_config,
+            config_hash,
         }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used once the hash is part of the process group names"
+        )
+    )]
+    pub(crate) fn config_hash(&self) -> &ConfigHash {
+        &self.config_hash
     }
 
     pub(crate) fn get_onhost_config(&self) -> Result<&OnHost, AgentRendererError> {
@@ -190,6 +208,7 @@ where
         user_values: YAMLConfig,
     ) -> Result<RenderedAgent, AgentRendererError> {
         let agent_type = self.registry.get(&agent_identity.agent_type_id)?;
+        let config_hash = ConfigHash::new(&user_values, &agent_identity.agent_type_id);
 
         let agent_attributes = AgentAttributes::try_new(
             agent_identity.id.to_owned(),
@@ -228,6 +247,7 @@ where
         Ok(RenderedAgent::new(
             agent_identity.clone(),
             rendered_runtime_config,
+            config_hash,
         ))
     }
 }
@@ -481,6 +501,27 @@ deployment:
                 "bar".to_string(),
             ]),
             on_host.executables.first().unwrap().args.clone()
+        );
+    }
+
+    fn config_hash_rendering(values: YAMLConfig) -> ConfigHash {
+        let (registry, agent_identity) = registry_for_testing(SIMPLE_AGENT_TYPE);
+        let renderer = AgentRenderer::new_for_testing(registry);
+        renderer
+            .render_agent(&agent_identity, values)
+            .unwrap()
+            .config_hash()
+            .clone()
+    }
+
+    #[test]
+    fn config_hash_changes_with_the_values() {
+        let values = testing_values(SIMPLE_AGENT_VALUES);
+        let other_values = testing_values(SIMPLE_AGENT_OTHER_VALUES);
+
+        assert_ne!(
+            config_hash_rendering(values),
+            config_hash_rendering(other_values)
         );
     }
 
@@ -1022,6 +1063,10 @@ deployment:
 
     const SIMPLE_AGENT_VALUES: &str = r#"
 config_path: /some/path/config
+"#;
+
+    const SIMPLE_AGENT_OTHER_VALUES: &str = r#"
+config_path: /some/other/path/config
 "#;
 
     const SIMPLE_AGENT_VALUES_REQUIRED_MISSING: &str = r#"

@@ -24,6 +24,10 @@ impl YAMLConfig {
         self.0.is_empty()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter()
+    }
+
     /// Removes a key from the YAMLConfig returning it if it exists.
     pub fn remove_key(&mut self, key: &str) -> Option<Value> {
         self.0.remove(key)
