@@ -180,10 +180,11 @@ impl Cgroup {
         Ok(self.main_process_runs()?.then_some(self.pid))
     }
 
-    /// Whether the main process is still a member and runs as such. A member of the cgroup can't
-    /// be an unrelated process that reused the pid, and `spawn_process_in_new_group` makes the
-    /// main process lead its own process group, which a descendant reusing the pid only does if
-    /// it starts a group of its own.
+    /// Whether the main process, the one the cgroup is named after, is still running.
+    ///
+    /// Membership alone is not enough: after the main process exits, its pid can be reused by a
+    /// descendant still in the cgroup. `spawn_process_in_new_group` makes the main process lead its
+    /// own process group, and such a descendant doesn't, unless it starts a group of its own.
     fn main_process_runs(&self) -> Result<bool, ProcessGroupTrackerError> {
         let members = self
             .tracker
