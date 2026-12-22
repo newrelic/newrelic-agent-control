@@ -66,10 +66,10 @@ impl CgroupTracker {
     }
 
     /// Handle to the cgroup `name` of the process `pid`. The cgroup may not exist.
-    pub fn cgroup<'a>(&'a self, name: &'a CgroupName, pid: u32) -> CgroupHandle<'a> {
+    pub fn cgroup(&self, name: &CgroupName, pid: u32) -> CgroupHandle {
         CgroupHandle {
-            tracker: self,
-            name,
+            tracker: self.clone(),
+            name: name.clone(),
             pid,
         }
     }
@@ -107,11 +107,11 @@ impl CgroupTracker {
     ///
     /// That cleanup can also remove the empty cgroup of a concurrent spawn with the same name
     /// that has not joined it yet, so don't spawn with the same name concurrently.
-    pub fn spawn_in_new_cgroup<'a>(
-        &'a self,
-        name: &'a CgroupName,
+    pub fn spawn_in_new_cgroup(
+        &self,
+        name: &CgroupName,
         mut command: Command,
-    ) -> Result<(CgroupHandle<'a>, Child), CgroupTrackerError> {
+    ) -> Result<(CgroupHandle, Child), CgroupTrackerError> {
         let root = self.base.join(CGROUP_ROOT);
         fs::create_dir_all(&root)
             .map_err(CgroupTrackerError::io(CgroupOperation::Create, &root))?;
@@ -239,16 +239,16 @@ mod pre_exec {
     }
 }
 
-/// Cheap, short-lived handle to the cgroup [CgroupName] of a process under a [CgroupTracker].
-/// It borrows both, so build it where it is used. The cgroup may not exist on disk.
-#[derive(Debug, Clone, Copy)]
-pub struct CgroupHandle<'a> {
-    tracker: &'a CgroupTracker,
-    name: &'a CgroupName,
+/// Handle to the cgroup [CgroupName] of a process under a [CgroupTracker]. It owns copies of
+/// both, so it can be kept for as long as the cgroup is tracked. The cgroup may not exist on disk.
+#[derive(Debug, Clone)]
+pub struct CgroupHandle {
+    tracker: CgroupTracker,
+    name: CgroupName,
     pid: u32,
 }
 
-impl CgroupHandle<'_> {
+impl CgroupHandle {
     /// Pid of the process the cgroup was created for. It may have exited.
     pub fn pid(&self) -> u32 {
         self.pid
@@ -450,7 +450,7 @@ mod tests {
         cgroups
     }
 
-    impl CgroupHandle<'_> {
+    impl CgroupHandle {
         /// Creates the cgroup directory, as a stand-in for the one a spawned child creates.
         fn create(&self) {
             fs::create_dir_all(self.path()).unwrap();

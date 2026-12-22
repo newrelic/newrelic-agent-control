@@ -47,6 +47,12 @@ pub fn platform_process_group_tracker(
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
 
+impl ProcessGroupTrackerError {
+    fn new(err: impl fmt::Display) -> Self {
+        Self(err.to_string())
+    }
+}
+
 /// The part of the identity of a group known before its process is spawned: the agent and the
 /// executable. Trackers with named groups start their names with it, `<agent_id>_<exec_id>`, and
 /// may complete them with what is only known later: the trackers add the pid of the process,
@@ -99,6 +105,8 @@ impl fmt::Display for GroupPrefix {
 /// executable of an agent. Agent Control keeps it to stop the whole process tree, and trackers
 /// that give groups a stable identity can also use it to find the processes of a previous
 /// Agent Control run and adopt them.
+///
+/// Clones act as the same tracker: any state an implementation holds must be shared among them.
 pub trait ProcessGroupTracker: Clone + Send + 'static {
     type Group: TrackedProcessGroup;
 
@@ -215,7 +223,7 @@ pub mod tests {
             _prefix: &GroupPrefix,
             _command: Command,
         ) -> Result<(Self::Group, Child), ProcessGroupTrackerError> {
-            Err(ProcessGroupTrackerError("invalid name".to_string()))
+            Err(tracker_error("invalid name"))
         }
 
         fn filter_tracked_groups(
@@ -227,7 +235,7 @@ pub mod tests {
     }
 
     pub fn tracker_error(message: &str) -> ProcessGroupTrackerError {
-        ProcessGroupTrackerError(message.to_string())
+        ProcessGroupTrackerError::new(message)
     }
 
     /// What the groups of a [`CountingProcessGroupTracker`] answer to `running_main_pid`.
@@ -341,9 +349,7 @@ pub mod tests {
         ) -> Result<(CountingProcessGroup, Child), ProcessGroupTrackerError> {
             #[cfg(target_family = "unix")]
             command.process_group(0);
-            let child = command
-                .spawn()
-                .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+            let child = command.spawn().map_err(ProcessGroupTrackerError::new)?;
             let group = CountingProcessGroup {
                 tracker: self.clone(),
                 prefix: prefix.clone(),

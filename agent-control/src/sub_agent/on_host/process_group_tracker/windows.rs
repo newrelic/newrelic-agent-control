@@ -33,14 +33,14 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
         let (job, child) = match self {
             Self::Temporary => {
                 let (job, child) = TemporaryJobObject::new_with_spawned_process(&mut command)
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                    .map_err(ProcessGroupTrackerError::new)?;
                 (Job::Temporary(job), child)
             }
             Self::Permanent => {
                 let job_name_prefix = JobNamePrefix::try_from(prefix)?;
                 let (job, child) =
                     PermanentJobObject::new_with_spawned_process(&job_name_prefix, &mut command)
-                        .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                        .map_err(ProcessGroupTrackerError::new)?;
                 (Job::Permanent(job), child)
             }
         };
@@ -62,8 +62,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
         match self {
             Self::Temporary => Ok(Vec::new()),
             Self::Permanent => {
-                let names =
-                    list_job_names().map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                let names = list_job_names().map_err(ProcessGroupTrackerError::new)?;
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
@@ -98,8 +97,7 @@ impl TryFrom<&GroupPrefix> for JobNamePrefix {
     type Error = ProcessGroupTrackerError;
 
     fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
-        JobNamePrefix::try_from(prefix.to_string())
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        JobNamePrefix::try_from(prefix.to_string()).map_err(ProcessGroupTrackerError::new)
     }
 }
 
@@ -125,10 +123,10 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
         match self.job {
             Job::Temporary(temporary_job) => temporary_job
                 .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
-                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+                .map_err(ProcessGroupTrackerError::new),
             Job::Permanent(permanent_job) => permanent_job
                 .terminate_processes_and_remove(JOB_EMPTY_TIMEOUT)
-                .map_err(|err| ProcessGroupTrackerError(err.to_string())),
+                .map_err(ProcessGroupTrackerError::new),
         }
     }
 
