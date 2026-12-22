@@ -107,14 +107,15 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
     ///
     /// On Unix the command also leads a new OS process group, so its process group id equals its
     /// pid: signaling `-pid` reaches it and everything it spawns. Implementations must keep this,
-    /// as it is what [`TrackedProcessGroup::try_adopt`] relies on to tell the main process apart.
-    fn spawn_process_in_new_group(
+    /// as it is what [`TrackedProcessGroup::running_main_pid`] relies on to tell the main
+    /// process apart.
+    fn spawn_in_new_group(
         &self,
         prefix: &GroupPrefix,
         command: Command,
     ) -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
 
-    /// Gets the groups ever created with [`Self::spawn_process_in_new_group`] that still exist
+    /// Gets the groups ever created with [`Self::spawn_in_new_group`] that still exist
     /// and whose prefix `filter` accepts. Trackers whose groups cannot be found again return none.
     /// The groups the filter rejects are never opened.
     fn filter_tracked_groups(
@@ -129,16 +130,15 @@ pub trait TrackedProcessGroup {
     fn prefix(&self) -> &GroupPrefix;
 
     /// Kills every member and removes the group.
-    fn kill(self) -> Result<(), ProcessGroupTrackerError>;
+    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError>;
 
-    /// The process a previous Agent Control run started for the executable and that is still
-    /// running, to keep supervising it instead of spawning another. `None` if it has to be
-    /// spawned. Groups that cannot be found again never adopt.
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
-
-    /// Whether `pid` is still the process the executable was started as. Trackers that cannot
-    /// answer return an explicit "not supported" error.
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError>;
+    /// The pid of the process the group was created for, while it still runs as the main process
+    /// of the executable. `None` if it is gone or the group cannot be found again.
+    ///
+    /// It tells whether a group left by a previous run can be adopted, and whether a process that
+    /// is not our child, so only an adopted one, is still running. Folding "cannot tell" into
+    /// `None` is safe: a group that cannot tell never adopts, so it is never asked about liveness.
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
 }
 
 /// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold
@@ -155,10 +155,10 @@ pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
     })?;
 
     for group in stale_groups {
-        // Cloned because `kill` consumes the group and the failure log still needs the exec id.
+        // Cloned because `kill_and_remove` consumes the group and the failure log still needs the exec id.
         let exec_id = group.prefix().exec_id().clone();
         info!(%agent_id, %exec_id, "Killing the process group of an executable the agent no longer declares");
-        if let Err(err) = group.kill() {
+        if let Err(err) = group.kill_and_remove() {
             warn!(%agent_id, %exec_id, %err, "Failed to kill a process group");
         }
     }
@@ -210,7 +210,7 @@ pub mod tests {
     impl ProcessGroupTracker for FailingProcessGroupTracker {
         type Group = TestProcessGroup;
 
-        fn spawn_process_in_new_group(
+        fn spawn_in_new_group(
             &self,
             _prefix: &GroupPrefix,
             _command: Command,
@@ -230,29 +230,28 @@ pub mod tests {
         ProcessGroupTrackerError(message.to_string())
     }
 
-    /// What the groups of a [`CountingProcessGroupTracker`] answer to `is_leader`.
+    /// What the groups of a [`CountingProcessGroupTracker`] answer to `running_main_pid`.
     #[derive(Clone, Copy, Default)]
-    pub enum Leadership {
+    pub enum MainProcess {
         #[default]
-        NotSupported,
+        Gone,
         Fails,
-        Is(bool),
-        /// The pid is the leader while a process with that pid exists.
+        Runs(u32),
+        /// The pid runs while a process with that pid exists.
         #[cfg(target_family = "unix")]
-        WhileProcessExists,
+        RunsWhileExists(u32),
     }
 
     /// Tracker that spawns the command as it is and counts how many times its groups are killed.
-    /// Its `tracked_groups` stand in for the groups a previous run left behind. The groups adopt
-    /// `adopted_pid` when set and answer `is_leader` as the leadership says.
+    /// Its `tracked_groups` stand in for the groups a previous run left behind. Every group
+    /// answers `running_main_pid` as `main_process` says, which tests can change to stand in
+    /// for the process exiting.
     #[derive(Clone, Default)]
     pub struct CountingProcessGroupTracker {
         kills: Arc<AtomicUsize>,
         killed_groups: Arc<Mutex<Vec<(AgentID, ExecId)>>>,
         kill_fails: Arc<AtomicBool>,
-        adopted_pid: Option<u32>,
-        adoption_fails: bool,
-        leadership: Leadership,
+        main_process: Arc<Mutex<MainProcess>>,
         tracked_groups: Vec<(AgentID, ExecId)>,
     }
 
@@ -265,29 +264,29 @@ pub mod tests {
 
         /// A tracker with the group a previous run left for an executable, which fails to adopt.
         pub fn with_failing_adoption(previous_group: (AgentID, ExecId)) -> Self {
-            Self {
-                adoption_fails: true,
-                tracked_groups: vec![previous_group],
-                ..Self::default()
-            }
+            Self::adopting(vec![previous_group], MainProcess::Fails)
         }
 
         pub fn fail_kills(&self) {
             self.kill_fails.store(true, Ordering::SeqCst);
         }
 
-        /// A tracker with the groups a previous run left, each of them still running `pid`.
+        /// A tracker with the groups a previous run left, each of them answering as
+        /// `main_process` says.
         pub fn adopting(
             previous_groups: Vec<(AgentID, ExecId)>,
-            pid: u32,
-            leadership: Leadership,
+            main_process: MainProcess,
         ) -> Self {
             Self {
-                adopted_pid: Some(pid),
-                leadership,
+                main_process: Arc::new(Mutex::new(main_process)),
                 tracked_groups: previous_groups,
                 ..Self::default()
             }
+        }
+
+        /// Changes what every group answers from now on, as when the main process exits.
+        pub fn set_main_process(&self, main_process: MainProcess) {
+            *self.main_process.lock().unwrap() = main_process;
         }
 
         /// A tracker whose `tracked_groups` are one group of each of the agents.
@@ -335,7 +334,7 @@ pub mod tests {
     impl ProcessGroupTracker for CountingProcessGroupTracker {
         type Group = CountingProcessGroup;
 
-        fn spawn_process_in_new_group(
+        fn spawn_in_new_group(
             &self,
             prefix: &GroupPrefix,
             mut command: Command,
@@ -379,7 +378,7 @@ pub mod tests {
             &self.prefix
         }
 
-        fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+        fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
             self.tracker.kills.fetch_add(1, Ordering::SeqCst);
             self.tracker.killed_groups.lock().unwrap().push((
                 self.prefix.agent_id().clone(),
@@ -391,26 +390,16 @@ pub mod tests {
             Ok(())
         }
 
-        fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-            if self.tracker.adoption_fails {
-                return Err(tracker_error("adoption failed"));
-            }
-            Ok(self.tracker.adopted_pid)
-        }
-
-        #[cfg_attr(target_family = "windows", allow(unused_variables))]
-        fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-            match self.tracker.leadership {
-                Leadership::NotSupported => Err(tracker_error(
-                    "leader is not supported by the counting groups",
-                )),
-                Leadership::Fails => Err(tracker_error("leader lookup failed")),
-                Leadership::Is(is_leader) => Ok(is_leader),
+        fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+            match *self.tracker.main_process.lock().unwrap() {
+                MainProcess::Gone => Ok(None),
+                MainProcess::Fails => Err(tracker_error("main process lookup failed")),
+                MainProcess::Runs(pid) => Ok(Some(pid)),
                 #[cfg(target_family = "unix")]
-                Leadership::WhileProcessExists => {
+                MainProcess::RunsWhileExists(pid) => {
                     match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
-                        Ok(()) => Ok(true),
-                        Err(nix::errno::Errno::ESRCH) => Ok(false),
+                        Ok(()) => Ok(Some(pid)),
+                        Err(nix::errno::Errno::ESRCH) => Ok(None),
                         Err(err) => Err(tracker_error(&err.to_string())),
                     }
                 }

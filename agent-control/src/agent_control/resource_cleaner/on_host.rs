@@ -121,7 +121,7 @@ where
         for group in groups {
             let agent_id = group.prefix().agent_id().clone();
             info!(%agent_id, "Killing the process group of an agent no longer in the fleet config");
-            if let Err(err) = group.kill() {
+            if let Err(err) = group.kill_and_remove() {
                 warn!(%agent_id, %err, "Failed to kill a process group");
             }
         }

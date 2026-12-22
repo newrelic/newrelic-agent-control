@@ -29,7 +29,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             }
             Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => {
                 // The process is reaped, so nothing it left behind is a zombie of the group.
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
                 }
                 ProcessState::Exited(Self::process_exit(status))
@@ -59,14 +59,14 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// while its group still reports it as the main process. A failed lookup keeps it running,
     /// the safer outcome, as for the `waitpid` errors above.
     fn try_wait_not_child(self) -> ProcessState<Self> {
-        match self.group.is_leader(self.pid) {
-            Ok(true) => ProcessState::Running(self),
+        match self.group.running_main_pid() {
+            Ok(Some(_)) => ProcessState::Running(self),
             Err(err) => {
                 debug!(pid = self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
                 ProcessState::Running(self)
             }
-            Ok(false) => {
-                if let Err(err) = self.group.kill() {
+            Ok(None) => {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
                 }
                 ProcessState::Exited(ProcessExit::Unknown)
@@ -94,13 +94,13 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         match self.sigkill() {
             Ok(()) => {
                 let exit_status = self.wait();
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
                 }
                 exit_status
             }
             Err(e) => {
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after failing to force kill the executable: {err}");
                 }
                 Err(CommandError::IOError(io::Error::from(e)))
@@ -110,7 +110,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 
     /// Sends SIGKILL to the process and everything it has spawned. The tracker starts the process
     /// leading its own process group (pgid = pid, see
-    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_process_in_new_group`]),
+    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_in_new_group`]),
     /// and adoption only picks such a process, so signaling the group reaches all of them, also when the
     /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
     /// only the process itself is signaled. A process that is already gone is not an error.
@@ -163,7 +163,7 @@ mod tests {
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        CountingProcessGroup, CountingProcessGroupTracker, Leadership,
+        CountingProcessGroup, CountingProcessGroupTracker, MainProcess,
     };
     use crate::sub_agent::on_host::process_group_tracker::{
         PlatformProcessGroupTracker, ProcessGroupTracker,
@@ -271,17 +271,16 @@ mod tests {
         .unwrap();
     }
 
+    /// Supervises the process the group reports as `main_process`, which must run.
     fn adopt(
-        pid: u32,
-        leadership: Leadership,
+        main_process: MainProcess,
     ) -> (
         CountingProcessGroupTracker,
         SupervisedProcess<CountingProcessGroup>,
     ) {
         let tracker = CountingProcessGroupTracker::adopting(
             vec![(AgentID::AgentControl, exec_id("test"))],
-            pid,
-            leadership,
+            main_process,
         );
         let process = SupervisedProcess::start(
             &tracker,
@@ -311,7 +310,7 @@ mod tests {
             .unwrap();
         let pid_t = Pid::from_raw(pid as i32);
         assert_ne!(getpgid(Some(pid_t)).unwrap(), pid_t);
-        let (_tracker, process) = adopt(pid, Leadership::NotSupported);
+        let (_tracker, process) = adopt(MainProcess::Runs(pid));
 
         process.force_kill().unwrap();
 
@@ -319,9 +318,9 @@ mod tests {
     }
 
     #[test]
-    fn adopted_process_stays_running_while_the_group_reports_the_leader() {
+    fn adopted_process_stays_running_while_the_group_reports_it_as_the_main_process() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(pid, Leadership::Is(true));
+        let (tracker, process) = adopt(MainProcess::Runs(pid));
 
         let state = process.try_wait();
 
@@ -331,9 +330,10 @@ mod tests {
     }
 
     #[test]
-    fn adopted_process_stays_running_when_the_leader_lookup_fails() {
+    fn adopted_process_stays_running_when_the_main_process_lookup_fails() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(pid, Leadership::Fails);
+        let (tracker, process) = adopt(MainProcess::Runs(pid));
+        tracker.set_main_process(MainProcess::Fails);
 
         let state = process.try_wait();
 
@@ -343,9 +343,10 @@ mod tests {
     }
 
     #[test]
-    fn adopted_process_exits_with_unknown_status_when_the_leader_is_gone() {
+    fn adopted_process_exits_with_unknown_status_when_the_main_process_is_gone() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(pid, Leadership::Is(false));
+        let (tracker, process) = adopt(MainProcess::Runs(pid));
+        tracker.set_main_process(MainProcess::Gone);
 
         let state = process.try_wait();
 
@@ -357,7 +358,7 @@ mod tests {
     #[test]
     fn waiting_a_process_that_is_not_our_child_returns_unknown() {
         let pid = start_process_that_is_not_our_child();
-        let (_tracker, process) = adopt(pid, Leadership::NotSupported);
+        let (_tracker, process) = adopt(MainProcess::Runs(pid));
 
         let exit = process.wait().unwrap();
 
@@ -368,7 +369,7 @@ mod tests {
     #[test]
     fn shutting_down_an_adopted_process_terminates_it_and_removes_the_group() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(pid, Leadership::WhileProcessExists);
+        let (tracker, process) = adopt(MainProcess::RunsWhileExists(pid));
 
         let exit = process.shutdown().unwrap();
 
