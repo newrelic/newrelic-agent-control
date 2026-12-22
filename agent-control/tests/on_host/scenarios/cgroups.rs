@@ -25,6 +25,9 @@ use cgroup_tracker::{CgroupName, CgroupTracker, CgroupVersion};
 use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
+use newrelic_agent_control::agent_type::agent_type_id::AgentTypeID;
+use newrelic_agent_control::sub_agent::config_hash::ConfigHash;
+use newrelic_agent_control::values::yaml_config::YAMLConfig;
 use nix::unistd::{Pid, getpgid};
 use opamp_client::opamp::proto::RemoteConfigStatuses;
 use std::fs;
@@ -34,6 +37,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const EXEC_ID: &str = "test-executable";
+
+/// The local config of the sub-agent. It is part of the name of its cgroups.
+const LOCAL_CONFIG: &str = "fake_variable: value";
 
 /// Writes its pid to `{pid_dir}/{exec_id}.pid`, see [`Scenario::pid_of`].
 const PID_FILE_SLEEP: &str = "echo $$ > {pid_dir}/{exec_id}.pid; exec sleep 3600";
@@ -47,6 +53,7 @@ const DETACHED_SLEEP: &str = "setsid sleep 3600 & wait";
 /// script can leave files (such as its pid) for the test to read.
 struct Scenario {
     agent_id: String,
+    config_hash: ConfigHash,
     dirs: TempBasePaths,
     opamp_server: FakeServer,
     pid_dir: TempDir,
@@ -98,18 +105,18 @@ impl Scenario {
                 )
             })
             .collect();
-        let agent_type = OnHostCustomAgentTypeBuilder::empty()
+        let agent_type_id = OnHostCustomAgentTypeBuilder::empty()
             .with_executables(Some(&executables_yaml))
             .write(dirs.local_dir());
         OnHostAgentControlConfigBuilder::new(opamp_server.endpoint(), opamp_server.jwks_endpoint())
-            .with_agent(&agent_id, agent_type)
+            .with_agent(&agent_id, agent_type_id.clone())
             .write(dirs.local_dir());
-        create_local_config(
-            agent_id.clone(),
-            "fake_variable: value".to_string(),
-            dirs.local_dir(),
-        );
+        create_local_config(agent_id.clone(), LOCAL_CONFIG.to_string(), dirs.local_dir());
         Self {
+            config_hash: ConfigHash::new(
+                &YAMLConfig::try_from(LOCAL_CONFIG).unwrap(),
+                &AgentTypeID::try_from(agent_type_id.as_str()).unwrap(),
+            ),
             agent_id,
             dirs,
             opamp_server,
@@ -174,7 +181,8 @@ impl Drop for Scenario {
     fn drop(&mut self) {
         self.stop();
         for exec_id in &self.exec_ids {
-            TestExecutableCgroups::new(&self.agent_id, exec_id).kill_and_remove();
+            TestExecutableCgroups::new(&self.agent_id, exec_id, &self.config_hash)
+                .kill_and_remove();
         }
     }
 }
@@ -187,10 +195,10 @@ struct TestExecutableCgroups {
 }
 
 impl TestExecutableCgroups {
-    fn new(agent_id: &str, exec_id: &str) -> Self {
+    fn new(agent_id: &str, exec_id: &str, config_hash: &ConfigHash) -> Self {
         Self {
             tracker: CgroupTracker::detect().unwrap(),
-            name: CgroupName::try_from(format!("{agent_id}_{exec_id}")).unwrap(),
+            name: CgroupName::try_from(format!("{agent_id}_{exec_id}_{config_hash}")).unwrap(),
         }
     }
 
@@ -328,14 +336,17 @@ fn flag_off_creates_no_cgroups() {
 #[ignore = "run by the detached-processes integration target"]
 fn spawn_places_the_executable_in_its_cgroup() {
     let scenario = Scenario::start(&[(EXEC_ID, PID_FILE_SLEEP)], true);
-    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID, &scenario.config_hash);
 
     let member = cgroups.wait_for_single_member();
 
     let pid = scenario.pid_of(EXEC_ID);
     assert_eq!(member, pid);
     assert!(
-        cgroup_of(pid).ends_with(&format!("_nr-ac/{}_{EXEC_ID}_{pid}", scenario.agent_id)),
+        cgroup_of(pid).ends_with(&format!(
+            "_nr-ac/{}_{EXEC_ID}_{}_{pid}",
+            scenario.agent_id, scenario.config_hash
+        )),
         "unexpected cgroup: {}",
         cgroup_of(pid)
     );
@@ -345,7 +356,7 @@ fn spawn_places_the_executable_in_its_cgroup() {
 #[ignore = "run by the detached-processes integration target"]
 fn removing_the_sub_agent_sweeps_descendants_that_left_the_process_group() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID, &scenario.config_hash);
     let members = cgroups.wait_for_members(2);
 
     scenario.remove_sub_agent();
@@ -367,7 +378,7 @@ fn removing_the_sub_agent_sweeps_descendants_that_left_the_process_group() {
 #[ignore = "run by the detached-processes integration target"]
 fn the_process_a_cgroup_is_named_after_is_adopted_as_the_main_process() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID, &scenario.config_hash);
     let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();
@@ -398,7 +409,7 @@ fn the_process_a_cgroup_is_named_after_is_adopted_as_the_main_process() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID, &scenario.config_hash);
     let members = cgroups.wait_for_members(2);
     scenario.stop();
     assert!(members.iter().all(|pid| is_alive(*pid)));
@@ -420,7 +431,7 @@ fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_right_after_start_leaves_no_process_or_cgroup() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID, &scenario.config_hash);
     let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();

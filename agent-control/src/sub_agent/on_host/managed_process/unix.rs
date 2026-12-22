@@ -161,7 +161,9 @@ mod tests {
     use super::*;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
+    use crate::sub_agent::config_hash::ConfigHash;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
+    use crate::sub_agent::on_host::process_group_tracker::GroupPrefix;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroup, CountingProcessGroupTracker, TestMainProcess,
     };
@@ -183,6 +185,7 @@ mod tests {
             &PlatformProcessGroupTracker::default(),
             &AgentID::AgentControl,
             &executable,
+            &ConfigHash::test_default(),
             None,
         )
         .unwrap()
@@ -279,7 +282,11 @@ mod tests {
         SupervisedProcess<CountingProcessGroup>,
     ) {
         let tracker = CountingProcessGroupTracker::adopting(
-            vec![(AgentID::AgentControl, exec_id("test"))],
+            vec![GroupPrefix::new(
+                &AgentID::AgentControl,
+                &exec_id("test"),
+                &ConfigHash::test_default(),
+            )],
             main_process,
         );
         let process = SupervisedProcess::start(
@@ -289,6 +296,7 @@ mod tests {
                 shutdown_timeout: Duration::from_millis(200),
                 ..ExecutableData::new(exec_id("test"), "sleep".to_string())
             },
+            &ConfigHash::test_default(),
             None,
         )
         .unwrap();

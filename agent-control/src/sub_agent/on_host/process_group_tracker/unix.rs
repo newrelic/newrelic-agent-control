@@ -160,13 +160,14 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
+    use crate::sub_agent::config_hash::ConfigHash;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
     use tempfile::TempDir;
 
     fn group_prefix(exec: &str) -> GroupPrefix {
-        GroupPrefix::new(&agent_id(), &exec_id(exec))
+        GroupPrefix::new(&agent_id(), &exec_id(exec), &ConfigHash::test_default())
     }
 
     fn agent_id() -> AgentID {
@@ -192,8 +193,16 @@ mod tests {
         UnixProcessGroupTracker::Cgroup(CgroupTracker::from_parts(dir.path(), CgroupVersion::V1))
     }
 
+    /// Where the hash of the test configuration goes in the names of the cgroups the tests create.
+    const HASH: &str = "HASH";
+
+    /// Replaces [HASH] in `name` by the hash of the test configuration.
+    fn with_hash(name: &str) -> String {
+        name.replace(HASH, &ConfigHash::test_default().to_string())
+    }
+
     fn create_cgroup(dir: &TempDir, dir_name: &str) {
-        create_dir_all(dir.path().join("_nr-ac").join(dir_name)).unwrap();
+        create_dir_all(dir.path().join("_nr-ac").join(with_hash(dir_name))).unwrap();
     }
 
     fn sorted_agent_ids(groups: &[impl TrackedProcessGroup]) -> Vec<String> {
@@ -206,13 +215,14 @@ mod tests {
     }
 
     #[rstest]
-    #[case::every_agent(&["agent-a_exec-1_1", "agent-a_exec-2_2", "agent-b_exec-1_3"], &["agent-a", "agent-a", "agent-b"])]
-    #[case::invalid_executable_id(&["agent-a_my_exec_1"], &[])]
-    #[case::without_pid(&["agent-a_exec"], &[])]
-    #[case::without_separator(&["agentexec_1"], &[])]
-    #[case::empty_agent(&["_exec_1"], &[])]
-    #[case::invalid_agent(&["Agent_exec_1"], &[])]
-    #[case::unrelated_next_to_agent(&["agent-a_exec_1", "unrelated"], &["agent-a"])]
+    #[case::every_agent(&["agent-a_exec-1_HASH_1", "agent-a_exec-2_HASH_2", "agent-b_exec-1_HASH_3"], &["agent-a", "agent-a", "agent-b"])]
+    #[case::invalid_executable_id(&["agent-a_my_exec_HASH_1"], &[])]
+    #[case::without_hash(&["agent-a_exec_1"], &[])]
+    #[case::without_pid(&["agent-a_exec_HASH"], &[])]
+    #[case::without_separator(&["agentexec_HASH_1"], &[])]
+    #[case::empty_agent(&["_exec_HASH_1"], &[])]
+    #[case::invalid_agent(&["Agent_exec_HASH_1"], &[])]
+    #[case::unrelated_next_to_agent(&["agent-a_exec_HASH_1", "unrelated"], &["agent-a"])]
     #[case::no_cgroups(&[], &[])]
     fn cgroup_tracker_tracks_the_groups_of_agent_executables(
         #[case] cgroups: &[&str],
@@ -231,8 +241,8 @@ mod tests {
     #[test]
     fn cgroup_tracker_only_returns_the_groups_the_filter_accepts() {
         let dir = TempDir::new().unwrap();
-        create_cgroup(&dir, "agent-a_exec_1");
-        create_cgroup(&dir, "agent-b_exec_2");
+        create_cgroup(&dir, "agent-a_exec_HASH_1");
+        create_cgroup(&dir, "agent-b_exec_HASH_2");
 
         let groups = cgroup_tracker_in(&dir)
             .filter_tracked_groups(|prefix| prefix.agent_id() == &agent_id())
@@ -244,8 +254,8 @@ mod tests {
     #[test]
     fn cgroup_tracker_returns_every_group_of_an_executable() {
         let dir = TempDir::new().unwrap();
-        create_cgroup(&dir, "agent-a_exec-b_1");
-        create_cgroup(&dir, "agent-a_exec-b_2");
+        create_cgroup(&dir, "agent-a_exec-b_HASH_1");
+        create_cgroup(&dir, "agent-a_exec-b_HASH_2");
 
         let groups = cgroup_tracker_in(&dir)
             .filter_tracked_groups(|prefix| prefix == &group_prefix("exec-b"))
@@ -262,8 +272,8 @@ mod tests {
     #[test]
     fn killing_a_tracked_group_removes_its_cgroup_only() {
         let dir = TempDir::new().unwrap();
-        create_cgroup(&dir, "agent-a_exec_1");
-        create_cgroup(&dir, "agent-b_exec_2");
+        create_cgroup(&dir, "agent-a_exec_HASH_1");
+        create_cgroup(&dir, "agent-b_exec_HASH_2");
         let groups = cgroup_tracker_in(&dir)
             .filter_tracked_groups(|_| true)
             .unwrap();
@@ -274,8 +284,16 @@ mod tests {
 
         group.kill_and_remove().unwrap();
 
-        assert!(!dir.path().join("_nr-ac/agent-a_exec_1").exists());
-        assert!(dir.path().join("_nr-ac/agent-b_exec_2").exists());
+        assert!(
+            !dir.path()
+                .join(with_hash("_nr-ac/agent-a_exec_HASH_1"))
+                .exists()
+        );
+        assert!(
+            dir.path()
+                .join(with_hash("_nr-ac/agent-b_exec_HASH_2"))
+                .exists()
+        );
     }
 
     #[test]
@@ -288,7 +306,7 @@ mod tests {
     #[test]
     fn unix_tracker_gives_the_groups_of_its_cgroup_tracker() {
         let dir = TempDir::new().unwrap();
-        create_cgroup(&dir, "agent-a_exec_42");
+        create_cgroup(&dir, "agent-a_exec_HASH_42");
         let tracker = cgroup_tracker_in(&dir);
 
         let groups = tracker.filter_tracked_groups(|_| true).unwrap();
@@ -314,7 +332,7 @@ mod tests {
     fn cgroup_name_joins_agent_and_executable() {
         let name = CgroupName::try_from(&group_prefix("exec-b")).unwrap();
 
-        assert_eq!(name.to_string(), "agent-a_exec-b");
+        assert_eq!(name.to_string(), with_hash("agent-a_exec-b_HASH"));
     }
 
     #[rstest]
@@ -325,7 +343,7 @@ mod tests {
         let longest_agent_id = AgentID::try_from(format!("a{}", "b".repeat(31))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
 
-        let prefix = GroupPrefix::new(&longest_agent_id, &exec_id);
+        let prefix = GroupPrefix::new(&longest_agent_id, &exec_id, &ConfigHash::test_default());
 
         let name = CgroupName::try_from(&prefix).unwrap();
 

@@ -81,7 +81,7 @@ pub(super) const AZURE_VM_RESPONSE: &str = r#"
             "hibernationEnabled": "true"
         },
         "hostGroup": {
-          "id": "testHostGroupId"
+          "id": "testHostGroupPrefix"
         },
         "extendedLocation": {
             "type": "edgeZone",
@@ -99,7 +99,7 @@ pub(super) const AZURE_VM_RESPONSE: &str = r#"
             "disablePasswordAuthentication": "true"
         },
         "osType": "Linux",
-        "placementGroupId": "f67c14ab-e92c-408c-ae2d-da15866ec79a",
+        "placementGroupPrefix": "f67c14ab-e92c-408c-ae2d-da15866ec79a",
         "plan": {
             "name": "planName",
             "product": "planProduct",
