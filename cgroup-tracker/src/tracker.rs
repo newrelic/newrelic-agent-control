@@ -266,12 +266,6 @@ impl CgroupHandle<'_> {
         member_pids(&self.path())
     }
 
-    /// Creates the cgroup directory, as a stand-in for the one a spawned child creates.
-    #[cfg(test)]
-    fn create(&self) {
-        fs::create_dir_all(self.path()).unwrap();
-    }
-
     /// Kills every process in the cgroup (and its descendants), then removes it along with
     /// its descendant cgroups.
     ///
@@ -454,6 +448,13 @@ mod tests {
     fn sorted(mut cgroups: Vec<(CgroupName, u32)>) -> Vec<(CgroupName, u32)> {
         cgroups.sort_by_key(|(name, pid)| (name.to_string(), *pid));
         cgroups
+    }
+
+    impl CgroupHandle<'_> {
+        /// Creates the cgroup directory, as a stand-in for the one a spawned child creates.
+        fn create(&self) {
+            fs::create_dir_all(self.path()).unwrap();
+        }
     }
 
     #[test]
