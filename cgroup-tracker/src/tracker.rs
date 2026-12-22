@@ -249,11 +249,6 @@ pub struct CgroupHandle<'a> {
 }
 
 impl CgroupHandle<'_> {
-    /// Name of the cgroup.
-    pub fn name(&self) -> &CgroupName {
-        self.name
-    }
-
     /// Pid of the process the cgroup was created for. It may have exited.
     pub fn pid(&self) -> u32 {
         self.pid
