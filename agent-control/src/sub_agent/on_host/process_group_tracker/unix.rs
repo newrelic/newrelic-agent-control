@@ -140,20 +140,10 @@ impl TrackedProcessGroup for UnixProcessGroup {
         }
     }
 
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         match &self.kind {
             UnixGroupKind::Passthrough => Ok(None),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.try_adopt(),
-        }
-    }
-
-    fn is_leader(&self, pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-        match &self.kind {
-            UnixGroupKind::Passthrough => Err(ProcessGroupTrackerError(
-                "leader is not supported by passthrough groups".to_string(),
-            )),
-            // Only the main process, the one the cgroup is named after, can be the leader.
-            UnixGroupKind::Cgroup(cgroup) => Ok(pid == cgroup.pid && cgroup.main_process_runs()?),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.running_main_process(),
         }
     }
 }
@@ -176,7 +166,7 @@ impl Cgroup {
     }
 
     /// The main process, the one the cgroup is named after, while it is still running.
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(self.main_process_runs()?.then_some(self.pid))
     }
 
@@ -443,55 +433,55 @@ mod tests {
     }
 
     #[test]
-    fn adopt_returns_the_main_process_while_it_leads_its_process_group() {
+    fn running_main_process_is_the_main_process_while_it_leads_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[child.id()]);
 
-        assert_eq!(cgroup.try_adopt().unwrap(), Some(child.id()));
+        assert_eq!(cgroup.running_main_process().unwrap(), Some(child.id()));
         stop(child);
     }
 
     #[test]
-    fn adopt_returns_none_when_the_cgroup_does_not_exist() {
+    fn running_main_process_is_none_when_the_cgroup_does_not_exist() {
         let dir = TempDir::new().unwrap();
         let cgroup = cgroup_of(&dir, 42);
 
-        assert_eq!(cgroup.try_adopt().unwrap(), None);
+        assert_eq!(cgroup.running_main_process().unwrap(), None);
         assert!(!cgroup.tracker.cgroup(&cgroup.name, 42).path().exists());
     }
 
     #[test]
-    fn adopt_returns_none_when_the_main_process_does_not_lead_its_process_group() {
+    fn running_main_process_is_none_when_the_main_process_does_not_lead_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(false);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[child.id()]);
 
-        assert_eq!(cgroup.try_adopt().unwrap(), None);
+        assert_eq!(cgroup.running_main_process().unwrap(), None);
         stop(child);
     }
 
     #[test]
-    fn adopt_returns_none_when_the_main_process_is_gone() {
+    fn running_main_process_is_none_when_the_main_process_is_gone() {
         let dir = TempDir::new().unwrap();
         let pid = gone_pid();
         let cgroup = cgroup_of(&dir, pid);
         set_members(&cgroup, &[pid]);
 
-        assert_eq!(cgroup.try_adopt().unwrap(), None);
+        assert_eq!(cgroup.running_main_process().unwrap(), None);
     }
 
     #[test]
-    fn adopt_ignores_other_members_that_lead_their_process_group() {
+    fn running_main_process_ignores_other_members_that_lead_their_process_group() {
         let dir = TempDir::new().unwrap();
         // A descendant that called `setsid`, left behind by a main process that exited.
         let descendant = sleeping(true);
         let cgroup = cgroup_of(&dir, gone_pid());
         set_members(&cgroup, &[descendant.id()]);
 
-        assert_eq!(cgroup.try_adopt().unwrap(), None);
+        assert_eq!(cgroup.running_main_process().unwrap(), None);
         stop(descendant);
     }
 
@@ -503,47 +493,34 @@ mod tests {
     }
 
     #[test]
-    fn is_leader_is_true_for_the_main_process_that_leads_its_process_group() {
-        let dir = TempDir::new().unwrap();
-        let child = sleeping(true);
-        let cgroup = cgroup_of(&dir, child.id());
-        set_members(&cgroup, &[child.id()]);
-
-        assert!(group_of(cgroup).is_leader(child.id()).unwrap());
-        stop(child);
-    }
-
-    #[test]
-    fn is_leader_is_false_for_a_member_other_than_the_main_process() {
+    fn cgroup_group_reports_its_main_process_among_other_members() {
         let dir = TempDir::new().unwrap();
         let (main, other) = (sleeping(true), sleeping(true));
         let cgroup = cgroup_of(&dir, main.id());
         set_members(&cgroup, &[main.id(), other.id()]);
 
-        assert!(!group_of(cgroup).is_leader(other.id()).unwrap());
+        assert_eq!(
+            group_of(cgroup).running_main_process().unwrap(),
+            Some(main.id())
+        );
         stop(main);
         stop(other);
     }
 
     #[test]
-    fn is_leader_is_false_when_the_main_process_is_not_a_member() {
+    fn cgroup_group_has_no_running_main_process_when_it_is_not_a_member() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[]);
 
-        assert!(!group_of(cgroup).is_leader(child.id()).unwrap());
+        assert_eq!(group_of(cgroup).running_main_process().unwrap(), None);
         stop(child);
     }
 
     #[test]
-    fn passthrough_group_never_adopts() {
-        assert_eq!(passthrough_group().try_adopt().unwrap(), None);
-    }
-
-    #[test]
-    fn passthrough_group_cannot_tell_the_leader() {
-        assert!(passthrough_group().is_leader(1).is_err());
+    fn passthrough_group_has_no_running_main_process() {
+        assert_eq!(passthrough_group().running_main_process().unwrap(), None);
     }
 
     #[test]

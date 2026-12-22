@@ -132,14 +132,9 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
         }
     }
 
-    fn try_adopt(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    /// Job Objects are never adopted.
+    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(None)
-    }
-
-    fn is_leader(&self, _pid: u32) -> Result<bool, ProcessGroupTrackerError> {
-        Err(ProcessGroupTrackerError(
-            "leader is not supported by Job Objects".to_string(),
-        ))
     }
 }
 

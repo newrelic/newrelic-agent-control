@@ -153,7 +153,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         let group = previous_groups.remove(0);
 
         // An adoption error must not leave the agent down: start a new process instead.
-        match group.try_adopt() {
+        match group.running_main_process() {
             Ok(Some(pid)) => Ok(Some((pid, group))),
             Ok(None) => {
                 group.kill().map_err(CommandError::Tracker)?;
@@ -465,7 +465,7 @@ mod tests {
         use super::*;
         use crate::agent_type::runtime_config::on_host::executable::ExecId;
         use crate::sub_agent::on_host::process_group_tracker::tests::{
-            CountingProcessGroup, CountingProcessGroupTracker, Leadership,
+            CountingProcessGroup, CountingProcessGroupTracker, MainProcess,
         };
         use tracing_test::traced_test;
 
@@ -673,8 +673,7 @@ mod tests {
         fn start_adopts_the_process_the_group_reports() {
             let tracker = CountingProcessGroupTracker::adopting(
                 vec![previous_group()],
-                4242,
-                Leadership::Is(true),
+                MainProcess::Runs(4242),
             );
 
             let process = SupervisedProcess::start(
@@ -695,8 +694,7 @@ mod tests {
             // Both groups report a running process, so only their number prevents the adoption.
             let tracker = CountingProcessGroupTracker::adopting(
                 vec![previous_group(), previous_group()],
-                4242,
-                Leadership::Is(true),
+                MainProcess::Runs(4242),
             );
 
             let process = SupervisedProcess::start(
