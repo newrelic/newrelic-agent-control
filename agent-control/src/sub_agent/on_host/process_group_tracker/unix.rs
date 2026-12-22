@@ -36,7 +36,7 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
 
     /// The child creates its cgroup, named after its pid, and joins it before `exec`, so nothing
     /// it starts escapes it.
-    fn spawn_process_in_new_group(
+    fn spawn_in_new_group(
         &self,
         prefix: &GroupPrefix,
         mut command: Command,
@@ -133,17 +133,17 @@ impl TrackedProcessGroup for UnixProcessGroup {
         &self.prefix
     }
 
-    fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
         match self.kind {
             UnixGroupKind::Passthrough => Ok(()),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.kill(),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.kill_and_remove(),
         }
     }
 
-    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         match &self.kind {
             UnixGroupKind::Passthrough => Ok(None),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.running_main_process(),
+            UnixGroupKind::Cgroup(cgroup) => cgroup.running_main_pid(),
         }
     }
 }
@@ -158,7 +158,7 @@ struct Cgroup {
 }
 
 impl Cgroup {
-    fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
         self.tracker
             .cgroup(&self.name, self.pid)
             .kill_and_remove()
@@ -166,14 +166,14 @@ impl Cgroup {
     }
 
     /// The main process, the one the cgroup is named after, while it is still running.
-    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(self.main_process_runs()?.then_some(self.pid))
     }
 
     /// Whether the main process, the one the cgroup is named after, is still running.
     ///
     /// Membership alone is not enough: after the main process exits, its pid can be reused by a
-    /// descendant still in the cgroup. `spawn_process_in_new_group` makes the main process lead its
+    /// descendant still in the cgroup. `spawn_in_new_group` makes the main process lead its
     /// own process group, and such a descendant doesn't, unless it starts a group of its own.
     fn main_process_runs(&self) -> Result<bool, ProcessGroupTrackerError> {
         let members = self
@@ -322,7 +322,7 @@ mod tests {
             .find(|group| group.prefix().agent_id() == &agent_id())
             .unwrap();
 
-        group.kill().unwrap();
+        group.kill_and_remove().unwrap();
 
         assert!(!dir.path().join("_nr-ac/agent-a_exec_1").exists());
         assert!(dir.path().join("_nr-ac/agent-b_exec_2").exists());
@@ -410,7 +410,7 @@ mod tests {
     }
 
     /// A running process, leading a process group of its own if `leader`, like the main process
-    /// `spawn_process_in_new_group` starts.
+    /// `spawn_in_new_group` starts.
     fn sleeping(leader: bool) -> Child {
         let mut command = Command::new("sleep");
         command.arg("5");
@@ -433,55 +433,55 @@ mod tests {
     }
 
     #[test]
-    fn running_main_process_is_the_main_process_while_it_leads_its_process_group() {
+    fn running_main_pid_is_the_main_process_while_it_leads_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[child.id()]);
 
-        assert_eq!(cgroup.running_main_process().unwrap(), Some(child.id()));
+        assert_eq!(cgroup.running_main_pid().unwrap(), Some(child.id()));
         stop(child);
     }
 
     #[test]
-    fn running_main_process_is_none_when_the_cgroup_does_not_exist() {
+    fn running_main_pid_is_none_when_the_cgroup_does_not_exist() {
         let dir = TempDir::new().unwrap();
         let cgroup = cgroup_of(&dir, 42);
 
-        assert_eq!(cgroup.running_main_process().unwrap(), None);
+        assert_eq!(cgroup.running_main_pid().unwrap(), None);
         assert!(!cgroup.tracker.cgroup(&cgroup.name, 42).path().exists());
     }
 
     #[test]
-    fn running_main_process_is_none_when_the_main_process_does_not_lead_its_process_group() {
+    fn running_main_pid_is_none_when_the_main_process_does_not_lead_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(false);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[child.id()]);
 
-        assert_eq!(cgroup.running_main_process().unwrap(), None);
+        assert_eq!(cgroup.running_main_pid().unwrap(), None);
         stop(child);
     }
 
     #[test]
-    fn running_main_process_is_none_when_the_main_process_is_gone() {
+    fn running_main_pid_is_none_when_the_main_process_is_gone() {
         let dir = TempDir::new().unwrap();
         let pid = gone_pid();
         let cgroup = cgroup_of(&dir, pid);
         set_members(&cgroup, &[pid]);
 
-        assert_eq!(cgroup.running_main_process().unwrap(), None);
+        assert_eq!(cgroup.running_main_pid().unwrap(), None);
     }
 
     #[test]
-    fn running_main_process_ignores_other_members_that_lead_their_process_group() {
+    fn running_main_pid_ignores_other_members_that_lead_their_process_group() {
         let dir = TempDir::new().unwrap();
         // A descendant that called `setsid`, left behind by a main process that exited.
         let descendant = sleeping(true);
         let cgroup = cgroup_of(&dir, gone_pid());
         set_members(&cgroup, &[descendant.id()]);
 
-        assert_eq!(cgroup.running_main_process().unwrap(), None);
+        assert_eq!(cgroup.running_main_pid().unwrap(), None);
         stop(descendant);
     }
 
@@ -500,7 +500,7 @@ mod tests {
         set_members(&cgroup, &[main.id(), other.id()]);
 
         assert_eq!(
-            group_of(cgroup).running_main_process().unwrap(),
+            group_of(cgroup).running_main_pid().unwrap(),
             Some(main.id())
         );
         stop(main);
@@ -508,19 +508,19 @@ mod tests {
     }
 
     #[test]
-    fn cgroup_group_has_no_running_main_process_when_it_is_not_a_member() {
+    fn cgroup_group_has_no_running_main_pid_when_it_is_not_a_member() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
         let cgroup = cgroup_of(&dir, child.id());
         set_members(&cgroup, &[]);
 
-        assert_eq!(group_of(cgroup).running_main_process().unwrap(), None);
+        assert_eq!(group_of(cgroup).running_main_pid().unwrap(), None);
         stop(child);
     }
 
     #[test]
-    fn passthrough_group_has_no_running_main_process() {
-        assert_eq!(passthrough_group().running_main_process().unwrap(), None);
+    fn passthrough_group_has_no_running_main_pid() {
+        assert_eq!(passthrough_group().running_main_pid().unwrap(), None);
     }
 
     #[test]
@@ -528,12 +528,12 @@ mod tests {
         let tracker = UnixProcessGroupTracker::default();
 
         let (group, mut child) = tracker
-            .spawn_process_in_new_group(&group_prefix("exec-b"), Command::new("true"))
+            .spawn_in_new_group(&group_prefix("exec-b"), Command::new("true"))
             .unwrap();
         child.wait().unwrap();
 
         assert!(matches!(group.kind, UnixGroupKind::Passthrough));
-        assert!(group.kill().is_ok());
+        assert!(group.kill_and_remove().is_ok());
     }
 
     #[test]
@@ -543,7 +543,7 @@ mod tests {
         command.arg("5");
 
         let (_group, child) = tracker
-            .spawn_process_in_new_group(&group_prefix("exec-b"), command)
+            .spawn_in_new_group(&group_prefix("exec-b"), command)
             .unwrap();
 
         assert!(leads_its_process_group(child.id() as i32).unwrap());
@@ -556,8 +556,7 @@ mod tests {
         let tracker = cgroup_tracker_in(&dir);
 
         // A tempdir has no `cgroup.procs` in the cgroup the child creates, so it fails to join it.
-        let result =
-            tracker.spawn_process_in_new_group(&group_prefix("exec-b"), Command::new("true"));
+        let result = tracker.spawn_in_new_group(&group_prefix("exec-b"), Command::new("true"));
 
         assert!(result.is_err());
         assert!(tracker.filter_tracked_groups(|_| true).unwrap().is_empty());

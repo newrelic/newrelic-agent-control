@@ -107,15 +107,15 @@ pub trait ProcessGroupTracker: Clone + Send + 'static {
     ///
     /// On Unix the command also leads a new OS process group, so its process group id equals its
     /// pid: signaling `-pid` reaches it and everything it spawns. Implementations must keep this,
-    /// as it is what [`TrackedProcessGroup::running_main_process`] relies on to tell the main
+    /// as it is what [`TrackedProcessGroup::running_main_pid`] relies on to tell the main
     /// process apart.
-    fn spawn_process_in_new_group(
+    fn spawn_in_new_group(
         &self,
         prefix: &GroupPrefix,
         command: Command,
     ) -> Result<(Self::Group, Child), ProcessGroupTrackerError>;
 
-    /// Gets the groups ever created with [`Self::spawn_process_in_new_group`] that still exist
+    /// Gets the groups ever created with [`Self::spawn_in_new_group`] that still exist
     /// and whose prefix `filter` accepts. Trackers whose groups cannot be found again return none.
     /// The groups the filter rejects are never opened.
     fn filter_tracked_groups(
@@ -130,7 +130,7 @@ pub trait TrackedProcessGroup {
     fn prefix(&self) -> &GroupPrefix;
 
     /// Kills every member and removes the group.
-    fn kill(self) -> Result<(), ProcessGroupTrackerError>;
+    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError>;
 
     /// The pid of the process the group was created for, while it still runs as the main process
     /// of the executable. `None` if it is gone or the group cannot be found again.
@@ -138,7 +138,7 @@ pub trait TrackedProcessGroup {
     /// It tells whether a group left by a previous run can be adopted, and whether a process that
     /// is not our child, so only an adopted one, is still running. Folding "cannot tell" into
     /// `None` is safe: a group that cannot tell never adopts, so it is never asked about liveness.
-    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
 }
 
 /// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold
@@ -155,10 +155,10 @@ pub fn kill_groups_of_other_executables<T: ProcessGroupTracker>(
     })?;
 
     for group in stale_groups {
-        // Cloned because `kill` consumes the group and the failure log still needs the exec id.
+        // Cloned because `kill_and_remove` consumes the group and the failure log still needs the exec id.
         let exec_id = group.prefix().exec_id().clone();
         info!(%agent_id, %exec_id, "Killing the process group of an executable the agent no longer declares");
-        if let Err(err) = group.kill() {
+        if let Err(err) = group.kill_and_remove() {
             warn!(%agent_id, %exec_id, %err, "Failed to kill a process group");
         }
     }
@@ -210,7 +210,7 @@ pub mod tests {
     impl ProcessGroupTracker for FailingProcessGroupTracker {
         type Group = TestProcessGroup;
 
-        fn spawn_process_in_new_group(
+        fn spawn_in_new_group(
             &self,
             _prefix: &GroupPrefix,
             _command: Command,
@@ -230,7 +230,7 @@ pub mod tests {
         ProcessGroupTrackerError(message.to_string())
     }
 
-    /// What the groups of a [`CountingProcessGroupTracker`] answer to `running_main_process`.
+    /// What the groups of a [`CountingProcessGroupTracker`] answer to `running_main_pid`.
     #[derive(Clone, Copy, Default)]
     pub enum MainProcess {
         #[default]
@@ -244,7 +244,7 @@ pub mod tests {
 
     /// Tracker that spawns the command as it is and counts how many times its groups are killed.
     /// Its `tracked_groups` stand in for the groups a previous run left behind. Every group
-    /// answers `running_main_process` as `main_process` says, which tests can change to stand in
+    /// answers `running_main_pid` as `main_process` says, which tests can change to stand in
     /// for the process exiting.
     #[derive(Clone, Default)]
     pub struct CountingProcessGroupTracker {
@@ -334,7 +334,7 @@ pub mod tests {
     impl ProcessGroupTracker for CountingProcessGroupTracker {
         type Group = CountingProcessGroup;
 
-        fn spawn_process_in_new_group(
+        fn spawn_in_new_group(
             &self,
             prefix: &GroupPrefix,
             mut command: Command,
@@ -378,7 +378,7 @@ pub mod tests {
             &self.prefix
         }
 
-        fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+        fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
             self.tracker.kills.fetch_add(1, Ordering::SeqCst);
             self.tracker.killed_groups.lock().unwrap().push((
                 self.prefix.agent_id().clone(),
@@ -390,7 +390,7 @@ pub mod tests {
             Ok(())
         }
 
-        fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+        fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
             match *self.tracker.main_process.lock().unwrap() {
                 MainProcess::Gone => Ok(None),
                 MainProcess::Fails => Err(tracker_error("main process lookup failed")),

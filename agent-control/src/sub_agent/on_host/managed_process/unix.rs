@@ -29,7 +29,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             }
             Ok(status @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..))) => {
                 // The process is reaped, so nothing it left behind is a zombie of the group.
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
                 }
                 ProcessState::Exited(Self::process_exit(status))
@@ -59,14 +59,14 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// while its group still reports it as the main process. A failed lookup keeps it running,
     /// the safer outcome, as for the `waitpid` errors above.
     fn try_wait_not_child(self) -> ProcessState<Self> {
-        match self.group.running_main_process() {
+        match self.group.running_main_pid() {
             Ok(Some(_)) => ProcessState::Running(self),
             Err(err) => {
                 debug!(pid = self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
                 ProcessState::Running(self)
             }
             Ok(None) => {
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
                 }
                 ProcessState::Exited(ProcessExit::Unknown)
@@ -94,13 +94,13 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         match self.sigkill() {
             Ok(()) => {
                 let exit_status = self.wait();
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after force killing the executable: {err}");
                 }
                 exit_status
             }
             Err(e) => {
-                if let Err(err) = self.group.kill() {
+                if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after failing to force kill the executable: {err}");
                 }
                 Err(CommandError::IOError(io::Error::from(e)))
@@ -110,7 +110,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 
     /// Sends SIGKILL to the process and everything it has spawned. The tracker starts the process
     /// leading its own process group (pgid = pid, see
-    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_process_in_new_group`]),
+    /// [`crate::sub_agent::on_host::process_group_tracker::ProcessGroupTracker::spawn_in_new_group`]),
     /// and adoption only picks such a process, so signaling the group reaches all of them, also when the
     /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
     /// only the process itself is signaled. A process that is already gone is not an error.

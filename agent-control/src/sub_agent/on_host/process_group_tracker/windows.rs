@@ -25,7 +25,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     type Group = JobObjectProcessGroup;
 
     /// The Job Object is created after the process, which runs nothing until it is in the job.
-    fn spawn_process_in_new_group(
+    fn spawn_in_new_group(
         &self,
         prefix: &GroupPrefix,
         mut command: Command,
@@ -121,7 +121,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
         &self.prefix
     }
 
-    fn kill(self) -> Result<(), ProcessGroupTrackerError> {
+    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
         match self.job {
             Job::Temporary(temporary_job) => temporary_job
                 .terminate_processes_and_wait(JOB_EMPTY_TIMEOUT)
@@ -133,7 +133,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
     }
 
     /// Job Objects are never adopted.
-    fn running_main_process(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
         Ok(None)
     }
 }
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn temporary_tracker_lists_no_groups() {
         let (_group, mut child) = WindowsProcessGroupTracker::Temporary
-            .spawn_process_in_new_group(&group_prefix(), exit_0())
+            .spawn_in_new_group(&group_prefix(), exit_0())
             .unwrap();
         child.wait().unwrap();
 
@@ -257,14 +257,14 @@ mod tests {
     fn kill_leaves_no_process_of_the_tree(#[case] tree: fn() -> String, #[case] rounds: usize) {
         for round in 0..rounds {
             let (group, mut root) = WindowsProcessGroupTracker::Temporary
-                .spawn_process_in_new_group(&group_prefix(), powershell(tree()))
+                .spawn_in_new_group(&group_prefix(), powershell(tree()))
                 .unwrap();
             wait_until("the tree to start", || {
                 group.job().accounting().unwrap().active_processes >= MIN_ACTIVE_PROCESSES
             });
 
             let pids = group.job().process_ids().unwrap();
-            group.kill().unwrap();
+            group.kill_and_remove().unwrap();
             let _ = root.wait();
 
             wait_until(&format!("the tree to exit in round {round}"), || {
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn spawning_a_missing_program_fails() {
-        let result = WindowsProcessGroupTracker::Temporary.spawn_process_in_new_group(
+        let result = WindowsProcessGroupTracker::Temporary.spawn_in_new_group(
             &group_prefix(),
             Command::new("a-program-that-does-not-exist"),
         );
@@ -293,11 +293,11 @@ mod tests {
             &ExecId::try_from("exec").unwrap(),
         );
         let (group, mut child) = WindowsProcessGroupTracker::Permanent
-            .spawn_process_in_new_group(&prefix, exit_0())
+            .spawn_in_new_group(&prefix, exit_0())
             .unwrap();
         child.wait().unwrap();
         let listed = tracked_agent_ids().contains(&"gc-spawned".to_string());
-        group.kill().unwrap();
+        group.kill_and_remove().unwrap();
 
         assert!(listed);
     }
