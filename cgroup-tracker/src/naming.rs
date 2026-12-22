@@ -43,8 +43,11 @@ impl CgroupName {
     /// limit of common filesystems to leave some headroom.
     pub(crate) const DIR_NAME_MAX_LEN: usize = 200;
 
+    /// Number of decimal digits of the longest pid, `u32::MAX`.
+    const PID_MAX_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
+
     /// Length of the `_<pid>` suffix for the longest pid.
-    const PID_SUFFIX_MAX_LEN: usize = 1 + (u32::MAX.ilog10() as usize + 1);
+    const PID_SUFFIX_MAX_LEN: usize = 1 + Self::PID_MAX_DIGITS;
 
     /// Maximum length of a name, so that any pid fits in [Self::DIR_NAME_MAX_LEN].
     pub(crate) const MAX_LEN: usize = Self::DIR_NAME_MAX_LEN - Self::PID_SUFFIX_MAX_LEN;
