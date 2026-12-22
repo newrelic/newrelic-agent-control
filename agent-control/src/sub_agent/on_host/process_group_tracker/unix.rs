@@ -5,7 +5,7 @@
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
 use super::{GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
-use cgroup_tracker::CgroupName;
+use cgroup_tracker::{CgroupHandle, CgroupName, CgroupTracker};
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
 use std::os::unix::process::CommandExt;
@@ -20,14 +20,14 @@ pub enum UnixProcessGroupTracker {
     Passthrough,
     /// The processes of every executable are kept in a cgroup of its own, so they can outlive Agent
     /// Control.
-    Cgroup(cgroup_tracker::CgroupTracker),
+    Cgroup(CgroupTracker),
 }
 
 impl UnixProcessGroupTracker {
     pub fn detect_cgroup() -> Result<Self, ProcessGroupTrackerError> {
-        cgroup_tracker::CgroupTracker::detect()
+        CgroupTracker::detect()
             .map(Self::Cgroup)
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+            .map_err(ProcessGroupTrackerError::new)
     }
 }
 
@@ -46,27 +46,22 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 let child = command
                     .process_group(0)
                     .spawn()
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                    .map_err(ProcessGroupTrackerError::new)?;
                 let group = UnixProcessGroup {
                     prefix: prefix.clone(),
-                    kind: UnixGroupKind::Passthrough,
+                    cgroup: None,
                 };
                 Ok((group, child))
             }
-            Self::Cgroup(cgroup_tracker) => {
+            Self::Cgroup(tracker) => {
                 let name = CgroupName::try_from(prefix)?;
                 // A failed spawn leaves no cgroup behind, the tracker removes it.
-                let (cgroup, child) = cgroup_tracker
+                let (cgroup, child) = tracker
                     .spawn_in_new_cgroup(&name, command)
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-                let pid = cgroup.pid();
+                    .map_err(ProcessGroupTrackerError::new)?;
                 let group = UnixProcessGroup {
                     prefix: prefix.clone(),
-                    kind: UnixGroupKind::Cgroup(Cgroup {
-                        tracker: cgroup_tracker.clone(),
-                        name,
-                        pid,
-                    }),
+                    cgroup: Some(cgroup),
                 };
                 Ok((group, child))
             }
@@ -80,20 +75,14 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
         match self {
             Self::Passthrough => Ok(Vec::new()),
             Self::Cgroup(tracker) => {
-                let cgroups = tracker
-                    .list()
-                    .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+                let cgroups = tracker.list().map_err(ProcessGroupTrackerError::new)?;
                 Ok(cgroups
                     .into_iter()
                     .filter_map(|(name, pid)| {
                         let prefix = GroupPrefix::parse(name.as_ref()).filter(&filter)?;
                         Some(UnixProcessGroup {
                             prefix,
-                            kind: UnixGroupKind::Cgroup(Cgroup {
-                                tracker: tracker.clone(),
-                                name,
-                                pid,
-                            }),
+                            cgroup: Some(tracker.cgroup(&name, pid)),
                         })
                     })
                     .collect())
@@ -108,24 +97,17 @@ impl TryFrom<&GroupPrefix> for CgroupName {
     type Error = ProcessGroupTrackerError;
 
     fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
-        CgroupName::try_from(prefix.to_string())
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+        CgroupName::try_from(prefix.to_string()).map_err(ProcessGroupTrackerError::new)
     }
 }
 
-/// The process group of an executable. What identifies the executable is common to every
-/// mechanism, only what keeps its processes together depends on the [`UnixGroupKind`].
+/// The process group of an executable: its prefix and, if it is tracked, the cgroup holding its
+/// processes, named after the pid of its main process.
 #[derive(Debug)]
 pub struct UnixProcessGroup {
     prefix: GroupPrefix,
-    kind: UnixGroupKind,
-}
-
-#[derive(Debug)]
-enum UnixGroupKind {
-    /// It holds no cgroup, so there is nothing to kill.
-    Passthrough,
-    Cgroup(Cgroup),
+    /// `None` for the passthrough tracker, so there is nothing to kill or adopt.
+    cgroup: Option<CgroupHandle>,
 }
 
 impl TrackedProcessGroup for UnixProcessGroup {
@@ -134,58 +116,29 @@ impl TrackedProcessGroup for UnixProcessGroup {
     }
 
     fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
-        match self.kind {
-            UnixGroupKind::Passthrough => Ok(()),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.kill_and_remove(),
-        }
-    }
-
-    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-        match &self.kind {
-            UnixGroupKind::Passthrough => Ok(None),
-            UnixGroupKind::Cgroup(cgroup) => cgroup.running_main_pid(),
-        }
-    }
-}
-
-// TODO why this exists? can we remove it?
-/// The cgroup of an executable, named after the pid of its main process.
-#[derive(Debug)]
-struct Cgroup {
-    tracker: cgroup_tracker::CgroupTracker,
-    name: CgroupName,
-    pid: u32,
-}
-
-impl Cgroup {
-    fn kill_and_remove(self) -> Result<(), ProcessGroupTrackerError> {
-        self.tracker
-            .cgroup(&self.name, self.pid)
+        let Some(cgroup) = self.cgroup else {
+            return Ok(());
+        };
+        cgroup
             .kill_and_remove()
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))
+            .map_err(ProcessGroupTrackerError::new)
     }
 
-    /// The main process, the one the cgroup is named after, while it is still running.
-    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
-        Ok(self.main_process_runs()?.then_some(self.pid))
-    }
-
-    /// Whether the main process, the one the cgroup is named after, is still running.
+    /// The pid the cgroup is named after, while it is a member and leads its own process group.
     ///
     /// Membership alone is not enough: after the main process exits, its pid can be reused by a
     /// descendant still in the cgroup. `spawn_in_new_group` makes the main process lead its
     /// own process group, and such a descendant doesn't, unless it starts a group of its own.
-    fn main_process_runs(&self) -> Result<bool, ProcessGroupTrackerError> {
-        let members = self
-            .tracker
-            .cgroup(&self.name, self.pid)
-            .members()
-            .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
-        let pid = self.pid as i32;
-        if !members.contains(&pid) {
-            return Ok(false);
+    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+        let Some(cgroup) = &self.cgroup else {
+            return Ok(None);
+        };
+        let pid = cgroup.pid();
+        let members = cgroup.members().map_err(ProcessGroupTrackerError::new)?;
+        if !members.contains(&(pid as i32)) {
+            return Ok(None);
         }
-        leads_its_process_group(pid)
+        Ok(leads_its_process_group(pid as i32)?.then_some(pid))
     }
 }
 
@@ -223,7 +176,7 @@ mod tests {
     fn passthrough_group() -> UnixProcessGroup {
         UnixProcessGroup {
             prefix: group_prefix("exec-b"),
-            kind: UnixGroupKind::Passthrough,
+            cgroup: None,
         }
     }
 
@@ -236,10 +189,7 @@ mod tests {
     }
 
     fn cgroup_tracker_in(dir: &TempDir) -> UnixProcessGroupTracker {
-        UnixProcessGroupTracker::Cgroup(cgroup_tracker::CgroupTracker::from_parts(
-            dir.path(),
-            CgroupVersion::V1,
-        ))
+        UnixProcessGroupTracker::Cgroup(CgroupTracker::from_parts(dir.path(), CgroupVersion::V1))
     }
 
     fn create_cgroup(dir: &TempDir, dir_name: &str) {
@@ -303,7 +253,7 @@ mod tests {
 
         let mut pids: Vec<u32> = groups
             .into_iter()
-            .map(|group| cgroup_group_of(group).pid)
+            .map(|group| group.cgroup.unwrap().pid())
             .collect();
         pids.sort_unstable();
         assert_eq!(pids, [1, 2]);
@@ -345,10 +295,7 @@ mod tests {
 
         assert!(matches!(
             groups.as_slice(),
-            [UnixProcessGroup {
-                kind: UnixGroupKind::Cgroup(Cgroup { pid: 42, .. }),
-                ..
-            }]
+            [UnixProcessGroup { cgroup: Some(cgroup), .. }] if cgroup.pid() == 42
         ));
         assert_eq!(groups[0].prefix().agent_id(), &agent_id());
     }
@@ -385,25 +332,25 @@ mod tests {
         assert_eq!(GroupPrefix::parse(name.as_ref()), Some(prefix));
     }
 
-    fn cgroup_group_of(group: UnixProcessGroup) -> Cgroup {
-        match group.kind {
-            UnixGroupKind::Cgroup(cgroup) => cgroup,
-            UnixGroupKind::Passthrough => panic!("expected a cgroup group"),
+    /// The group in the cgroup of the main process `pid` of the executable, which may not exist,
+    /// under `dir`.
+    fn cgroup_group(dir: &TempDir, pid: u32) -> UnixProcessGroup {
+        let prefix = group_prefix("exec-b");
+        let name = CgroupName::try_from(&prefix).unwrap();
+        let tracker = CgroupTracker::from_parts(dir.path(), CgroupVersion::V1);
+        UnixProcessGroup {
+            prefix,
+            cgroup: Some(tracker.cgroup(&name, pid)),
         }
     }
 
-    /// The cgroup of the main process `pid` of the executable, which may not exist, under `dir`.
-    fn cgroup_of(dir: &TempDir, pid: u32) -> Cgroup {
-        Cgroup {
-            tracker: cgroup_tracker::CgroupTracker::from_parts(dir.path(), CgroupVersion::V1),
-            name: CgroupName::try_from(&group_prefix("exec-b")).unwrap(),
-            pid,
-        }
+    fn cgroup_path(group: &UnixProcessGroup) -> std::path::PathBuf {
+        group.cgroup.as_ref().unwrap().path()
     }
 
     /// Stands in for the kernel keeping `cgroup.procs` of the cgroup.
-    fn set_members(cgroup: &Cgroup, pids: &[u32]) {
-        let path = cgroup.tracker.cgroup(&cgroup.name, cgroup.pid).path();
+    fn set_members(group: &UnixProcessGroup, pids: &[u32]) {
+        let path = cgroup_path(group);
         create_dir_all(&path).unwrap();
         let content: String = pids.iter().map(|pid| format!("{pid}\n")).collect();
         write(path.join("cgroup.procs"), content).unwrap();
@@ -436,30 +383,30 @@ mod tests {
     fn running_main_pid_is_the_main_process_while_it_leads_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
-        let cgroup = cgroup_of(&dir, child.id());
-        set_members(&cgroup, &[child.id()]);
+        let group = cgroup_group(&dir, child.id());
+        set_members(&group, &[child.id()]);
 
-        assert_eq!(cgroup.running_main_pid().unwrap(), Some(child.id()));
+        assert_eq!(group.running_main_pid().unwrap(), Some(child.id()));
         stop(child);
     }
 
     #[test]
     fn running_main_pid_is_none_when_the_cgroup_does_not_exist() {
         let dir = TempDir::new().unwrap();
-        let cgroup = cgroup_of(&dir, 42);
+        let group = cgroup_group(&dir, 42);
 
-        assert_eq!(cgroup.running_main_pid().unwrap(), None);
-        assert!(!cgroup.tracker.cgroup(&cgroup.name, 42).path().exists());
+        assert_eq!(group.running_main_pid().unwrap(), None);
+        assert!(!cgroup_path(&group).exists());
     }
 
     #[test]
     fn running_main_pid_is_none_when_the_main_process_does_not_lead_its_process_group() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(false);
-        let cgroup = cgroup_of(&dir, child.id());
-        set_members(&cgroup, &[child.id()]);
+        let group = cgroup_group(&dir, child.id());
+        set_members(&group, &[child.id()]);
 
-        assert_eq!(cgroup.running_main_pid().unwrap(), None);
+        assert_eq!(group.running_main_pid().unwrap(), None);
         stop(child);
     }
 
@@ -467,10 +414,10 @@ mod tests {
     fn running_main_pid_is_none_when_the_main_process_is_gone() {
         let dir = TempDir::new().unwrap();
         let pid = gone_pid();
-        let cgroup = cgroup_of(&dir, pid);
-        set_members(&cgroup, &[pid]);
+        let group = cgroup_group(&dir, pid);
+        set_members(&group, &[pid]);
 
-        assert_eq!(cgroup.running_main_pid().unwrap(), None);
+        assert_eq!(group.running_main_pid().unwrap(), None);
     }
 
     #[test]
@@ -478,31 +425,21 @@ mod tests {
         let dir = TempDir::new().unwrap();
         // A descendant that called `setsid`, left behind by a main process that exited.
         let descendant = sleeping(true);
-        let cgroup = cgroup_of(&dir, gone_pid());
-        set_members(&cgroup, &[descendant.id()]);
+        let group = cgroup_group(&dir, gone_pid());
+        set_members(&group, &[descendant.id()]);
 
-        assert_eq!(cgroup.running_main_pid().unwrap(), None);
+        assert_eq!(group.running_main_pid().unwrap(), None);
         stop(descendant);
-    }
-
-    fn group_of(cgroup: Cgroup) -> UnixProcessGroup {
-        UnixProcessGroup {
-            prefix: group_prefix("exec-b"),
-            kind: UnixGroupKind::Cgroup(cgroup),
-        }
     }
 
     #[test]
     fn cgroup_group_reports_its_main_process_among_other_members() {
         let dir = TempDir::new().unwrap();
         let (main, other) = (sleeping(true), sleeping(true));
-        let cgroup = cgroup_of(&dir, main.id());
-        set_members(&cgroup, &[main.id(), other.id()]);
+        let group = cgroup_group(&dir, main.id());
+        set_members(&group, &[main.id(), other.id()]);
 
-        assert_eq!(
-            group_of(cgroup).running_main_pid().unwrap(),
-            Some(main.id())
-        );
+        assert_eq!(group.running_main_pid().unwrap(), Some(main.id()));
         stop(main);
         stop(other);
     }
@@ -511,10 +448,10 @@ mod tests {
     fn cgroup_group_has_no_running_main_pid_when_it_is_not_a_member() {
         let dir = TempDir::new().unwrap();
         let child = sleeping(true);
-        let cgroup = cgroup_of(&dir, child.id());
-        set_members(&cgroup, &[]);
+        let group = cgroup_group(&dir, child.id());
+        set_members(&group, &[]);
 
-        assert_eq!(group_of(cgroup).running_main_pid().unwrap(), None);
+        assert_eq!(group.running_main_pid().unwrap(), None);
         stop(child);
     }
 
@@ -532,7 +469,7 @@ mod tests {
             .unwrap();
         child.wait().unwrap();
 
-        assert!(matches!(group.kind, UnixGroupKind::Passthrough));
+        assert!(group.cgroup.is_none());
         assert!(group.kill_and_remove().is_ok());
     }
 

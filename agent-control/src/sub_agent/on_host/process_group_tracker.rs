@@ -47,6 +47,12 @@ pub fn platform_process_group_tracker(
 #[error("{0}")]
 pub struct ProcessGroupTrackerError(String);
 
+impl ProcessGroupTrackerError {
+    fn new(err: impl fmt::Display) -> Self {
+        Self(err.to_string())
+    }
+}
+
 /// The part of the identity of a group known before its process is spawned: the agent and the
 /// executable. Trackers with named groups start their names with it, `<agent_id>_<exec_id>`, and
 /// may complete them with what is only known later: the trackers add the pid of the process,
@@ -99,6 +105,8 @@ impl fmt::Display for GroupPrefix {
 /// executable of an agent. Agent Control keeps it to stop the whole process tree, and trackers
 /// that give groups a stable identity can also use it to find the processes of a previous
 /// Agent Control run and adopt them.
+///
+/// Clones act as the same tracker: any state an implementation holds must be shared among them.
 pub trait ProcessGroupTracker: Clone + Send + 'static {
     type Group: TrackedProcessGroup;
 
@@ -215,7 +223,7 @@ pub mod tests {
             _prefix: &GroupPrefix,
             _command: Command,
         ) -> Result<(Self::Group, Child), ProcessGroupTrackerError> {
-            Err(ProcessGroupTrackerError("invalid name".to_string()))
+            Err(tracker_error("invalid name"))
         }
 
         fn filter_tracked_groups(
@@ -227,12 +235,12 @@ pub mod tests {
     }
 
     pub fn tracker_error(message: &str) -> ProcessGroupTrackerError {
-        ProcessGroupTrackerError(message.to_string())
+        ProcessGroupTrackerError::new(message)
     }
 
     /// What the groups of a [`CountingProcessGroupTracker`] answer to `running_main_pid`.
     #[derive(Clone, Copy, Default)]
-    pub enum MainProcess {
+    pub enum TestMainProcess {
         #[default]
         Gone,
         Fails,
@@ -251,7 +259,7 @@ pub mod tests {
         kills: Arc<AtomicUsize>,
         killed_groups: Arc<Mutex<Vec<(AgentID, ExecId)>>>,
         kill_fails: Arc<AtomicBool>,
-        main_process: Arc<Mutex<MainProcess>>,
+        main_process: Arc<Mutex<TestMainProcess>>,
         tracked_groups: Vec<(AgentID, ExecId)>,
     }
 
@@ -264,7 +272,7 @@ pub mod tests {
 
         /// A tracker with the group a previous run left for an executable, which fails to adopt.
         pub fn with_failing_adoption(previous_group: (AgentID, ExecId)) -> Self {
-            Self::adopting(vec![previous_group], MainProcess::Fails)
+            Self::adopting(vec![previous_group], TestMainProcess::Fails)
         }
 
         pub fn fail_kills(&self) {
@@ -275,7 +283,7 @@ pub mod tests {
         /// `main_process` says.
         pub fn adopting(
             previous_groups: Vec<(AgentID, ExecId)>,
-            main_process: MainProcess,
+            main_process: TestMainProcess,
         ) -> Self {
             Self {
                 main_process: Arc::new(Mutex::new(main_process)),
@@ -285,7 +293,7 @@ pub mod tests {
         }
 
         /// Changes what every group answers from now on, as when the main process exits.
-        pub fn set_main_process(&self, main_process: MainProcess) {
+        pub fn set_main_process(&self, main_process: TestMainProcess) {
             *self.main_process.lock().unwrap() = main_process;
         }
 
@@ -341,9 +349,7 @@ pub mod tests {
         ) -> Result<(CountingProcessGroup, Child), ProcessGroupTrackerError> {
             #[cfg(target_family = "unix")]
             command.process_group(0);
-            let child = command
-                .spawn()
-                .map_err(|err| ProcessGroupTrackerError(err.to_string()))?;
+            let child = command.spawn().map_err(ProcessGroupTrackerError::new)?;
             let group = CountingProcessGroup {
                 tracker: self.clone(),
                 prefix: prefix.clone(),
@@ -392,11 +398,11 @@ pub mod tests {
 
         fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
             match *self.tracker.main_process.lock().unwrap() {
-                MainProcess::Gone => Ok(None),
-                MainProcess::Fails => Err(tracker_error("main process lookup failed")),
-                MainProcess::Runs(pid) => Ok(Some(pid)),
+                TestMainProcess::Gone => Ok(None),
+                TestMainProcess::Fails => Err(tracker_error("main process lookup failed")),
+                TestMainProcess::Runs(pid) => Ok(Some(pid)),
                 #[cfg(target_family = "unix")]
-                MainProcess::RunsWhileExists(pid) => {
+                TestMainProcess::RunsWhileExists(pid) => {
                     match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
                         Ok(()) => Ok(Some(pid)),
                         Err(nix::errno::Errno::ESRCH) => Ok(None),

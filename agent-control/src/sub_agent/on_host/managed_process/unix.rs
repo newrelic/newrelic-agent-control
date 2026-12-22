@@ -163,7 +163,7 @@ mod tests {
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        CountingProcessGroup, CountingProcessGroupTracker, MainProcess,
+        CountingProcessGroup, CountingProcessGroupTracker, TestMainProcess,
     };
     use crate::sub_agent::on_host::process_group_tracker::{
         PlatformProcessGroupTracker, ProcessGroupTracker,
@@ -273,7 +273,7 @@ mod tests {
 
     /// Supervises the process the group reports as `main_process`, which must run.
     fn adopt(
-        main_process: MainProcess,
+        main_process: TestMainProcess,
     ) -> (
         CountingProcessGroupTracker,
         SupervisedProcess<CountingProcessGroup>,
@@ -310,7 +310,7 @@ mod tests {
             .unwrap();
         let pid_t = Pid::from_raw(pid as i32);
         assert_ne!(getpgid(Some(pid_t)).unwrap(), pid_t);
-        let (_tracker, process) = adopt(MainProcess::Runs(pid));
+        let (_tracker, process) = adopt(TestMainProcess::Runs(pid));
 
         process.force_kill().unwrap();
 
@@ -320,7 +320,7 @@ mod tests {
     #[test]
     fn adopted_process_stays_running_while_the_group_reports_it_as_the_main_process() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(MainProcess::Runs(pid));
+        let (tracker, process) = adopt(TestMainProcess::Runs(pid));
 
         let state = process.try_wait();
 
@@ -332,8 +332,8 @@ mod tests {
     #[test]
     fn adopted_process_stays_running_when_the_main_process_lookup_fails() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(MainProcess::Runs(pid));
-        tracker.set_main_process(MainProcess::Fails);
+        let (tracker, process) = adopt(TestMainProcess::Runs(pid));
+        tracker.set_main_process(TestMainProcess::Fails);
 
         let state = process.try_wait();
 
@@ -345,8 +345,8 @@ mod tests {
     #[test]
     fn adopted_process_exits_with_unknown_status_when_the_main_process_is_gone() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(MainProcess::Runs(pid));
-        tracker.set_main_process(MainProcess::Gone);
+        let (tracker, process) = adopt(TestMainProcess::Runs(pid));
+        tracker.set_main_process(TestMainProcess::Gone);
 
         let state = process.try_wait();
 
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn waiting_a_process_that_is_not_our_child_returns_unknown() {
         let pid = start_process_that_is_not_our_child();
-        let (_tracker, process) = adopt(MainProcess::Runs(pid));
+        let (_tracker, process) = adopt(TestMainProcess::Runs(pid));
 
         let exit = process.wait().unwrap();
 
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn shutting_down_an_adopted_process_terminates_it_and_removes_the_group() {
         let pid = start_process_that_is_not_our_child();
-        let (tracker, process) = adopt(MainProcess::RunsWhileExists(pid));
+        let (tracker, process) = adopt(TestMainProcess::RunsWhileExists(pid));
 
         let exit = process.shutdown().unwrap();
 
