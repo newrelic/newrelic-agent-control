@@ -43,18 +43,27 @@ impl CgroupName {
     /// limit of common filesystems to leave some headroom.
     pub(crate) const DIR_NAME_MAX_LEN: usize = 200;
 
+    /// Separates the name from the pid in `<name>_<pid>`.
+    const PID_SEPARATOR: char = '_';
+
     /// Number of decimal digits of the longest pid, `u32::MAX`.
     const PID_MAX_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
 
     /// Length of the `_<pid>` suffix for the longest pid.
-    const PID_SUFFIX_MAX_LEN: usize = 1 + Self::PID_MAX_DIGITS;
+    const PID_SUFFIX_MAX_LEN: usize = Self::PID_SEPARATOR.len_utf8() + Self::PID_MAX_DIGITS;
 
     /// Maximum length of a name, so that any pid fits in [Self::DIR_NAME_MAX_LEN].
     pub(crate) const MAX_LEN: usize = Self::DIR_NAME_MAX_LEN - Self::PID_SUFFIX_MAX_LEN;
 
     /// Directory of the cgroup of the process `pid`, `<name>_<pid>`.
     pub(crate) fn dir_name(&self, pid: u32) -> String {
-        format!("{self}_{pid}")
+        format!("{}{pid}", self.dir_name_prefix())
+    }
+
+    /// What precedes the pid in [Self::dir_name], `<name>_`. For callers that append the pid
+    /// themselves, such as a forked child that can't allocate.
+    pub(crate) fn dir_name_prefix(&self) -> String {
+        format!("{self}{}", Self::PID_SEPARATOR)
     }
 
     /// Path of the cgroup of the process `pid`, relative to the tracker base.
@@ -66,7 +75,7 @@ impl CgroupName {
     /// not valid or the directory does not end in `_<pid>`, where the pid has no leading zeros,
     /// as [Self::dir_name] never adds them.
     pub(crate) fn parse_dir_name(dir_name: &str) -> Option<(Self, u32)> {
-        let (name, pid) = dir_name.rsplit_once('_')?;
+        let (name, pid) = dir_name.rsplit_once(Self::PID_SEPARATOR)?;
         if pid.starts_with('0') || !pid.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -163,6 +172,19 @@ mod tests {
         let dir_name = name.dir_name(pid);
 
         assert_eq!(dir_name, expected);
+        assert_eq!(CgroupName::parse_dir_name(&dir_name), Some((name, pid)));
+    }
+
+    #[rstest]
+    #[case::one_digit(7)]
+    #[case::max(u32::MAX)]
+    fn dir_name_prefix_followed_by_a_pid_parses_back(#[case] pid: u32) {
+        let name = CgroupName::try_from("agent_exec").unwrap();
+
+        let prefix = name.dir_name_prefix();
+        let dir_name = format!("{prefix}{pid}");
+
+        assert_eq!(prefix, "agent_exec_");
         assert_eq!(CgroupName::parse_dir_name(&dir_name), Some((name, pid)));
     }
 

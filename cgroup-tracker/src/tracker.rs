@@ -119,8 +119,8 @@ impl CgroupTracker {
         // `O_CLOEXEC`, so the executable never inherits it.
         let root_dir =
             File::open(&root).map_err(CgroupTrackerError::io(CgroupOperation::Open, &root))?;
-        // Formatted before the fork, so the child never formats a `CgroupName`.
-        let name_prefix = format!("{name}_");
+        // Built before the fork, so the child only appends its pid (without allocation).
+        let name_prefix = name.dir_name_prefix();
         // Moves the child into its own process group (id == child pid), so group signals
         // reach it and its descendants without also hitting the parent process.
         command.process_group(0);
@@ -200,7 +200,7 @@ mod pre_exec {
     /// process into it. An existing cgroup is an error, see
     /// [CgroupTracker::spawn_in_new_cgroup](super::CgroupTracker::spawn_in_new_cgroup).
     ///
-    /// `name_prefix` must be a valid [CgroupName] followed by `_`, so the paths fit
+    /// `name_prefix` must come from [CgroupName::dir_name_prefix], so the paths fit
     /// [PATH_BUF_LEN].
     pub(super) fn create_and_attach(
         root: BorrowedFd<'_>,
