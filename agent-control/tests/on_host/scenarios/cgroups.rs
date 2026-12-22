@@ -174,19 +174,19 @@ impl Drop for Scenario {
     fn drop(&mut self) {
         self.stop();
         for exec_id in &self.exec_ids {
-            ExecutableCgroups::new(&self.agent_id, exec_id).kill_and_remove();
+            TestExecutableCgroups::new(&self.agent_id, exec_id).kill_and_remove();
         }
     }
 }
 
 /// The cgroups Agent Control creates for an executable of an agent, one for each process it
 /// starts, named after its pid.
-struct ExecutableCgroups {
+struct TestExecutableCgroups {
     tracker: CgroupTracker,
     name: CgroupName,
 }
 
-impl ExecutableCgroups {
+impl TestExecutableCgroups {
     fn new(agent_id: &str, exec_id: &str) -> Self {
         Self {
             tracker: CgroupTracker::detect().unwrap(),
@@ -328,7 +328,7 @@ fn flag_off_creates_no_cgroups() {
 #[ignore = "run by the detached-processes integration target"]
 fn spawn_places_the_executable_in_its_cgroup() {
     let scenario = Scenario::start(&[(EXEC_ID, PID_FILE_SLEEP)], true);
-    let cgroups = ExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
 
     let member = cgroups.wait_for_single_member();
 
@@ -345,7 +345,7 @@ fn spawn_places_the_executable_in_its_cgroup() {
 #[ignore = "run by the detached-processes integration target"]
 fn removing_the_sub_agent_sweeps_descendants_that_left_the_process_group() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroups = ExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
     let members = cgroups.wait_for_members(2);
 
     scenario.remove_sub_agent();
@@ -367,7 +367,7 @@ fn removing_the_sub_agent_sweeps_descendants_that_left_the_process_group() {
 #[ignore = "run by the detached-processes integration target"]
 fn the_process_a_cgroup_is_named_after_is_adopted_as_the_main_process() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroups = ExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
     let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();
@@ -398,7 +398,7 @@ fn the_process_a_cgroup_is_named_after_is_adopted_as_the_main_process() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
     let mut scenario = Scenario::start(&[(EXEC_ID, DETACHED_SLEEP)], true);
-    let cgroups = ExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
     let members = cgroups.wait_for_members(2);
     scenario.stop();
     assert!(members.iter().all(|pid| is_alive(*pid)));
@@ -420,7 +420,7 @@ fn a_sub_agent_removed_while_agent_control_is_stopped_is_cleaned_up_on_start() {
 #[ignore = "run by the detached-processes integration target"]
 fn a_sub_agent_removed_right_after_start_leaves_no_process_or_cgroup() {
     let mut scenario = Scenario::new(&[(EXEC_ID, PID_FILE_SLEEP)]);
-    let cgroups = ExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
+    let cgroups = TestExecutableCgroups::new(&scenario.agent_id, EXEC_ID);
     let leftover_pid = cgroups.spawn_leftover();
 
     scenario.restart_agent_control();
