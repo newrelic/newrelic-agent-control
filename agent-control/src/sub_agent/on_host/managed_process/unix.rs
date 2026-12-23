@@ -1,6 +1,6 @@
 use super::spawned_process::error::CommandError;
 use super::{ProcessExit, ProcessState, SupervisedProcess};
-use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
+use crate::sub_agent::on_host::process_group_tracker::{ProcessId, TrackedProcessGroup};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -16,7 +16,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// running, including ptrace stops. `ECHILD` (adopted/re-parented processes) is answered by
     /// the process group.
     pub fn try_wait(self) -> ProcessState<Self> {
-        let pid = Pid::from_raw(self.pid as i32);
+        let pid = Pid::from(self.pid);
         // waitpid(2) with WNOHANG can return ECHILD, EINTR, or EINVAL; see
         // <https://linux.die.net/man/2/waitpid>
         match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
@@ -40,16 +40,16 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             // stopped, incurring in re-spawn, double-handling, resource leaks and other
             // problems that are hard to troubleshoot.
             Err(Errno::EINTR) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "EINTR: WNOHANG is not set when it should and an unblocked signal or a SIGCHLD was caught");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "EINTR: WNOHANG is not set when it should and an unblocked signal or a SIGCHLD was caught");
                 ProcessState::Running(self)
             }
             Err(Errno::EINVAL) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "EINVAL: The options argument was invalid");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "EINVAL: The options argument was invalid");
                 ProcessState::Running(self)
             }
             // other `Errno`s that are not expected to occur according to `waitpid`'s spec
             Err(e) => {
-                warn!(pid = self.pid, agent_id = %self.agent_id, "Unexpected error on call to waitpid: {e}; treating process as running");
+                warn!(pid = %self.pid, agent_id = %self.agent_id, "Unexpected error on call to waitpid: {e}; treating process as running");
                 ProcessState::Running(self)
             }
         }
@@ -62,7 +62,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         match self.group.running_main_pid() {
             Ok(Some(_)) => ProcessState::Running(self),
             Err(err) => {
-                debug!(pid = self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
+                debug!(pid = %self.pid, agent_id = %self.agent_id, "Failed to check whether the process is running, treating it as running: {err}");
                 ProcessState::Running(self)
             }
             Ok(None) => {
@@ -79,7 +79,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// The sub-agent is spawned as its own process group leader (pgid = pid), so negating the
     /// pid targets every process it has spawned, not just the root process.
     pub(super) fn graceful_signal(&self) -> Result<(), CommandError> {
-        match kill(Pid::from_raw(-(self.pid as i32)), Signal::SIGTERM) {
+        match signal_group(self.pid, Signal::SIGTERM) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
             Err(e) => Err(CommandError::IOError(io::Error::from(e))),
         }
@@ -103,7 +103,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 if let Err(err) = self.group.kill_and_remove() {
                     warn!(agent_id = %self.agent_id, "Failed to kill the process group after failing to force kill the executable: {err}");
                 }
-                Err(CommandError::IOError(io::Error::from(e)))
+                Err(e)
             }
         }
     }
@@ -114,22 +114,22 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// and adoption only picks such a process, so signaling the group reaches all of them, also when the
     /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
     /// only the process itself is signaled. A process that is already gone is not an error.
-    fn sigkill(&self) -> Result<(), Errno> {
-        let pid = self.pid as i32;
-        match kill(Pid::from_raw(-pid), Signal::SIGKILL) {
-            Err(Errno::ESRCH) => match kill(Pid::from_raw(pid), Signal::SIGKILL) {
+    fn sigkill(&self) -> Result<(), CommandError> {
+        let result = match signal_group(self.pid, Signal::SIGKILL) {
+            Err(Errno::ESRCH) => match kill(Pid::from(self.pid), Signal::SIGKILL) {
                 Err(Errno::ESRCH) => Ok(()),
                 other => other,
             },
             other => other,
-        }
+        };
+        result.map_err(|e| CommandError::IOError(io::Error::from(e)))
     }
 
     /// Blocks until the process exits. `EINTR` (signal interrupted the syscall) restarts the wait
     /// rather than surfacing an error, matching the POSIX idiom for restartable waits. A process
     /// that is not our child (`ECHILD`) cannot be waited for: its exit is unknown.
     pub(super) fn wait(&self) -> Result<ProcessExit, CommandError> {
-        let pid = Pid::from_raw(self.pid as i32);
+        let pid = Pid::from(self.pid);
         loop {
             match waitpid(pid, None) {
                 Ok(status) => break Ok(Self::process_exit(status)),
@@ -156,6 +156,17 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     }
 }
 
+/// Sends the signal to every process of the group the process leads (pgid = pid).
+///
+/// Pid 1 is rejected with `EINVAL`: `kill(-1, ..)` signals every process the caller can.
+fn signal_group(leader: ProcessId, signal: Signal) -> nix::Result<()> {
+    let pid = Pid::from(leader);
+    if pid.as_raw() == 1 {
+        return Err(Errno::EINVAL);
+    }
+    kill(Pid::from_raw(-pid.as_raw()), signal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +181,7 @@ mod tests {
     };
     use crate::utils::retry::retry;
     use nix::unistd::getpgid;
+    use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::time::Duration;
 
@@ -189,9 +201,33 @@ mod tests {
     }
 
     #[test]
+    fn signaling_the_group_of_pid_one_is_rejected() {
+        let init = ProcessId::try_from(1).unwrap();
+
+        assert_eq!(signal_group(init, Signal::SIGKILL), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn signaling_a_group_reaches_its_leader() {
+        let mut leader = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = ProcessId::try_from(leader.id()).unwrap();
+
+        signal_group(pid, Signal::SIGKILL).unwrap();
+
+        assert_eq!(
+            leader.wait().unwrap().signal(),
+            Some(Signal::SIGKILL as i32)
+        );
+    }
+
+    #[test]
     fn spawned_process_leads_its_own_process_group() {
         let process = spawn("sleep", &["5"]);
-        let pid = Pid::from_raw(process.pid as i32);
+        let pid = Pid::from(process.pid);
 
         // `graceful_signal` targets `-pid`, which is only the child's group (and not Agent
         // Control's own) if the child is a group leader distinct from this process.
@@ -224,7 +260,7 @@ mod tests {
     fn graceful_signal_succeeds_when_process_group_is_gone() {
         let process = spawn("true", &[]);
         // Reap the child so its process group no longer exists.
-        waitpid(Pid::from_raw(process.pid as i32), None).unwrap();
+        waitpid(Pid::from(process.pid), None).unwrap();
 
         assert!(process.graceful_signal().is_ok());
     }

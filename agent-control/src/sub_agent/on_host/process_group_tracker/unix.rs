@@ -4,7 +4,9 @@
 //! so they can be found again by a later Agent Control run. Process groups let a signal reach an
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
-use super::{GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{
+    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, TrackedProcessGroup,
+};
 use cgroup_tracker::{CgroupHandle, CgroupName, CgroupTracker};
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
@@ -129,21 +131,21 @@ impl TrackedProcessGroup for UnixProcessGroup {
     /// Membership alone is not enough: after the main process exits, its pid can be reused by a
     /// descendant still in the cgroup. `spawn_in_new_group` makes the main process lead its
     /// own process group, and such a descendant doesn't, unless it starts a group of its own.
-    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
         let Some(cgroup) = &self.cgroup else {
             return Ok(None);
         };
-        let pid = cgroup.pid();
+        let pid = ProcessId::try_from(cgroup.pid()).map_err(ProcessGroupTrackerError::new)?;
         let members = cgroup.members().map_err(ProcessGroupTrackerError::new)?;
-        if !members.contains(&(pid as i32)) {
+        if !members.contains(&Pid::from(pid).as_raw()) {
             return Ok(None);
         }
-        Ok(leads_its_process_group(pid as i32)?.then_some(pid))
+        Ok(leads_its_process_group(pid)?.then_some(pid))
     }
 }
 
-fn leads_its_process_group(pid: i32) -> Result<bool, ProcessGroupTrackerError> {
-    let pid = Pid::from_raw(pid);
+fn leads_its_process_group(pid: ProcessId) -> Result<bool, ProcessGroupTrackerError> {
+    let pid = Pid::from(pid);
     match getpgid(Some(pid)) {
         Ok(group_id) => Ok(group_id == pid),
         // It exited after the members were read.
@@ -160,6 +162,7 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
+    use crate::sub_agent::on_host::process_group_tracker::tests::process_id;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
@@ -386,7 +389,10 @@ mod tests {
         let group = cgroup_group(&dir, child.id());
         set_members(&group, &[child.id()]);
 
-        assert_eq!(group.running_main_pid().unwrap(), Some(child.id()));
+        assert_eq!(
+            group.running_main_pid().unwrap(),
+            Some(process_id(child.id()))
+        );
         stop(child);
     }
 
@@ -439,7 +445,10 @@ mod tests {
         let group = cgroup_group(&dir, main.id());
         set_members(&group, &[main.id(), other.id()]);
 
-        assert_eq!(group.running_main_pid().unwrap(), Some(main.id()));
+        assert_eq!(
+            group.running_main_pid().unwrap(),
+            Some(process_id(main.id()))
+        );
         stop(main);
         stop(other);
     }
@@ -483,7 +492,7 @@ mod tests {
             .spawn_in_new_group(&group_prefix("exec-b"), command)
             .unwrap();
 
-        assert!(leads_its_process_group(child.id() as i32).unwrap());
+        assert!(leads_its_process_group(process_id(child.id())).unwrap());
         stop(child);
     }
 

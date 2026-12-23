@@ -1,6 +1,8 @@
 //! Process tracking with Job Objects.
 
-use super::{GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, TrackedProcessGroup};
+use super::{
+    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, TrackedProcessGroup,
+};
 use job_object::{JobNamePrefix, PermanentJobObject, TemporaryJobObject, list_job_names};
 use std::process::{Child, Command};
 use std::time::Duration;
@@ -131,7 +133,7 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
     }
 
     /// Job Objects are never adopted.
-    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+    fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
         Ok(None)
     }
 }
