@@ -1,6 +1,6 @@
 use super::spawned_process::error::CommandError;
 use super::{ProcessExit, ProcessState, SupervisedProcess};
-use crate::sub_agent::on_host::process_group_tracker::{ProcessId, TrackedProcessGroup};
+use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
@@ -16,10 +16,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// running, including ptrace stops. `ECHILD` (adopted/re-parented processes) is answered by
     /// the process group.
     pub fn try_wait(self) -> ProcessState<Self> {
-        let pid = Pid::from(self.pid);
         // waitpid(2) with WNOHANG can return ECHILD, EINTR, or EINVAL; see
         // <https://linux.die.net/man/2/waitpid>
-        match waitpid(pid, Some(WaitPidFlag::WNOHANG)) {
+        match waitpid(self.pid, Some(WaitPidFlag::WNOHANG)) {
             Ok(WaitStatus::StillAlive)
             | Ok(WaitStatus::Stopped(..))
             | Ok(WaitStatus::Continued(..)) => ProcessState::Running(self),
@@ -79,7 +78,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// The sub-agent is spawned as its own process group leader (pgid = pid), so negating the
     /// pid targets every process it has spawned, not just the root process.
     pub(super) fn graceful_signal(&self) -> Result<(), CommandError> {
-        match signal_group(self.pid, Signal::SIGTERM) {
+        match self.pid.signal_group(Signal::SIGTERM) {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
             Err(e) => Err(CommandError::IOError(io::Error::from(e))),
         }
@@ -115,8 +114,8 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// group of the tracker holds nothing. If it does not lead one (the group does not exist),
     /// only the process itself is signaled. A process that is already gone is not an error.
     fn sigkill(&self) -> Result<(), CommandError> {
-        let result = match signal_group(self.pid, Signal::SIGKILL) {
-            Err(Errno::ESRCH) => match kill(Pid::from(self.pid), Signal::SIGKILL) {
+        let result = match self.pid.signal_group(Signal::SIGKILL) {
+            Err(Errno::ESRCH) => match kill(self.pid.into(), Signal::SIGKILL) {
                 Err(Errno::ESRCH) => Ok(()),
                 other => other,
             },
@@ -129,9 +128,8 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     /// rather than surfacing an error, matching the POSIX idiom for restartable waits. A process
     /// that is not our child (`ECHILD`) cannot be waited for: its exit is unknown.
     pub(super) fn wait(&self) -> Result<ProcessExit, CommandError> {
-        let pid = Pid::from(self.pid);
         loop {
-            match waitpid(pid, None) {
+            match waitpid(self.pid, None) {
                 Ok(status) => break Ok(Self::process_exit(status)),
                 Err(Errno::ECHILD) => break Ok(ProcessExit::Unknown),
                 Err(Errno::EINTR) => continue,
@@ -156,17 +154,6 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     }
 }
 
-/// Sends the signal to every process of the group the process leads (pgid = pid).
-///
-/// Pid 1 is rejected with `EINVAL`: `kill(-1, ..)` signals every process the caller can.
-fn signal_group(leader: ProcessId, signal: Signal) -> nix::Result<()> {
-    let pid = Pid::from(leader);
-    if pid.as_raw() == 1 {
-        return Err(Errno::EINVAL);
-    }
-    kill(Pid::from_raw(-pid.as_raw()), signal)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,7 +168,6 @@ mod tests {
     };
     use crate::utils::retry::retry;
     use nix::unistd::getpgid;
-    use std::os::unix::process::CommandExt;
     use std::process::Command;
     use std::time::Duration;
 
@@ -198,30 +184,6 @@ mod tests {
             None,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn signaling_the_group_of_pid_one_is_rejected() {
-        let init = ProcessId::try_from(1).unwrap();
-
-        assert_eq!(signal_group(init, Signal::SIGKILL), Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn signaling_a_group_reaches_its_leader() {
-        let mut leader = Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = ProcessId::try_from(leader.id()).unwrap();
-
-        signal_group(pid, Signal::SIGKILL).unwrap();
-
-        assert_eq!(
-            leader.wait().unwrap().signal(),
-            Some(Signal::SIGKILL as i32)
-        );
     }
 
     #[test]
