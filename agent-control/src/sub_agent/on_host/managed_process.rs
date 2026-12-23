@@ -17,7 +17,7 @@ use spawned_process::{
 };
 use std::fmt::{self, Display, Formatter};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Command, ExitStatus};
 #[cfg(target_family = "unix")]
 use std::thread;
 use std::time::Duration;
@@ -37,8 +37,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub struct SupervisedProcess<G> {
     pid: u32,
     agent_id: AgentID,
-    #[cfg(target_family = "unix")]
-    shutdown_timeout: Duration,
     /// Tracked process group the process runs in, killed when the process ends.
     group: G,
     /// Keeps the process object alive so the exit code remains retrievable even after the
@@ -107,18 +105,15 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         )? {
             Some((pid, group)) => {
                 info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
-                Self::new(pid, agent_id, executable.shutdown_timeout, group)
+                Self::new(pid, agent_id, group)
             }
             None => {
                 let command = Self::executable_command(executable, maybe_log_dir)?;
-                Self::spawn(
-                    process_group_tracker,
-                    &group_prefix,
-                    agent_id,
-                    executable.shutdown_timeout,
-                    command,
-                )
-                .map(|(process, _)| process)
+                // The tracker removes the new group itself when the spawn fails.
+                let (group, child) = process_group_tracker
+                    .spawn_in_new_group(&group_prefix, command)
+                    .map_err(CommandError::Tracker)?;
+                Self::new(child.id(), agent_id, group)
             }
         }
     }
@@ -174,18 +169,10 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     ///
     /// Callers guarantee the pid cannot have been recycled: a spawned process holds its `Child`
     /// until this returns, an adopted one is vouched for by its group.
-    #[cfg_attr(target_family = "windows", allow(unused_variables))]
-    fn new(
-        pid: u32,
-        agent_id: &AgentID,
-        shutdown_timeout: Duration,
-        group: G,
-    ) -> Result<Self, CommandError> {
+    fn new(pid: u32, agent_id: &AgentID, group: G) -> Result<Self, CommandError> {
         Ok(Self {
             pid,
             agent_id: agent_id.clone(),
-            #[cfg(target_family = "unix")]
-            shutdown_timeout,
             group,
             // Pins the process object so its exit code stays retrievable once the `Child` is gone.
             #[cfg(target_family = "windows")]
@@ -209,23 +196,10 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         Ok(command)
     }
 
-    /// Starts `command` in a new group and supervises it. The `Child` is returned to let the
-    /// caller take what it needs from it, as its streams, before dropping it.
-    fn spawn<T: ProcessGroupTracker<Group = G>>(
-        process_group_tracker: &T,
-        group_prefix: &GroupPrefix,
-        agent_id: &AgentID,
-        shutdown_timeout: Duration,
-        command: Command,
-    ) -> Result<(Self, Child), CommandError> {
-        // The tracker removes the new group itself when the spawn fails.
-        let (group, child) = process_group_tracker
-            .spawn_in_new_group(group_prefix, command)
-            .map_err(CommandError::Tracker)?;
-        Self::new(child.id(), agent_id, shutdown_timeout, group).map(|process| (process, child))
-    }
-
-    pub fn shutdown(self) -> Result<ProcessExit, CommandError> {
+    /// Stops the process: on Unix it is asked to exit and killed if it is still running after
+    /// `shutdown_timeout`. Windows has no graceful shutdown, so the process is killed right away.
+    #[cfg_attr(target_family = "windows", allow(unused_variables))]
+    pub fn shutdown(self, shutdown_timeout: Duration) -> Result<ProcessExit, CommandError> {
         cfg_select! {
             target_family = "windows" => {
                 // On Windows there is no direct equivalent to sending SIGTERM. Applications that run as
@@ -239,7 +213,6 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             _ => {
                 let agent_id = self.agent_id.clone();
                 let pid = self.pid;
-                let shutdown_timeout = self.shutdown_timeout;
 
                 if let Err(e) = self.graceful_signal() {
                     warn!(agent_id = %agent_id, pid, %e, "Graceful shutdown failed, stopping forcefully");
@@ -280,6 +253,9 @@ mod tests {
     use crate::utils::retry::retry;
     use std::collections::HashMap;
     use std::time::Instant;
+
+    /// How long the tests give a process to exit once asked to, before killing it.
+    const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// Polls the process with [`SupervisedProcess::try_wait`] until it exits, failing the test if
     /// it is still running after 10 seconds.
@@ -340,7 +316,7 @@ mod tests {
 
         assert_eq!(process.pid, pid);
 
-        process.shutdown().unwrap();
+        process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
     }
 
     #[test]
@@ -351,7 +327,7 @@ mod tests {
             panic!("expected process to be running immediately after spawn");
         };
 
-        process.shutdown().unwrap();
+        process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
     }
 
     #[test]
@@ -367,7 +343,7 @@ mod tests {
     fn spawned_shutdown_returns_the_exit_status() {
         let (process, _) = ExecutableData::short_lived().spawn();
 
-        let exited = process.shutdown().unwrap();
+        let exited = process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
 
         cfg_select! {
             target_family = "unix" => assert!(!exited.success()),
@@ -490,7 +466,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::default();
             let process = spawn_in_group(&ExecutableData::long_running(), &tracker);
 
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
 
             assert_eq!(tracker.kills(), 1);
         }
@@ -516,7 +492,7 @@ mod tests {
             };
 
             assert_eq!(tracker.kills(), 0);
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
         #[test]
@@ -549,7 +525,7 @@ mod tests {
             .unwrap();
 
             assert_eq!(tracker.kills(), 0);
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
         #[test]
@@ -565,7 +541,7 @@ mod tests {
             .unwrap();
 
             assert_eq!(tracker.killed_groups(), vec![previous_group()]);
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
         #[test]
@@ -582,7 +558,7 @@ mod tests {
             .unwrap();
 
             assert_eq!(tracker.kills(), 0);
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
         #[test]
@@ -627,7 +603,7 @@ mod tests {
 
             // The group is cleared once before spawning.
             assert_eq!(tracker.kills(), 1);
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
         #[test]
@@ -687,7 +663,7 @@ mod tests {
             assert!(logs_contain(
                 "Found several process groups of the executable, killing all of them and starting a new one"
             ));
-            process.shutdown().unwrap();
+            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
     }
 }

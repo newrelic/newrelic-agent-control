@@ -47,7 +47,7 @@ fn non_blocking_runner() {
     let started_cmd = start_process(&agent_id, &executable);
     sleep(Duration::from_millis(500)); // Give the process some room to start
 
-    let terminated = started_cmd.shutdown();
+    let terminated = started_cmd.shutdown(executable.shutdown_timeout);
     assert!(terminated.is_ok());
 }
 
@@ -55,17 +55,15 @@ fn non_blocking_runner() {
 #[cfg(target_family = "unix")]
 fn command_shutdown_when_sigterm_is_ignored() {
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
-    let cmd = start_process(
-        &agent_id,
-        &ExecutableData {
-            id: "test".try_into().unwrap(),
-            bin: "tests/on_host/data/ignore_sigterm.sh".to_string(),
-            args: Default::default(),
-            env: Default::default(),
-            restart_policy: Default::default(),
-            shutdown_timeout: Duration::from_millis(100),
-        },
-    );
+    let executable = ExecutableData {
+        id: "test".try_into().unwrap(),
+        bin: "tests/on_host/data/ignore_sigterm.sh".to_string(),
+        args: Default::default(),
+        env: Default::default(),
+        restart_policy: Default::default(),
+        shutdown_timeout: Duration::from_millis(100),
+    };
+    let cmd = start_process(&agent_id, &executable);
 
     // Confirm the process is running before sending SIGTERM.
     let ProcessState::Running(cmd) = cmd.try_wait() else {
@@ -74,7 +72,7 @@ fn command_shutdown_when_sigterm_is_ignored() {
 
     // shutdown() sends SIGTERM, waits shutdown_timeout, then SIGKILL, and only returns once
     // the process is confirmed dead — no post-shutdown polling needed.
-    assert!(cmd.shutdown().is_ok());
+    assert!(cmd.shutdown(executable.shutdown_timeout).is_ok());
 }
 
 #[test]
@@ -113,7 +111,7 @@ fn command_shutdown_kill_orphan_process() {
         }
     });
 
-    cmd.shutdown().unwrap();
+    cmd.shutdown(executable.shutdown_timeout).unwrap();
 
     retry(30, Duration::from_secs(1), || {
         if !is_process_running(&id) {
@@ -131,27 +129,25 @@ fn command_shutdown_sigterm_reaches_descendants() {
     let marker = dir.path().join("grandchild_terminated");
 
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
-    let cmd = start_process(
-        &agent_id,
-        &ExecutableData {
-            id: "test".try_into().unwrap(),
-            bin: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/on_host/data/term_propagation.sh")
-                .to_string_lossy()
-                .into_owned(),
-            args: vec![marker.to_string_lossy().into_owned()],
-            env: Default::default(),
-            restart_policy: Default::default(),
-            shutdown_timeout: Duration::from_millis(500),
-        },
-    );
+    let executable = ExecutableData {
+        id: "test".try_into().unwrap(),
+        bin: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/on_host/data/term_propagation.sh")
+            .to_string_lossy()
+            .into_owned(),
+        args: vec![marker.to_string_lossy().into_owned()],
+        env: Default::default(),
+        restart_policy: Default::default(),
+        shutdown_timeout: Duration::from_millis(500),
+    };
+    let cmd = start_process(&agent_id, &executable);
 
     // Give the script time to install its traps and fork the grandchild.
     sleep(Duration::from_millis(500));
 
     // The root process ignores SIGTERM and doesn't forward it, so the marker can only be
     // written if the signal was delivered to the whole process group.
-    assert!(cmd.shutdown().is_ok());
+    assert!(cmd.shutdown(executable.shutdown_timeout).is_ok());
 
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !marker.exists() && std::time::Instant::now() < deadline {

@@ -31,14 +31,11 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         mut command: Command,
     ) -> Result<(Self, PipedOutput), CommandError> {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        // The shutdown timeout is only used by the graceful shutdown, which this type lacks.
-        let (process, mut child) = SupervisedProcess::spawn(
-            process_group_tracker,
-            group_prefix,
-            agent_id,
-            Duration::ZERO,
-            command,
-        )?;
+        // The tracker removes the new group itself when the spawn fails.
+        let (group, mut child) = process_group_tracker
+            .spawn_in_new_group(group_prefix, command)
+            .map_err(CommandError::Tracker)?;
+        let process = SupervisedProcess::new(child.id(), agent_id, group)?;
         let output = PipedOutput {
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
