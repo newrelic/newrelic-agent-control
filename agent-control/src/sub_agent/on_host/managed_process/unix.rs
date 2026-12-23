@@ -4,7 +4,6 @@ use crate::sub_agent::on_host::process_group_tracker::TrackedProcessGroup;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -167,7 +166,7 @@ mod tests {
         PlatformProcessGroupTracker, ProcessGroupTracker,
     };
     use crate::utils::retry::retry;
-    use nix::unistd::getpgid;
+    use nix::unistd::{Pid, getpgid};
     use std::process::Command;
     use std::time::Duration;
 
