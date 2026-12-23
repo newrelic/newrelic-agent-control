@@ -285,10 +285,7 @@ mod tests {
         let process = SupervisedProcess::start(
             &tracker,
             &AgentID::AgentControl,
-            &ExecutableData {
-                shutdown_timeout: Duration::from_millis(200),
-                ..ExecutableData::new(exec_id("test"), "sleep".to_string())
-            },
+            &ExecutableData::new(exec_id("test"), "sleep".to_string()),
             None,
         )
         .unwrap();
@@ -371,7 +368,7 @@ mod tests {
         let pid = start_process_that_is_not_our_child();
         let (tracker, process) = adopt(TestMainProcess::RunsWhileExists(pid));
 
-        let exit = process.shutdown().unwrap();
+        let exit = process.shutdown(Duration::from_millis(200)).unwrap();
 
         assert_eq!(exit, ProcessExit::Unknown);
         wait_until_gone(pid);

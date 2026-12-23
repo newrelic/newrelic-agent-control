@@ -491,7 +491,7 @@ where
                             HEALTHY_DELAY,
                             health_handler.as_ref(),
                             &agent_id,
-                            &exec_id,
+                            &exec_data,
                         )
                     });
 
@@ -587,8 +587,9 @@ enum WaitOutcome {
     Detached,
 }
 
-/// Waits for the command to complete or be cancelled. When cancelled, the process is terminated
-/// unless Agent Control is exiting and `detach_on_stop` is set, in which case it is left running.
+/// Waits for the command to complete or be cancelled. When cancelled, the process is terminated,
+/// within the shutdown timeout of `exec_data`, unless Agent Control is exiting and
+/// `detach_on_stop` is set, in which case it is left running.
 fn wait_exit<G: TrackedProcessGroup>(
     supervised_process: SupervisedProcess<G>,
     stop_consumer: &EventConsumer<CancellationMessage>,
@@ -596,8 +597,9 @@ fn wait_exit<G: TrackedProcessGroup>(
     healthy_publish_delay: Duration,
     health_handler: Option<&HealthHandler>,
     agent_id: &AgentID,
-    exec_id: &ExecId,
+    exec_data: &ExecutableData,
 ) -> Result<WaitOutcome, CommandError> {
+    let exec_id = &exec_data.id;
     info!(%agent_id, %exec_id, "Waiting for executable to complete or be cancelled");
     let deadline = Instant::now() + healthy_publish_delay;
     let mut healthy_already_published = false;
@@ -629,7 +631,7 @@ fn wait_exit<G: TrackedProcessGroup>(
                         | CancellationMessage::AgentControlExit),
                     ) => {
                         info!(%agent_id, %exec_id, ?reason, "Stopping executable");
-                        let exit_status = running.shutdown().inspect_err(
+                        let exit_status = running.shutdown(exec_data.shutdown_timeout).inspect_err(
                             |err| error!(%agent_id, %exec_id, "Failed to terminate executable: {err}"),
                         )?;
                         info!(%agent_id, %exec_id, "Executable terminated");
@@ -1833,7 +1835,7 @@ declared-dir:
             Duration::ZERO,
             None,
             &agent_id,
-            &exec_data.id,
+            &exec_data,
         );
 
         assert!(
@@ -1865,7 +1867,7 @@ declared-dir:
             Duration::ZERO,
             Some(&health_handler),
             &agent_id,
-            &exec_data.id,
+            &exec_data,
         );
 
         let start_time = SystemTime::now();
@@ -2016,7 +2018,7 @@ declared-dir:
             Duration::from_secs(10),
             Some(&health_handler),
             &agent_id,
-            &exec_data.id,
+            &exec_data,
         );
 
         assert!(health_consumer.as_ref().is_empty())
