@@ -1,5 +1,5 @@
 use crate::common::RecipeData;
-use crate::common::agent_metadata::{AgentKind, AgentMetadata};
+use crate::common::agent_metadata::AgentKind;
 use crate::common::config::{DEBUG_LOGGING_CONFIG, update_config, write_agent_local_config};
 use crate::common::health::dump_status;
 use crate::common::nrql::{Region, check_query_results_are_not_empty};
@@ -37,11 +37,7 @@ pub fn test_ohi_agent(args: OhiAgentArgs) {
     });
 
     // Installs the latest released AC with local config only, as a customer would.
-    let AgentMetadata {
-        sub_agent_id: infra_sub_agent_id,
-        agent_type_id: infra_agent_type,
-        package_version: infra_agent_version,
-    } = args.agent(AgentKind::InfraAgent);
+    let infra_agent = (!args.without_infra_agent).then(|| args.agent(AgentKind::InfraAgent));
     let installation_args = args.installation_args();
     let staging = args.nr_region == Region::Staging;
     install_latest_agent_control(&RecipeData {
@@ -58,20 +54,27 @@ pub fn test_ohi_agent(args: OhiAgentArgs) {
     info!(%agent_type_reference, "Agent type pushed");
 
     // As the mirror config forces to fetch all artifacts from there we need to mirror the infra-agent package and type as well.
-    let infra_agent_reference = mirror_infra_agent(&registry, &infra_agent_version);
-    info!(%infra_agent_reference, "Infra agent package mirrored");
-    let infra_agent_type_reference =
-        mirror_agent_type(&registry, &infra_agent_type, "host-windows");
-    info!(%infra_agent_type_reference, "Infra agent type mirrored");
+    if let Some(infra_agent) = &infra_agent {
+        let infra_agent_reference = mirror_infra_agent(&registry, &infra_agent.package_version);
+        info!(%infra_agent_reference, "Infra agent package mirrored");
+        let infra_agent_type_reference =
+            mirror_agent_type(&registry, &infra_agent.agent_type_id, "host-windows");
+        info!(%infra_agent_type_reference, "Infra agent type mirrored");
+    }
+
+    let infra_agent_entry = infra_agent.as_ref().map_or(String::new(), |infra_agent| {
+        format!(
+            "\n  {}:\n    agent_type: \"{}\"",
+            infra_agent.sub_agent_id, infra_agent.agent_type_id
+        )
+    });
 
     update_config(
         windows::DEFAULT_AC_CONFIG_PATH,
         format!(
             r#"
 host_id: {test_id}
-agents:
-  {infra_sub_agent_id}:
-    agent_type: "{infra_agent_type}"
+agents:{infra_agent_entry}
   {SUB_AGENT_ID}:
     agent_type: "{}"
 oci:
@@ -89,19 +92,22 @@ agent_types:
         ),
     );
 
-    write_agent_local_config(
-        &windows::local_config_path(infra_sub_agent_id),
-        format!(
-            r#"
+    if let Some(infra_agent) = &infra_agent {
+        write_agent_local_config(
+            &windows::local_config_path(infra_agent.sub_agent_id),
+            format!(
+                r#"
 config_agent:
   license_key: '{{{{NEW_RELIC_LICENSE_KEY}}}}'
   staging: {staging}
   custom_attributes:
     test.id: {test_id}
-version: {infra_agent_version}
-"#
-        ),
-    );
+version: {}
+"#,
+                infra_agent.package_version
+            ),
+        );
+    }
 
     write_agent_local_config(&windows::local_config_path(SUB_AGENT_ID), agent_config);
 

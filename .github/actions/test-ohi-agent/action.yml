@@ -2,7 +2,9 @@ name: 'Test OHI agent'
 description: >
   Installs Agent Control and the infrastructure agent on the runner, deploys the provided agent via local config
   (agent type, package and config served from a local OCI registry) and asserts on the given NRQL.
-  The infrastructure agent is always the latest version resolved from Instrumentation Metadata; it is not configurable.
+  The infrastructure agent is always the latest version resolved from Instrumentation Metadata; its version is not configurable.
+  Agents that do not need it as a host (e.g. nrdot) can opt out with `infra-agent: 'false'`.
+# TODO: rename this action (and the `ohi-agent` e2e-runner scenario) to a generic name, as it is no longer OHI specific.
 inputs:
   agent-type-file:
     description: 'Agent type definition file path (YAML) for the runner OS.'
@@ -29,6 +31,12 @@ inputs:
     description: 'New Relic region: us, eu, jp or staging.'
     required: false
     default: 'us'
+  infra-agent:
+    description: >
+      Run the infrastructure agent next to the agent under test (`true` or `false`). Needed by agents that are
+      infrastructure agent integrations (OHIs), not by standalone agents such as nrdot.
+    required: false
+    default: 'true'
 runs:
   using: "composite"
   steps:
@@ -50,7 +58,10 @@ runs:
       with:
         cargo-toml: ${{ env.AC_REPO_ROOT }}/Cargo.toml
 
+    # Only the infrastructure agent versions come from Instrumentation Metadata. Skipping the load keeps callers
+    # that opt out of the infra agent from needing access to the snapshot artifact of the Agent Control repository.
     - uses: newrelic/newrelic-agent-control/.github/actions/agent-versions/load@4d44c5b4c0983e13615f4be6df3f07056f657c8f # main
+      if: inputs.infra-agent != 'false'
       id: agent-versions
 
     - name: Build the e2e-runner
@@ -66,13 +77,17 @@ runs:
         NR_API_KEY: ${{ inputs.nr-api-key }}
         NR_ACCOUNT_ID: ${{ inputs.nr-account-id }}
         NR_REGION: ${{ inputs.nr-region }}
+        INFRA_AGENT: ${{ inputs.infra-agent }}
         AGENT_TYPE_FILE: ${{ inputs.agent-type-file }}
         PACKAGE_FILE: ${{ inputs.package-file }}
         CONFIG_FILE: ${{ inputs.config-file }}
         NRQL_ASSERTION: ${{ inputs.nrql-assertion }}
-        AGENT_METADATA: ${{ steps.agent-versions.outputs.json }}
+        AGENT_METADATA: ${{ steps.agent-versions.outputs.json || '[]' }}
       run: |
+        extra_args=()
+        if [ "$INFRA_AGENT" = "false" ]; then extra_args+=(--without-infra-agent); fi
         sudo --preserve-env=AGENT_METADATA "$CARGO_TARGET_DIR/debug/e2e-runner" --log-level info ohi-agent \
+          "${extra_args[@]}" \
           --agent-type-file "$AGENT_TYPE_FILE" \
           --package-file "$PACKAGE_FILE" \
           --config-file "$CONFIG_FILE" \
@@ -92,13 +107,17 @@ runs:
         NR_API_KEY: ${{ inputs.nr-api-key }}
         NR_ACCOUNT_ID: ${{ inputs.nr-account-id }}
         NR_REGION: ${{ inputs.nr-region }}
+        INFRA_AGENT: ${{ inputs.infra-agent }}
         AGENT_TYPE_FILE: ${{ inputs.agent-type-file }}
         PACKAGE_FILE: ${{ inputs.package-file }}
         CONFIG_FILE: ${{ inputs.config-file }}
         NRQL_ASSERTION: ${{ inputs.nrql-assertion }}
-        AGENT_METADATA: ${{ steps.agent-versions.outputs.json }}
+        AGENT_METADATA: ${{ steps.agent-versions.outputs.json || '[]' }}
       run: |
+        extra_args=()
+        if [ "$INFRA_AGENT" = "false" ]; then extra_args+=(--without-infra-agent); fi
         "$CARGO_TARGET_DIR/debug/e2e-runner.exe" --log-level info ohi-agent \
+          "${extra_args[@]}" \
           --agent-type-file "$AGENT_TYPE_FILE" \
           --package-file "$PACKAGE_FILE" \
           --config-file "$CONFIG_FILE" \
