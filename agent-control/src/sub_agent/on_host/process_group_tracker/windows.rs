@@ -1,10 +1,13 @@
 //! Process tracking with Job Objects.
 
+use super::process_handle::ProcessHandle;
+use super::process_handle::windows::WindowsProcessHandle;
 use super::{
-    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, SpawnedGroup,
+    TrackedProcessGroup,
 };
 use job_object::{JobNamePrefix, PermanentJobObject, TemporaryJobObject, list_job_names};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::Duration;
 use tracing::warn;
 
@@ -25,13 +28,16 @@ pub enum WindowsProcessGroupTracker {
 
 impl ProcessGroupTracker for WindowsProcessGroupTracker {
     type Group = JobObjectProcessGroup;
+    type MainProcess = WindowsProcessHandle;
 
-    /// The Job Object is created after the process, which runs nothing until it is in the job.
+    /// The Job Object is created after the process, which runs nothing until it is in the job. The
+    /// main process is opened while the `Child` still pins its pid. If it cannot be, the job is
+    /// killed, so nothing keeps running unsupervised.
     fn spawn_in_new_group(
         &self,
         prefix: &GroupPrefix,
         mut command: Command,
-    ) -> Result<(JobObjectProcessGroup, Child), ProcessGroupTrackerError> {
+    ) -> Result<SpawnedGroup<Self>, ProcessGroupTrackerError> {
         let (job, child) = match self {
             Self::Temporary => {
                 let (job, child) = TemporaryJobObject::new_with_spawned_process(&mut command)
@@ -50,7 +56,22 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
             job,
             prefix: prefix.clone(),
         };
-        Ok((group, child))
+        match open_main_process(child.id()) {
+            Ok(main_process) => Ok(SpawnedGroup {
+                group,
+                main_process,
+                child,
+            }),
+            Err(err) => {
+                if let Err(kill_err) = group.kill_and_remove() {
+                    warn!(
+                        pid = child.id(),
+                        "Failed to kill the process group of a process that cannot be supervised: {kill_err}"
+                    );
+                }
+                Err(err)
+            }
+        }
     }
 
     /// The temporary Job Objects cannot be found again, so only the permanent ones are returned.
@@ -100,6 +121,12 @@ impl TryFrom<&GroupPrefix> for JobNamePrefix {
     fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
         JobNamePrefix::try_from(prefix.to_string()).map_err(ProcessGroupTrackerError::new)
     }
+}
+
+/// Opens the process `pid` as the main process of a group.
+fn open_main_process(pid: u32) -> Result<WindowsProcessHandle, ProcessGroupTrackerError> {
+    let pid = ProcessId::try_from(pid).map_err(ProcessGroupTrackerError::new)?;
+    WindowsProcessHandle::open(pid).map_err(ProcessGroupTrackerError::new)
 }
 
 /// The Job Object of an executable.
@@ -152,7 +179,6 @@ mod tests {
     use crate::agent_control::agent_id::AGENT_ID_MAX_LENGTH;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
-    use crate::sub_agent::on_host::process_group_tracker::tests::process_id;
     use crate::utils::retry::retry;
     use job_object::JobHandle;
     use rstest::rstest;
@@ -247,7 +273,11 @@ mod tests {
 
     #[test]
     fn temporary_tracker_lists_no_groups() {
-        let (_group, mut child) = WindowsProcessGroupTracker::Temporary
+        let SpawnedGroup {
+            group: _group,
+            mut child,
+            ..
+        } = WindowsProcessGroupTracker::Temporary
             .spawn_in_new_group(&group_prefix(), exit_0())
             .unwrap();
         child.wait().unwrap();
@@ -265,7 +295,11 @@ mod tests {
     #[case::tree_that_keeps_spawning(spawning_tree, 10)]
     fn kill_leaves_no_process_of_the_tree(#[case] tree: fn() -> String, #[case] rounds: usize) {
         for round in 0..rounds {
-            let (group, mut root) = WindowsProcessGroupTracker::Temporary
+            let SpawnedGroup {
+                group,
+                child: mut root,
+                ..
+            } = WindowsProcessGroupTracker::Temporary
                 .spawn_in_new_group(&group_prefix(), powershell(tree()))
                 .unwrap();
             wait_until("the tree to start", || {
@@ -297,7 +331,9 @@ mod tests {
     fn permanent_tracker_lists_the_job_it_spawned_into_as_root() {
         enable_create_permanent_privilege();
         let prefix = permanent_prefix("gc-spawned");
-        let (group, mut child) = WindowsProcessGroupTracker::Permanent
+        let SpawnedGroup {
+            group, mut child, ..
+        } = WindowsProcessGroupTracker::Permanent
             .spawn_in_new_group(&prefix, exit_0())
             .unwrap();
         child.wait().unwrap();
@@ -341,7 +377,11 @@ mod tests {
     fn permanent_group_adopts_its_running_process_as_root() {
         enable_create_permanent_privilege();
         let prefix = permanent_prefix("adopt-running");
-        let (spawned, mut child) = WindowsProcessGroupTracker::Permanent
+        let SpawnedGroup {
+            group: spawned,
+            mut child,
+            ..
+        } = WindowsProcessGroupTracker::Permanent
             .spawn_in_new_group(&prefix, long_running())
             .unwrap();
         // The run that spawned it exits, leaving the job behind.
@@ -352,7 +392,7 @@ mod tests {
         group.kill_and_remove().unwrap();
         let _ = child.wait();
 
-        assert_eq!(adopted, Some(process_id(child.id())));
+        assert_eq!(adopted, Some(ProcessId::try_from(child.id()).unwrap()));
     }
 
     #[test]
@@ -364,7 +404,11 @@ mod tests {
             "Start-Process -FilePath 'ping.exe' -ArgumentList '-n','{PING_COUNT}','127.0.0.1' \
              -WindowStyle Hidden"
         );
-        let (spawned, mut root) = WindowsProcessGroupTracker::Permanent
+        let SpawnedGroup {
+            group: spawned,
+            child: mut root,
+            ..
+        } = WindowsProcessGroupTracker::Permanent
             .spawn_in_new_group(&prefix, powershell(leave_a_descendant))
             .unwrap();
         root.wait().unwrap();

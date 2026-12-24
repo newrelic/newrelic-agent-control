@@ -4,14 +4,17 @@
 //! so they can be found again by a later Agent Control run. Process groups let a signal reach an
 //! executable and its descendants: every executable is spawned as the leader of its own.
 
+use super::process_handle::ProcessHandle;
+use super::process_handle::unix::UnixProcessHandle;
 use super::{
-    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, SpawnedGroup,
+    TrackedProcessGroup,
 };
 use cgroup_tracker::{CgroupHandle, CgroupName, CgroupTracker};
 use nix::errno::Errno;
 use nix::unistd::{Pid, getpgid};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::Command;
 
 /// Tracker chosen at startup: cgroups when the sub-agents are detached on stop, no tracking otherwise.
 #[derive(Debug, Clone, Default)]
@@ -35,6 +38,7 @@ impl UnixProcessGroupTracker {
 
 impl ProcessGroupTracker for UnixProcessGroupTracker {
     type Group = UnixProcessGroup;
+    type MainProcess = UnixProcessHandle;
 
     /// The child creates its cgroup, named after its pid, and joins it before `exec`, so nothing
     /// it starts escapes it.
@@ -42,18 +46,14 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
         &self,
         prefix: &GroupPrefix,
         mut command: Command,
-    ) -> Result<(UnixProcessGroup, Child), ProcessGroupTrackerError> {
-        match self {
+    ) -> Result<SpawnedGroup<Self>, ProcessGroupTrackerError> {
+        let (cgroup, child) = match self {
             Self::Passthrough => {
                 let child = command
                     .process_group(0)
                     .spawn()
                     .map_err(ProcessGroupTrackerError::new)?;
-                let group = UnixProcessGroup {
-                    prefix: prefix.clone(),
-                    cgroup: None,
-                };
-                Ok((group, child))
+                (None, child)
             }
             Self::Cgroup(tracker) => {
                 let name = CgroupName::try_from(prefix)?;
@@ -61,13 +61,20 @@ impl ProcessGroupTracker for UnixProcessGroupTracker {
                 let (cgroup, child) = tracker
                     .spawn_in_new_cgroup(&name, command)
                     .map_err(ProcessGroupTrackerError::new)?;
-                let group = UnixProcessGroup {
-                    prefix: prefix.clone(),
-                    cgroup: Some(cgroup),
-                };
-                Ok((group, child))
+                (Some(cgroup), child)
             }
-        }
+        };
+        let pid = ProcessId::try_from(child.id()).map_err(ProcessGroupTrackerError::new)?;
+        let main_process = UnixProcessHandle::open(pid).map_err(ProcessGroupTrackerError::new)?;
+        let group = UnixProcessGroup {
+            prefix: prefix.clone(),
+            cgroup,
+        };
+        Ok(SpawnedGroup {
+            group,
+            main_process,
+            child,
+        })
     }
 
     fn filter_tracked_groups(
@@ -162,10 +169,10 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
-    use crate::sub_agent::on_host::process_group_tracker::tests::process_id;
     use cgroup_tracker::CgroupVersion;
     use rstest::rstest;
     use std::fs::{create_dir_all, write};
+    use std::process::Child;
     use tempfile::TempDir;
 
     fn group_prefix(exec: &str) -> GroupPrefix {
@@ -391,7 +398,7 @@ mod tests {
 
         assert_eq!(
             group.running_main_pid().unwrap(),
-            Some(process_id(child.id()))
+            Some(ProcessId::try_from(child.id()).unwrap())
         );
         stop(child);
     }
@@ -447,7 +454,7 @@ mod tests {
 
         assert_eq!(
             group.running_main_pid().unwrap(),
-            Some(process_id(main.id()))
+            Some(ProcessId::try_from(main.id()).unwrap())
         );
         stop(main);
         stop(other);
@@ -473,7 +480,9 @@ mod tests {
     fn passthrough_tracker_spawns_the_command_and_kill_succeeds() {
         let tracker = UnixProcessGroupTracker::default();
 
-        let (group, mut child) = tracker
+        let SpawnedGroup {
+            group, mut child, ..
+        } = tracker
             .spawn_in_new_group(&group_prefix("exec-b"), Command::new("true"))
             .unwrap();
         child.wait().unwrap();
@@ -488,11 +497,11 @@ mod tests {
         let mut command = Command::new("sleep");
         command.arg("5");
 
-        let (_group, child) = tracker
+        let SpawnedGroup { child, .. } = tracker
             .spawn_in_new_group(&group_prefix("exec-b"), command)
             .unwrap();
 
-        assert!(leads_its_process_group(process_id(child.id())).unwrap());
+        assert!(leads_its_process_group(ProcessId::try_from(child.id()).unwrap()).unwrap());
         stop(child);
     }
 

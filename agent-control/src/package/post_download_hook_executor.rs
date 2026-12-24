@@ -9,8 +9,8 @@ use tracing::{debug, warn};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
+use crate::sub_agent::on_host::managed_process::error::CommandError;
 use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
-use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
 use crate::sub_agent::on_host::process_group_tracker::{GroupPrefix, PlatformProcessGroupTracker};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);

@@ -1,12 +1,9 @@
 //! Errors produced while spawning or stopping an OS process.
 
+use crate::sub_agent::on_host::process_group_tracker::ProcessGroupTrackerError;
 use std::fmt::Debug;
 use std::path::PathBuf;
 use thiserror::Error;
-
-use crate::sub_agent::on_host::process_group_tracker::{
-    InvalidProcessId, ProcessGroupTrackerError,
-};
 
 /// Errors produced while managing an OS process.
 #[derive(Error, Debug)]
@@ -28,10 +25,6 @@ pub enum CommandError {
         path: PathBuf,
         source: std::io::Error,
     },
-
-    /// The operating system gave a process an id that cannot be used to manage it.
-    #[error("{0}")]
-    InvalidProcessId(InvalidProcessId),
 
     /// A process tracker operation failed.
     #[error("{0}")]
