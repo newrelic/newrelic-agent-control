@@ -104,11 +104,12 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             executable,
         )? {
             Some((pid, group)) => {
-                let process = Self::new(pid, agent_id, group)?;
-                info!(%agent_id, exec_id = %executable.id, %pid, "Adopted running executable");
-                Ok(process)
+                info!(%agent_id, exec_id = %executable.id, %pid, "Adopting running executable");
+                Self::new(pid, agent_id, group)
             }
             None => {
+                info!(%agent_id, exec_id = %executable.id, "Spawning new executable");
+
                 let command = Self::executable_command(executable, maybe_log_dir)?;
                 // The tracker removes the new group itself when the spawn fails.
                 let (group, child) = process_group_tracker
