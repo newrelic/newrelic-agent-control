@@ -86,7 +86,7 @@ zip = "9.10.0"
 oci-client = { workspace = true, features = ["rustls-tls"], default-features = false }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 dhat = { version = "0.3.3", optional = true }
-aws-sigv4 = { version = "1.7.1", default-features = false, features = ["sign-http", "http1"] }
+aws-sigv4 = { version = "1.7.2", default-features = false, features = ["sign-http", "http1"] }
 aws-credential-types = "1.4.0"
 serde_ignored = "0.1.14"
 
