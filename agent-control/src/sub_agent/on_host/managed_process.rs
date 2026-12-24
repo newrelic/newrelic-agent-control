@@ -10,7 +10,7 @@ mod windows;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupPrefix, ProcessGroupTracker, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, ProcessId, TrackedProcessGroup,
 };
 use spawned_process::{
     error::CommandError, executable_data::ExecutableData, log_files::std_streams,
@@ -35,7 +35,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Invariant: the underlying OS process is alive. Transitions to an exit status via
 /// [`Self::try_wait`] or [`Self::shutdown`].
 pub struct SupervisedProcess<G> {
-    pid: u32,
+    pid: ProcessId,
     agent_id: AgentID,
     /// Tracked process group the process runs in, killed when the process ends.
     group: G,
@@ -104,7 +104,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             executable,
         )? {
             Some((pid, group)) => {
-                info!(%agent_id, exec_id = %executable.id, pid, "Adopted running executable");
+                info!(%agent_id, exec_id = %executable.id, %pid, "Adopted running executable");
                 Self::new(pid, agent_id, group)
             }
             None => {
@@ -113,7 +113,9 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 let (group, child) = process_group_tracker
                     .spawn_in_new_group(&group_prefix, command)
                     .map_err(CommandError::Tracker)?;
-                Self::new(child.id(), agent_id, group)
+                let pid =
+                    ProcessId::try_from(child.id()).map_err(CommandError::InvalidProcessId)?;
+                Self::new(pid, agent_id, group)
             }
         }
     }
@@ -127,7 +129,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         executable: &ExecutableData,
-    ) -> Result<Option<(u32, G)>, CommandError> {
+    ) -> Result<Option<(ProcessId, G)>, CommandError> {
         let mut previous_groups = process_group_tracker
             .filter_tracked_groups(|prefix| prefix == group_prefix)
             .map_err(CommandError::Tracker)?;
@@ -169,7 +171,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
     ///
     /// Callers guarantee the pid cannot have been recycled: a spawned process holds its `Child`
     /// until this returns, an adopted one is vouched for by its group.
-    fn new(pid: u32, agent_id: &AgentID, group: G) -> Result<Self, CommandError> {
+    fn new(pid: ProcessId, agent_id: &AgentID, group: G) -> Result<Self, CommandError> {
         Ok(Self {
             pid,
             agent_id: agent_id.clone(),
@@ -207,7 +209,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 // can handle Ctrl-C or Ctrl-Break events via attached consoles.
                 // The current implementation uses Job Objects to manage process groups, and there is no
                 // graceful shutdown signal sent to the processes.
-                warn!(agent_id = %self.agent_id, pid = self.pid, "No graceful shutdown on Windows, stopping forcefully");
+                warn!(agent_id = %self.agent_id, pid = %self.pid, "No graceful shutdown on Windows, stopping forcefully");
                 self.force_kill()
             }
             _ => {
@@ -215,7 +217,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                 let pid = self.pid;
 
                 if let Err(e) = self.graceful_signal() {
-                    warn!(agent_id = %agent_id, pid, %e, "Graceful shutdown failed, stopping forcefully");
+                    warn!(agent_id = %agent_id, %pid, %e, "Graceful shutdown failed, stopping forcefully");
                     return self.force_kill();
                 }
 
@@ -226,7 +228,7 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
                         ProcessState::Exited(exit_status) => break Ok(exit_status),
                         ProcessState::Running(running) => {
                             if Instant::now() >= deadline {
-                                warn!(agent_id = %agent_id, pid, "Graceful shutdown timeout exceeded, stopping forcefully");
+                                warn!(agent_id = %agent_id, %pid, "Graceful shutdown timeout exceeded, stopping forcefully");
                                 break running.force_kill();
                             }
                             thread::sleep(POLL_INTERVAL);
@@ -305,7 +307,7 @@ mod tests {
 
         fn spawn(&self) -> (SupervisedProcess<TestProcessGroup>, u32) {
             let process = start_test_process(AgentID::AgentControl, self, None).unwrap();
-            let pid = process.pid;
+            let pid = u32::from(process.pid);
             (process, pid)
         }
     }
@@ -314,7 +316,7 @@ mod tests {
     fn spawned_reports_the_pid_of_the_started_command() {
         let (process, pid) = ExecutableData::long_running().spawn();
 
-        assert_eq!(process.pid, pid);
+        assert_eq!(u32::from(process.pid), pid);
 
         process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
     }
@@ -637,7 +639,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(process.pid, 4242);
+            assert_eq!(u32::from(process.pid), 4242);
             assert_eq!(tracker.kills(), 0);
         }
 
@@ -658,7 +660,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_ne!(process.pid, 4242);
+            assert_ne!(u32::from(process.pid), 4242);
             assert_eq!(tracker.kills(), 2);
             assert!(logs_contain(
                 "Found several process groups of the executable, killing all of them and starting a new one"

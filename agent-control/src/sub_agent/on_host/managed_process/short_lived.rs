@@ -4,7 +4,7 @@ use super::spawned_process::error::CommandError;
 use super::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::agent_control::agent_id::AgentID;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupPrefix, ProcessGroupTracker, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, ProcessId, TrackedProcessGroup,
 };
 use std::process::{ChildStderr, ChildStdout, Command, Stdio};
 use std::thread;
@@ -35,7 +35,8 @@ impl<G: TrackedProcessGroup> ShortLivedProcess<G> {
         let (group, mut child) = process_group_tracker
             .spawn_in_new_group(group_prefix, command)
             .map_err(CommandError::Tracker)?;
-        let process = SupervisedProcess::new(child.id(), agent_id, group)?;
+        let pid = ProcessId::try_from(child.id()).map_err(CommandError::InvalidProcessId)?;
+        let process = SupervisedProcess::new(pid, agent_id, group)?;
         let output = PipedOutput {
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),

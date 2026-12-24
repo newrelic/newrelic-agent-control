@@ -6,11 +6,15 @@ use std::fmt::{self, Debug};
 use std::process::{Child, Command};
 use tracing::{info, warn};
 
+mod process_id;
+
 #[cfg(target_family = "unix")]
 mod unix;
 
 #[cfg(target_family = "windows")]
 mod windows;
+
+pub use process_id::{InvalidProcessId, ProcessId};
 
 #[cfg(target_family = "unix")]
 pub type PlatformProcessGroupTracker = unix::UnixProcessGroupTracker;
@@ -146,7 +150,7 @@ pub trait TrackedProcessGroup {
     /// It tells whether a group left by a previous run can be adopted, and whether a process that
     /// is not our child, so only an adopted one, is still running. Folding "cannot tell" into
     /// `None` is safe: a group that cannot tell never adopts, so it is never asked about liveness.
-    fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError>;
+    fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError>;
 }
 
 /// Kills the groups of `agent_id` that belong to an executable `is_declared` rejects, whether they hold
@@ -232,6 +236,11 @@ pub mod tests {
         ) -> Result<Vec<Self::Group>, ProcessGroupTrackerError> {
             Ok(Vec::new())
         }
+    }
+
+    /// A valid process id, whether or not a process has it.
+    pub fn process_id(pid: u32) -> ProcessId {
+        ProcessId::try_from(pid).unwrap()
     }
 
     pub fn tracker_error(message: &str) -> ProcessGroupTrackerError {
@@ -396,15 +405,15 @@ pub mod tests {
             Ok(())
         }
 
-        fn running_main_pid(&self) -> Result<Option<u32>, ProcessGroupTrackerError> {
+        fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
             match *self.tracker.main_process.lock().unwrap() {
                 TestMainProcess::Gone => Ok(None),
                 TestMainProcess::Fails => Err(tracker_error("main process lookup failed")),
-                TestMainProcess::Runs(pid) => Ok(Some(pid)),
+                TestMainProcess::Runs(pid) => Ok(Some(process_id(pid))),
                 #[cfg(target_family = "unix")]
                 TestMainProcess::RunsWhileExists(pid) => {
-                    match nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None) {
-                        Ok(()) => Ok(Some(pid)),
+                    match nix::sys::signal::kill(nix::unistd::Pid::from(process_id(pid)), None) {
+                        Ok(()) => Ok(Some(process_id(pid))),
                         Err(nix::errno::Errno::ESRCH) => Ok(None),
                         Err(err) => Err(tracker_error(&err.to_string())),
                     }
