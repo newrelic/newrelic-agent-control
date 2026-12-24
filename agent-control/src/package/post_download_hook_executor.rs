@@ -9,9 +9,10 @@ use tracing::{debug, warn};
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
 use crate::agent_type::runtime_config::on_host::package::rendered::PostDownloadHook;
-use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
-use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
-use crate::sub_agent::on_host::process_group_tracker::{GroupPrefix, PlatformProcessGroupTracker};
+use crate::sub_agent::on_host::process_group_tracker::{
+    GroupPrefix, PlatformProcessGroupTracker, ProcessGroupTrackerError,
+};
+use crate::sub_agent::on_host::short_lived_process::ShortLivedProcess;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -21,7 +22,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub enum PostDownloadHookExecutionError {
     /// The hook command could not be spawned or its process group could not be established.
     #[error("failed to run command '{0}': {1}")]
-    SpawnFailed(String, #[source] CommandError),
+    SpawnFailed(String, #[source] ProcessGroupTrackerError),
 
     /// The hook ran but exited with a non-zero status.
     #[error("script execution failed with exit code {0:?}\nstderr: {1}")]
@@ -33,7 +34,7 @@ pub enum PostDownloadHookExecutionError {
 
     /// The hook timed out and its process tree could not be killed.
     #[error("failed to kill command '{0}' after it timed out: {1}")]
-    KillFailed(String, #[source] CommandError),
+    KillFailed(String, #[source] ProcessGroupTrackerError),
 }
 
 /// Reads an optional child output stream (stdout/stderr) to completion.
@@ -79,14 +80,13 @@ impl PostDownloadHookExecutor {
             .env("PACKAGE_DIR", &self.package_dir)
             .envs(&post_download_hook.env.0);
 
-        let spawn_failed = |e: CommandError| {
+        let spawn_failed = |e: ProcessGroupTrackerError| {
             PostDownloadHookExecutionError::SpawnFailed(post_download_hook.path.clone(), e)
         };
         // The default tracker keeps no cgroup or named Job Object, so nothing outlives Agent Control.
         let (process, output) = ShortLivedProcess::spawn(
             &PlatformProcessGroupTracker::default(),
             &GroupPrefix::new(&self.agent_id, &ExecId::PostDownloadHook),
-            &self.agent_id,
             cmd,
         )
         .map_err(spawn_failed)?;

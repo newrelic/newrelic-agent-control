@@ -1,24 +1,21 @@
 use newrelic_agent_control::agent_control::agent_id::AgentID;
-#[cfg(target_family = "unix")]
-use newrelic_agent_control::sub_agent::on_host::managed_process::ProcessState;
-use newrelic_agent_control::sub_agent::on_host::managed_process::SupervisedProcess;
-use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
+use newrelic_agent_control::sub_agent::on_host::executable::executable_data::ExecutableData;
+use newrelic_agent_control::sub_agent::on_host::executable::restart_policy::RestartPolicy;
+use newrelic_agent_control::sub_agent::on_host::executable::start;
 use newrelic_agent_control::sub_agent::on_host::process_group_tracker::{
-    PlatformProcessGroupTracker, ProcessGroupTracker, platform_process_group_tracker,
+    PlatformProcessGroupTracker, ProcessGroupTracker, TrackedProcess,
+    platform_process_group_tracker,
 };
 use std::collections::HashMap;
 use std::{thread::sleep, time::Duration};
 
-type TestProcessGroup = <PlatformProcessGroupTracker as ProcessGroupTracker>::Group;
-
 fn start_process(
     agent_id: &AgentID,
     executable: &ExecutableData,
-) -> SupervisedProcess<TestProcessGroup> {
+) -> <PlatformProcessGroupTracker as ProcessGroupTracker>::Process {
     let tracker =
         platform_process_group_tracker(false).expect("the platform tracker without detaching");
-    SupervisedProcess::start(&tracker, agent_id, executable, None).unwrap()
+    start(&tracker, agent_id, executable, None).unwrap()
 }
 
 #[test]
@@ -47,13 +44,15 @@ fn non_blocking_runner() {
     let started_cmd = start_process(&agent_id, &executable);
     sleep(Duration::from_millis(500)); // Give the process some room to start
 
-    let terminated = started_cmd.shutdown(executable.shutdown_timeout);
+    let terminated = started_cmd.stop(executable.shutdown_timeout);
     assert!(terminated.is_ok());
 }
 
 #[test]
 #[cfg(target_family = "unix")]
 fn command_shutdown_when_sigterm_is_ignored() {
+    use newrelic_agent_control::sub_agent::on_host::process_group_tracker::ProcessState;
+
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
     let executable = ExecutableData {
         id: "test".try_into().unwrap(),
@@ -67,12 +66,12 @@ fn command_shutdown_when_sigterm_is_ignored() {
 
     // Confirm the process is running before sending SIGTERM.
     let ProcessState::Running(cmd) = cmd.try_wait() else {
-        panic!("process exited before shutdown test could run")
+        panic!("process exited before shutdown test could run");
     };
 
     // shutdown() sends SIGTERM, waits shutdown_timeout, then SIGKILL, and only returns once
     // the process is confirmed dead — no post-shutdown polling needed.
-    assert!(cmd.shutdown(executable.shutdown_timeout).is_ok());
+    assert!(cmd.stop(executable.shutdown_timeout).is_ok());
 }
 
 #[test]
@@ -111,7 +110,7 @@ fn command_shutdown_kill_orphan_process() {
         }
     });
 
-    cmd.shutdown(executable.shutdown_timeout).unwrap();
+    cmd.stop(executable.shutdown_timeout).unwrap();
 
     retry(30, Duration::from_secs(1), || {
         if !is_process_running(&id) {
@@ -147,7 +146,7 @@ fn command_shutdown_sigterm_reaches_descendants() {
 
     // The root process ignores SIGTERM and doesn't forward it, so the marker can only be
     // written if the signal was delivered to the whole process group.
-    assert!(cmd.shutdown(executable.shutdown_timeout).is_ok());
+    assert!(cmd.stop(executable.shutdown_timeout).is_ok());
 
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while !marker.exists() && std::time::Instant::now() < deadline {
