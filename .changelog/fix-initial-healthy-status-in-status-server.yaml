@@ -1,0 +1,2 @@
+type: bugfix
+message: "The status server now reports an initial Agent Control health right at startup, instead of staying `healthy: false` until the health-checker initial delay elapses. This initial report is not sent through OpAMP."

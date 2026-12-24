@@ -16,7 +16,7 @@ pub mod version_updater;
 
 use crate::agent_control::defaults::AGENT_CONTROL_ID;
 use crate::agent_control::run::GracefulShutdownReason;
-use crate::checkers::health::health_checker::{HealthChecker, spawn_health_checker};
+use crate::checkers::health::health_checker::{HealthChecker, Unhealthy, spawn_health_checker};
 use crate::checkers::health::with_start_time::HealthWithStartTime;
 use crate::event::AgentControlInternalEvent;
 use crate::event::channel::EventPublisher;
@@ -173,6 +173,9 @@ where
         }
 
         let maybe_health_checker = (self.health_checker_builder)(self.start_time);
+        if let Some(health_checker) = &maybe_health_checker {
+            self.report_initial_health_to_status_server(health_checker);
+        }
         let _health_checker_thread_context = maybe_health_checker.map(|health_checker| {
             debug!("Starting Agent Control health-checker");
             spawn_health_checker(
@@ -602,6 +605,17 @@ where
         }
     }
 
+    /// Seeds the status server with a first health-check, so it is not unhealthy by default until
+    /// the health-checker initial delay elapses. It is not reported through OpAMP.
+    fn report_initial_health_to_status_server(&self, health_checker: &HC) {
+        let health = health_checker.check_health().unwrap_or_else(|err| {
+            debug!(last_error = %err, "The initial health check failed");
+            HealthWithStartTime::from_unhealthy(Unhealthy::from(err), self.start_time)
+        });
+        self.agent_control_publisher
+            .broadcast(AgentControlEvent::HealthUpdated(health));
+    }
+
     fn report_health(&self, health: HealthWithStartTime) {
         if let Some(handle) = &self.opamp_client {
             debug!(
@@ -635,8 +649,8 @@ mod tests {
     use super::version_updater::updater::tests::MockVersionUpdater;
     use crate::agent_control::health_checker::AgentControlHealthCheckerConfig;
     use crate::agent_type::agent_type_id::AgentTypeID;
-    use crate::checkers::health::health_checker::Unhealthy;
     use crate::checkers::health::health_checker::tests::MockHealthCheck;
+    use crate::checkers::health::health_checker::{Healthy, Unhealthy};
     use crate::checkers::health::with_start_time::HealthWithStartTime;
     use crate::event::broadcaster::unbounded::UnboundedBroadcast;
     use crate::event::channel::{EventConsumer, EventPublisher, pub_sub};
@@ -1708,6 +1722,45 @@ chart_version: 0.0.2 # not actually used, we rely on a mock
             let ev = t.channels.broadcast_subscriber.as_ref().recv().unwrap();
             assert_eq!(expected, ev);
         }
+    }
+
+    // The status server gets a first health report without waiting for the health-checker initial delay
+    #[test]
+    fn test_initial_health_is_reported_to_status_server_only() {
+        let (t, mut agent_control) = TestAgentControl::setup();
+        agent_control.set_noop_resource_cleaner();
+        agent_control.set_noop_updater();
+
+        agent_control.set_opamp_expectations(|client| {
+            // No `set_health` expectation: the initial health must not reach OpAMP
+            client.should_update_effective_config(1);
+            client.should_stop(1);
+        });
+
+        agent_control.health_checker_builder = |_| Some(MockHealthCheck::new_healthy());
+        // The health-checker thread never reports during the test
+        agent_control.initial_config.health_check.initial_delay = Duration::from_secs(3600).into();
+
+        let event_processor = spawn(move || agent_control.run());
+        sleep(Duration::from_millis(250));
+        t.channels
+            .app_publisher
+            .publish(ApplicationEvent::StopRequested)
+            .unwrap();
+        assert!(event_processor.join().is_ok());
+
+        let expected = AgentControlEvent::HealthUpdated(HealthWithStartTime::from_healthy(
+            Healthy::new(),
+            SystemTime::UNIX_EPOCH,
+        ));
+        let health_events: Vec<_> = t
+            .channels
+            .broadcast_subscriber
+            .as_ref()
+            .try_iter()
+            .filter(|ev| matches!(ev, AgentControlEvent::HealthUpdated(_)))
+            .collect();
+        assert_eq!(vec![expected], health_events);
     }
 
     /// A self-update defers sub-agent reconciliation to the restarted process (no double restart)
