@@ -120,7 +120,7 @@ tracing-test = { workspace = true }
 fs = { path = "../fs", features = ["mocks"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 fake = { version = "5.1.0", features = ["derive", "http"] }
-httpmock = { version = "0.9.0", features = ["proxy"] }
+httpmock = { version = "0.9.1", features = ["proxy"] }
 serial_test = { workspace = true }
 futures = "0.3.34"
 rcgen = { version = "0.14.12", features = ["crypto"] }
