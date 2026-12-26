@@ -1,80 +1,37 @@
 //! A process supervised by Agent Control, exposing the operations the supervisor needs.
 
+pub mod error;
+pub mod executable_data;
+pub mod log_files;
+pub mod restart_policy;
 pub mod short_lived;
-pub mod spawned_process;
 
-#[cfg(target_family = "unix")]
-mod unix;
-#[cfg(target_family = "windows")]
-mod windows;
+pub use crate::sub_agent::on_host::process_group_tracker::ProcessExit;
 
 use crate::agent_control::agent_id::AgentID;
+use crate::sub_agent::on_host::process_group_tracker::process_handle::ProcessHandle;
 use crate::sub_agent::on_host::process_group_tracker::{
-    GroupPrefix, ProcessGroupTracker, ProcessId, TrackedProcessGroup,
+    GroupPrefix, ProcessGroupTracker, SpawnedGroup, TrackedProcessGroup,
 };
-use spawned_process::{
-    error::CommandError, executable_data::ExecutableData, log_files::std_streams,
-};
-use std::fmt::{self, Display, Formatter};
+use error::CommandError;
+use executable_data::ExecutableData;
+use log_files::std_streams;
 use std::path::PathBuf;
-use std::process::{Command, ExitStatus};
-#[cfg(target_family = "unix")]
+use std::process::Command;
 use std::thread;
-use std::time::Duration;
-#[cfg(target_family = "unix")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
-
-#[cfg(target_family = "windows")]
-use windows::process_handle::ProcessHandle;
-
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// A process supervised by Agent Control that has not yet exited.
 ///
 /// Invariant: the underlying OS process is alive. Transitions to an exit status via
 /// [`Self::try_wait`] or [`Self::shutdown`].
-pub struct SupervisedProcess<G> {
-    pid: ProcessId,
+pub struct SupervisedProcess<T: ProcessGroupTracker> {
     agent_id: AgentID,
     /// Tracked process group the process runs in, killed when the process ends.
-    group: G,
-    /// Keeps the process object alive so the exit code remains retrievable even after the
-    /// process exits quickly and before we get a chance to query it.
-    #[cfg(target_family = "windows")]
-    process_handle: ProcessHandle,
-}
-
-/// How a process ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessExit {
-    Status(ExitStatus),
-    /// How the process ended is not known: on Unix only the parent of a process can read its exit
-    /// status, and an adopted process is not a child of Agent Control.
-    Unknown,
-}
-
-impl ProcessExit {
-    /// Whether the process ended successfully. An unknown exit is never a success.
-    pub fn success(&self) -> bool {
-        matches!(self, Self::Status(status) if status.success())
-    }
-
-    pub fn code(&self) -> Option<i32> {
-        match self {
-            Self::Status(status) => status.code(),
-            Self::Unknown => None,
-        }
-    }
-}
-
-impl Display for ProcessExit {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Status(status) => status.fmt(formatter),
-            Self::Unknown => write!(formatter, "unknown exit status"),
-        }
-    }
+    group: T::Group,
+    /// The main process of the executable.
+    main_process: T::MainProcess,
 }
 
 /// Result of a non-blocking liveness check of a process of type `P`, such as a
@@ -86,11 +43,11 @@ pub enum ProcessState<P> {
     Exited(ProcessExit),
 }
 
-impl<G: TrackedProcessGroup> SupervisedProcess<G> {
+impl<T: ProcessGroupTracker> SupervisedProcess<T> {
     /// Supervises the executable: the process a previous Agent Control run left running in its
     /// group, or a new one. Its stdout/stderr are written to log files in `maybe_log_dir` when
     /// provided, and discarded otherwise.
-    pub fn start<T: ProcessGroupTracker<Group = G>>(
+    pub fn start(
         process_group_tracker: &T,
         agent_id: &AgentID,
         executable: &ExecutableData,
@@ -103,35 +60,38 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             agent_id,
             executable,
         )? {
-            Some((pid, group)) => {
-                info!(%agent_id, exec_id = %executable.id, %pid, "Adopting running executable");
-                Self::new(pid, agent_id, group)
+            Some(adopted) => {
+                info!(%agent_id, exec_id = %executable.id, pid = %adopted.main_process.pid(), "Adopting running executable");
+                Ok(adopted)
             }
             None => {
                 info!(%agent_id, exec_id = %executable.id, "Spawning new executable");
 
                 let command = Self::executable_command(executable, maybe_log_dir)?;
-                // The tracker removes the new group itself when the spawn fails.
-                let (group, child) = process_group_tracker
+                // The tracker removes the new group itself when the spawn fails. The `Child` is not
+                // needed once the main process is open.
+                let SpawnedGroup {
+                    group,
+                    main_process,
+                    ..
+                } = process_group_tracker
                     .spawn_in_new_group(&group_prefix, command)
                     .map_err(CommandError::Tracker)?;
-                let pid =
-                    ProcessId::try_from(child.id()).map_err(CommandError::InvalidProcessId)?;
-                Self::new(pid, agent_id, group)
+                Ok(Self::new(agent_id, group, main_process))
             }
         }
     }
 
-    /// Adopts the process a previous run left in the group with the prefix `group_prefix`,
-    /// returning its pid together with the group. Only a single group is adopted: nothing tells
-    /// which one of several groups runs the executable. Every group that is not adopted is killed,
-    /// and `None` is returned when none is.
-    fn adopt_previous_group<T: ProcessGroupTracker<Group = G>>(
+    /// Adopts the process a previous run left in the group with the prefix `group_prefix`, to
+    /// supervise it. Only a single group is adopted: nothing tells which one of several groups
+    /// runs the executable. Every group that is not adopted is killed, and `None` is returned when
+    /// none is.
+    fn adopt_previous_group(
         process_group_tracker: &T,
         group_prefix: &GroupPrefix,
         agent_id: &AgentID,
         executable: &ExecutableData,
-    ) -> Result<Option<(ProcessId, G)>, CommandError> {
+    ) -> Result<Option<Self>, CommandError> {
         let mut previous_groups = process_group_tracker
             .filter_tracked_groups(|prefix| prefix == group_prefix)
             .map_err(CommandError::Tracker)?;
@@ -152,8 +112,8 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         let group = previous_groups.remove(0);
 
         // An adoption error must not leave the agent down: start a new process instead.
-        match group.running_main_pid() {
-            Ok(Some(pid)) => Ok(Some((pid, group))),
+        match Self::open_running_main_process(&group) {
+            Ok(Some(main_process)) => Ok(Some(Self::new(agent_id, group, main_process))),
             Ok(None) => {
                 group.kill_and_remove().map_err(CommandError::Tracker)?;
                 Ok(None)
@@ -166,35 +126,30 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         }
     }
 
-    /// Supervises the process `pid`, spawned by this run or adopted from a previous one. The
-    /// `Child` handle of a spawned process is dropped after this returns: the process keeps
-    /// running and is managed by its pid alone. On Unix a process that is not our child has no
-    /// exit status, its exit is observed through its group.
-    ///
-    /// Callers guarantee the pid cannot have been recycled: a spawned process holds its `Child`
-    /// until this returns, an adopted one is vouched for by its group.
-    ///
-    /// On Windows it fails if the process is already gone, and the group is killed first, so
-    /// nothing it left behind keeps running unsupervised.
-    fn new(pid: ProcessId, agent_id: &AgentID, group: G) -> Result<Self, CommandError> {
-        // Pins the process object so its exit code stays retrievable once the `Child` is gone.
-        #[cfg(target_family = "windows")]
-        let process_handle = match ProcessHandle::open(pid) {
-            Ok(process_handle) => process_handle,
-            Err(err) => {
-                if let Err(kill_err) = group.kill_and_remove() {
-                    warn!(%agent_id, %pid, "Failed to kill the process group of a process that cannot be supervised: {kill_err}");
-                }
-                return Err(err);
-            }
+    /// Opens the main process a previous run left running in `group`, to adopt it. `None` if it no
+    /// longer runs.
+    fn open_running_main_process(group: &T::Group) -> Result<Option<T::MainProcess>, CommandError> {
+        let Some(pid) = group.running_main_pid().map_err(CommandError::Tracker)? else {
+            return Ok(None);
         };
-        Ok(Self {
-            pid,
+        let main_process = T::MainProcess::open(pid).map_err(CommandError::IOError)?;
+        // On Windows the open handle keeps the pid from going to another process, so if the group
+        // still reports it as the main process, it is the process that was checked.
+        #[cfg(target_family = "windows")]
+        if group.running_main_pid().map_err(CommandError::Tracker)? != Some(pid) {
+            return Ok(None);
+        }
+        Ok(Some(main_process))
+    }
+
+    /// Supervises `main_process`, spawned by this run or adopted from a previous one, which runs in
+    /// `group`.
+    fn new(agent_id: &AgentID, group: T::Group, main_process: T::MainProcess) -> Self {
+        Self {
             agent_id: agent_id.clone(),
             group,
-            #[cfg(target_family = "windows")]
-            process_handle,
-        })
+            main_process,
+        }
     }
 
     /// The command that runs `executable`, with its output going to the log files in
@@ -213,43 +168,55 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
         Ok(command)
     }
 
-    /// Stops the process: on Unix it is asked to exit and killed if it is still running after
-    /// `shutdown_timeout`. Windows has no graceful shutdown, so the process is killed right away.
-    #[cfg_attr(target_family = "windows", allow(unused_variables))]
-    pub fn shutdown(self, shutdown_timeout: Duration) -> Result<ProcessExit, CommandError> {
-        cfg_select! {
-            target_family = "windows" => {
-                // On Windows there is no direct equivalent to sending SIGTERM. Applications that run as
-                // services handle stop signals via Service Control Manager (SCM), and console applications
-                // can handle Ctrl-C or Ctrl-Break events via attached consoles.
-                // The current implementation uses Job Objects to manage process groups, and there is no
-                // graceful shutdown signal sent to the processes.
-                warn!(agent_id = %self.agent_id, pid = %self.pid, "No graceful shutdown on Windows, stopping forcefully");
-                self.force_kill()
-            }
-            _ => {
-                let agent_id = self.agent_id.clone();
-                let pid = self.pid;
-
-                if let Err(e) = self.graceful_signal() {
-                    warn!(agent_id = %agent_id, %pid, %e, "Graceful shutdown failed, stopping forcefully");
-                    return self.force_kill();
+    /// Non-blocking check of whether the process has exited. Once it has, the group is killed
+    /// with whatever the process left in it.
+    pub fn try_wait(self) -> ProcessState<Self> {
+        match self.main_process.try_wait(&self.group) {
+            Ok(None) => ProcessState::Running(self),
+            Ok(Some(exit)) => {
+                // Killed while the main process is still held: on Unix the process was just
+                // reaped, so it is no longer a zombie member of the group, and on Windows its pid
+                // cannot be reused by a process left in the group, which would be adopted as the
+                // main one.
+                if let Err(err) = self.group.kill_and_remove() {
+                    warn!(agent_id = %self.agent_id, "Failed to kill the process group after the executable exited: {err}");
                 }
+                ProcessState::Exited(exit)
+            }
+            // A failed check evaluates to considering the process to be still running, a safer
+            // outcome than risking having orphan processes around treated as stopped, incurring
+            // in re-spawn, double-handling, resource leaks and other problems that are hard to
+            // troubleshoot.
+            Err(err) => {
+                warn!(agent_id = %self.agent_id, pid = %self.main_process.pid(), "Failed to check whether the executable exited, treating it as running: {err}");
+                ProcessState::Running(self)
+            }
+        }
+    }
 
-                let deadline = Instant::now() + shutdown_timeout;
-                let mut current = self;
-                loop {
-                    match current.try_wait() {
-                        ProcessState::Exited(exit_status) => break Ok(exit_status),
-                        ProcessState::Running(running) => {
-                            if Instant::now() >= deadline {
-                                warn!(agent_id = %agent_id, %pid, "Graceful shutdown timeout exceeded, stopping forcefully");
-                                break running.force_kill();
-                            }
-                            thread::sleep(POLL_INTERVAL);
-                            current = running;
-                        }
+    /// Stops the process: it is asked to exit and killed, together with everything it spawned, if
+    /// it is still running after `shutdown_timeout`. With a zero `shutdown_timeout`, or where
+    /// processes cannot be asked to, as on Windows, it is killed right away.
+    pub fn shutdown(self, shutdown_timeout: Duration) -> Result<ProcessExit, CommandError> {
+        self.main_process
+            .stop_with_group(self.group, shutdown_timeout)
+            .map_err(CommandError::Tracker)
+    }
+
+    /// Checks the process every `poll_interval` until it exits or `timeout` runs out. A process
+    /// still running once the time is out is returned as it is, for the caller to decide.
+    fn wait_for_exit(self, timeout: Duration, poll_interval: Duration) -> ProcessState<Self> {
+        let deadline = Instant::now() + timeout;
+        let mut current = self;
+        loop {
+            match current.try_wait() {
+                ProcessState::Exited(exit_status) => return ProcessState::Exited(exit_status),
+                ProcessState::Running(running) => {
+                    if Instant::now() >= deadline {
+                        return ProcessState::Running(running);
                     }
+                    thread::sleep(poll_interval);
+                    current = running;
                 }
             }
         }
@@ -262,34 +229,27 @@ mod tests {
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_control::defaults::STDOUT_LOG_FILE_NAME;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
-    use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
+    use crate::sub_agent::on_host::managed_process::executable_data::ExecutableData;
+    use crate::sub_agent::on_host::managed_process::restart_policy::RestartPolicy;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        CountingProcessGroup, CountingProcessGroupTracker, TestProcessGroup, start_test_process,
+        CountingProcessGroupTracker, TestProcessGroupTracker, start_test_process,
     };
     use crate::utils::retry::retry;
     use std::collections::HashMap;
-    use std::time::Instant;
 
     /// How long the tests give a process to exit once asked to, before killing it.
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
-    /// Polls the process with [`SupervisedProcess::try_wait`] until it exits, failing the test if
-    /// it is still running after 10 seconds.
-    pub(super) fn wait_for_exit_in_tests<G: TrackedProcessGroup>(
-        process: SupervisedProcess<G>,
+    /// How often the tests check whether a process exited.
+    const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+    /// Waits for the process to exit, failing the test if it is still running after 10 seconds.
+    pub(super) fn wait_for_exit_in_tests<T: ProcessGroupTracker>(
+        process: SupervisedProcess<T>,
     ) -> ProcessExit {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut current = process;
-        loop {
-            match current.try_wait() {
-                ProcessState::Exited(exit_status) => break exit_status,
-                ProcessState::Running(running) => {
-                    assert!(Instant::now() < deadline, "process did not exit in time");
-                    std::thread::sleep(POLL_INTERVAL);
-                    current = running;
-                }
-            }
+        match process.wait_for_exit(Duration::from_secs(10), POLL_INTERVAL) {
+            ProcessState::Exited(exit_status) => exit_status,
+            ProcessState::Running(_) => panic!("process did not exit in time"),
         }
     }
 
@@ -320,9 +280,9 @@ mod tests {
             }
         }
 
-        fn spawn(&self) -> (SupervisedProcess<TestProcessGroup>, u32) {
+        fn spawn(&self) -> (SupervisedProcess<TestProcessGroupTracker>, u32) {
             let process = start_test_process(AgentID::AgentControl, self, None).unwrap();
-            let pid = u32::from(process.pid);
+            let pid = u32::from(process.main_process.pid());
             (process, pid)
         }
     }
@@ -331,7 +291,7 @@ mod tests {
     fn spawned_reports_the_pid_of_the_started_command() {
         let (process, pid) = ExecutableData::long_running().spawn();
 
-        assert_eq!(u32::from(process.pid), pid);
+        assert_eq!(u32::from(process.main_process.pid()), pid);
 
         process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
     }
@@ -426,31 +386,12 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn unknown_exit_is_not_a_success() {
-        assert!(!ProcessExit::Unknown.success());
-        assert_eq!(ProcessExit::Unknown.code(), None);
-        assert_eq!(ProcessExit::Unknown.to_string(), "unknown exit status");
-    }
-
-    #[cfg(target_family = "unix")]
-    #[test]
-    fn status_exit_delegates_to_the_exit_status() {
-        use std::os::unix::process::ExitStatusExt;
-
-        let failed = ProcessExit::Status(ExitStatus::from_raw(3 << 8));
-
-        assert!(!failed.success());
-        assert_eq!(failed.code(), Some(3));
-        assert!(ProcessExit::Status(ExitStatus::from_raw(0)).success());
-    }
-
     /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
     /// tests count what happens afterwards.
     fn spawn_in_group(
         executable: &ExecutableData,
         tracker: &CountingProcessGroupTracker,
-    ) -> SupervisedProcess<CountingProcessGroup> {
+    ) -> SupervisedProcess<CountingProcessGroupTracker> {
         let process =
             SupervisedProcess::start(tracker, &AgentID::AgentControl, executable, None).unwrap();
         tracker.reset_kills();
@@ -484,8 +425,144 @@ mod tests {
     mod grouped {
         use super::*;
         use crate::agent_type::runtime_config::on_host::executable::ExecId;
-        use crate::sub_agent::on_host::process_group_tracker::tests::TestMainProcess;
+        use crate::sub_agent::on_host::process_group_tracker::tests::{
+            TestMainProcess, start_process_that_is_not_our_child, wait_until_gone,
+        };
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::{Pid, getpgid};
+        use std::process::Command;
         use tracing_test::traced_test;
+
+        fn spawn(bin: &str, args: &[&str]) -> SupervisedProcess<TestProcessGroupTracker> {
+            let executable = ExecutableData::new(exec_id("test"), bin.to_string())
+                .with_args(args.iter().map(|arg| arg.to_string()).collect());
+            start_test_process(AgentID::AgentControl, &executable, None).unwrap()
+        }
+
+        /// Supervises the process the group reports as `main_process`, which must run.
+        fn adopt(
+            main_process: TestMainProcess,
+        ) -> (
+            CountingProcessGroupTracker,
+            SupervisedProcess<CountingProcessGroupTracker>,
+        ) {
+            let tracker = CountingProcessGroupTracker::adopting(
+                vec![(AgentID::AgentControl, exec_id("test"))],
+                main_process,
+            );
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::new(exec_id("test"), "sleep".to_string()),
+                None,
+            )
+            .unwrap();
+            (tracker, process)
+        }
+
+        #[test]
+        fn spawned_process_leads_its_own_process_group() {
+            let process = spawn("sleep", &["5"]);
+            let pid = Pid::from(process.main_process.pid());
+
+            // Stopping the process signals `-pid`, which is only the child's group (and not Agent
+            // Control's own) if the child is a group leader distinct from this process.
+            assert_eq!(getpgid(Some(pid)).unwrap(), pid);
+            assert_ne!(getpgid(Some(pid)).unwrap(), getpgid(None).unwrap());
+
+            process.shutdown(Duration::ZERO).unwrap();
+        }
+
+        #[test]
+        fn force_kill_kills_the_descendants_of_the_process() {
+            let dir = tempfile::tempdir().unwrap();
+            let pid_file = dir.path().join("descendant.pid");
+            let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+            let process = spawn("sh", &["-c", &script]);
+            let descendant: u32 = retry(50, Duration::from_millis(100), || {
+                std::fs::read_to_string(&pid_file)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse().ok())
+                    .ok_or("the descendant did not start")
+            })
+            .unwrap();
+
+            process.shutdown(Duration::ZERO).unwrap();
+
+            wait_until_gone(descendant);
+        }
+
+        #[test]
+        fn force_kill_signals_the_process_when_it_does_not_lead_a_process_group() {
+            // Without job control the background `sleep` stays in the process group of its parent
+            // shell, so no group has its pid and only a signal to the pid can reach it.
+            let output = Command::new("sh")
+                .args(["-c", "sleep 30 >/dev/null 2>&1 & echo $!"])
+                .output()
+                .unwrap();
+            let pid: u32 = String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let pid_t = Pid::from_raw(pid as i32);
+            assert_ne!(getpgid(Some(pid_t)).unwrap(), pid_t);
+            let (_tracker, process) = adopt(TestMainProcess::Runs(pid));
+
+            process.shutdown(Duration::ZERO).unwrap();
+
+            wait_until_gone(pid);
+        }
+
+        #[test]
+        fn adopted_process_stays_running_while_the_group_reports_it_as_the_main_process() {
+            let pid = start_process_that_is_not_our_child();
+            let (tracker, process) = adopt(TestMainProcess::Runs(pid));
+
+            let state = process.try_wait();
+
+            assert!(matches!(state, ProcessState::Running(_)));
+            assert_eq!(tracker.kills(), 0);
+            kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        }
+
+        #[test]
+        fn adopted_process_stays_running_when_the_main_process_lookup_fails() {
+            let pid = start_process_that_is_not_our_child();
+            let (tracker, process) = adopt(TestMainProcess::Runs(pid));
+            tracker.set_main_process(TestMainProcess::Fails);
+
+            let state = process.try_wait();
+
+            assert!(matches!(state, ProcessState::Running(_)));
+            assert_eq!(tracker.kills(), 0);
+            kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        }
+
+        #[test]
+        fn adopted_process_exits_with_unknown_status_when_the_main_process_is_gone() {
+            let pid = start_process_that_is_not_our_child();
+            let (tracker, process) = adopt(TestMainProcess::Runs(pid));
+            tracker.set_main_process(TestMainProcess::Gone);
+
+            let state = process.try_wait();
+
+            assert!(matches!(state, ProcessState::Exited(ProcessExit::Unknown)));
+            assert_eq!(tracker.kills(), 1);
+            kill(Pid::from_raw(pid as i32), Signal::SIGKILL).unwrap();
+        }
+
+        #[test]
+        fn shutting_down_an_adopted_process_terminates_it_and_removes_the_group() {
+            let pid = start_process_that_is_not_our_child();
+            let (tracker, process) = adopt(TestMainProcess::RunsWhileExists(pid));
+
+            let exit = process.shutdown(Duration::from_millis(200)).unwrap();
+
+            assert_eq!(exit, ProcessExit::Unknown);
+            wait_until_gone(pid);
+            assert_eq!(tracker.kills(), 1);
+        }
 
         #[test]
         fn shutdown_kills_the_group_once() {
@@ -502,7 +579,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::default();
             let process = spawn_in_group(&ExecutableData::long_running(), &tracker);
 
-            let exit_status = process.force_kill().unwrap();
+            let exit_status = process.shutdown(Duration::ZERO).unwrap();
 
             assert!(!exit_status.success());
             assert_eq!(tracker.kills(), 1);
@@ -651,7 +728,7 @@ mod tests {
             )
             .unwrap();
 
-            assert_eq!(u32::from(process.pid), 4242);
+            assert_eq!(u32::from(process.main_process.pid()), 4242);
             assert_eq!(tracker.kills(), 0);
         }
 
@@ -672,12 +749,69 @@ mod tests {
             )
             .unwrap();
 
-            assert_ne!(u32::from(process.pid), 4242);
+            assert_ne!(u32::from(process.main_process.pid()), 4242);
             assert_eq!(tracker.kills(), 2);
             assert!(logs_contain(
                 "Found several process groups of the executable, killing all of them and starting a new one"
             ));
             process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
+        }
+    }
+
+    #[cfg(target_family = "windows")]
+    mod windows {
+        use super::*;
+        use crate::sub_agent::on_host::process_group_tracker::tests::TestMainProcess;
+        use std::process::Command;
+
+        #[test]
+        fn adopted_process_reports_its_exit_status() {
+            let mut left_running = Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap();
+            let tracker = CountingProcessGroupTracker::adopting(
+                vec![(AgentID::AgentControl, exec_id("test"))],
+                TestMainProcess::Runs(left_running.id()),
+            );
+            let executable = ExecutableData::new(exec_id("test"), "ping".to_string());
+            let process =
+                SupervisedProcess::start(&tracker, &AgentID::AgentControl, &executable, None)
+                    .unwrap();
+            assert_eq!(u32::from(process.main_process.pid()), left_running.id());
+
+            // Terminated with exit code 1.
+            left_running.kill().unwrap();
+            let exit = wait_for_exit_in_tests(process);
+            let _ = left_running.wait();
+
+            assert_eq!(exit.code(), Some(1));
+            assert_eq!(tracker.kills(), 1);
+        }
+
+        #[test]
+        fn start_spawns_a_new_process_when_the_adopted_process_is_gone() {
+            // The pid of an exited process can be given to a new one right away, so a pid far
+            // beyond the ones Windows hands out, which no process can have, stands for it.
+            let tracker = CountingProcessGroupTracker::adopting(
+                vec![(AgentID::AgentControl, exec_id("test"))],
+                TestMainProcess::Runs(u32::MAX - 3),
+            );
+
+            // It exits on its own: the groups of the tracker count their kills but kill nothing,
+            // and only the Job Object kills a process on Windows.
+            let process = SupervisedProcess::start(
+                &tracker,
+                &AgentID::AgentControl,
+                &ExecutableData::short_lived(),
+                None,
+            )
+            .unwrap();
+
+            // The group of the gone process is killed once before spawning.
+            assert_eq!(tracker.kills(), 1);
+            assert_ne!(u32::from(process.main_process.pid()), u32::MAX - 3);
+            wait_for_exit_in_tests(process);
         }
     }
 }

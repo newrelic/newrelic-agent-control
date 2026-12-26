@@ -2,20 +2,18 @@ use newrelic_agent_control::agent_control::agent_id::AgentID;
 #[cfg(target_family = "unix")]
 use newrelic_agent_control::sub_agent::on_host::managed_process::ProcessState;
 use newrelic_agent_control::sub_agent::on_host::managed_process::SupervisedProcess;
-use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-use newrelic_agent_control::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
+use newrelic_agent_control::sub_agent::on_host::managed_process::executable_data::ExecutableData;
+use newrelic_agent_control::sub_agent::on_host::managed_process::restart_policy::RestartPolicy;
 use newrelic_agent_control::sub_agent::on_host::process_group_tracker::{
-    PlatformProcessGroupTracker, ProcessGroupTracker, platform_process_group_tracker,
+    PlatformProcessGroupTracker, platform_process_group_tracker,
 };
 use std::collections::HashMap;
 use std::{thread::sleep, time::Duration};
 
-type TestProcessGroup = <PlatformProcessGroupTracker as ProcessGroupTracker>::Group;
-
 fn start_process(
     agent_id: &AgentID,
     executable: &ExecutableData,
-) -> SupervisedProcess<TestProcessGroup> {
+) -> SupervisedProcess<PlatformProcessGroupTracker> {
     let tracker =
         platform_process_group_tracker(false).expect("the platform tracker without detaching");
     SupervisedProcess::start(&tracker, agent_id, executable, None).unwrap()

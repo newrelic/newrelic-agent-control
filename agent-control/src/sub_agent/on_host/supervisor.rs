@@ -25,15 +25,15 @@ use crate::opamp::attributes::publish_update_attributes_event;
 use crate::package::manager::{PackageData, PackageManager};
 use crate::sub_agent::agent_renderer::{AgentRendererError, RenderedAgent};
 use crate::sub_agent::identity::AgentIdentity;
-use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
-use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-use crate::sub_agent::on_host::managed_process::spawned_process::log_files::{
+use crate::sub_agent::on_host::managed_process::error::CommandError;
+use crate::sub_agent::on_host::managed_process::executable_data::ExecutableData;
+use crate::sub_agent::on_host::managed_process::log_files::{
     SubAgentFileLoggingConfig, agent_log_dir,
 };
-use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
+use crate::sub_agent::on_host::managed_process::restart_policy::RestartPolicy;
 use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
 use crate::sub_agent::on_host::process_group_tracker::{
-    ProcessGroupTracker, TrackedProcessGroup, kill_groups_of_other_executables,
+    ProcessGroupTracker, kill_groups_of_other_executables,
 };
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
@@ -590,8 +590,8 @@ enum WaitOutcome {
 /// Waits for the command to complete or be cancelled. When cancelled, the process is terminated,
 /// within the shutdown timeout of `exec_data`, unless Agent Control is exiting and
 /// `detach_on_stop` is set, in which case it is left running.
-fn wait_exit<G: TrackedProcessGroup>(
-    supervised_process: SupervisedProcess<G>,
+fn wait_exit<T: ProcessGroupTracker>(
+    supervised_process: SupervisedProcess<T>,
     stop_consumer: &EventConsumer<CancellationMessage>,
     detach_on_stop: bool,
     healthy_publish_delay: Duration,
@@ -785,10 +785,8 @@ pub mod tests {
     use crate::package::manager::tests::MockPackageManager;
     use crate::sub_agent::agent_renderer::RenderedAgent;
     use crate::sub_agent::config_hash::ConfigHash;
-    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::BackoffStrategy;
-    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::{
-        Backoff, RestartPolicy,
-    };
+    use crate::sub_agent::on_host::managed_process::restart_policy::BackoffStrategy;
+    use crate::sub_agent::on_host::managed_process::restart_policy::{Backoff, RestartPolicy};
     use crate::sub_agent::on_host::process_group_tracker::PlatformProcessGroupTracker;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroupTracker, FailingProcessGroupTracker, TestProcessGroupTracker,

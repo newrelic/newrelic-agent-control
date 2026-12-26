@@ -13,7 +13,7 @@ use crate::agent_type::variable::dynamic_variables::{DynamicVariables, DynamicVa
 use crate::agent_type::variable::value::VariableValues;
 use crate::sub_agent::config_hash::ConfigHash;
 use crate::sub_agent::identity::AgentIdentity;
-use crate::sub_agent::on_host::managed_process::spawned_process::log_files::agent_log_dir;
+use crate::sub_agent::on_host::managed_process::log_files::agent_log_dir;
 use crate::value_provider::{Registry, ValueProvider, ValueProviderType};
 use crate::values::yaml_config::{YAMLConfig, YAMLConfigError};
 use std::collections::HashMap;
