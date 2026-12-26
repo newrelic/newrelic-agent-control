@@ -4,9 +4,9 @@
 //! The default behavior (sub-agent processes are terminated when Agent Control stops) is covered by
 //! `no_orphan_processes`.
 //!
-//! On Linux the flag keeps the processes of each executable in a cgroup, and a new Agent Control
-//! adopts the processes the previous one left running. On Windows the Job Objects do not kill them
-//! on close, and a new Agent Control starts new processes next to them. The scenarios of the flag
+//! On Linux the flag keeps the processes of each executable in a cgroup, and on Windows in a
+//! permanent Job Object. In both cases a new Agent Control adopts the processes the previous one
+//! left running, instead of starting new processes next to them. The scenarios of the flag
 //! are ignored, as they need a delegated cgroup on Unix. Run them, together with the ones of the
 //! `cgroups` module, with `make -C agent-control test/onhost/detached-processes/integration`: on
 //! Linux it wraps the test binary in a delegated scope and on Windows it needs nothing. They
@@ -31,10 +31,8 @@ use fake_opamp_server::FakeServer;
 use newrelic_agent_control::agent_control::agent_id::AgentID;
 use newrelic_agent_control::agent_control::run::on_host::AGENT_CONTROL_MODE_ON_HOST;
 use opamp_client::opamp::proto::RemoteConfigStatuses;
-#[cfg(target_family = "unix")]
 use std::fs;
 use std::time::Duration;
-#[cfg(target_family = "unix")]
 use tempfile::TempDir;
 
 const RESTART_POLICY_YAML: &str =
@@ -46,6 +44,13 @@ const SLEEP_SECONDS: u32 = 3600;
 /// The id and marker of the executables that tests do not name.
 const DEFAULT_EXECUTABLE: &str = "executable";
 
+/// Starts the script of a child where a script says `{child}`, with the agent id and
+/// `child-<marker>` as its arguments, the PowerShell version of `sh {child} "$1" "child-$2" &`.
+#[cfg(target_family = "windows")]
+const START_CHILD: &str = "Start-Process -FilePath 'powershell.exe' -ArgumentList \
+    '-NoProfile','-ExecutionPolicy','Bypass','-File','{child}',$args[0],\"child-$($args[1])\" \
+    -WindowStyle Hidden";
+
 /// An executable of the sub-agent. The processes get the agent id and a marker as arguments, which
 /// is what the tests look for among the running processes: the agent id is different for every
 /// test, so tests running in parallel do not see each other's processes.
@@ -53,7 +58,7 @@ struct Executable {
     id: &'static str,
     marker: String,
     /// The shell script of the process, which starts the script of a child where it says `{child}`.
-    #[cfg(target_family = "unix")]
+    /// On Windows it is a PowerShell script.
     script: String,
 }
 
@@ -63,32 +68,37 @@ impl Executable {
         Self {
             id: DEFAULT_EXECUTABLE,
             marker: DEFAULT_EXECUTABLE.to_string(),
-            #[cfg(target_family = "unix")]
-            script: format!("sleep {SLEEP_SECONDS}"),
+            script: cfg_select! {
+                target_family = "unix" => format!("sleep {SLEEP_SECONDS}"),
+                target_family = "windows" => format!("Start-Sleep -Seconds {SLEEP_SECONDS}"),
+            },
         }
     }
 
     /// A `sleep` process that started another `sleep` as its child.
-    #[cfg(target_family = "unix")]
     fn with_child() -> Self {
         Self {
-            script: format!("sh {{child}} \"$1\" \"child-$2\" &\nsleep {SLEEP_SECONDS}"),
+            script: cfg_select! {
+                target_family = "unix" => format!("sh {{child}} \"$1\" \"child-$2\" &\nsleep {SLEEP_SECONDS}"),
+                target_family = "windows" => format!("{START_CHILD}\nStart-Sleep -Seconds {SLEEP_SECONDS}"),
+            },
             ..Self::sleeping()
         }
     }
 
     /// Exits by itself after three seconds, leaving a `sleep` that outlives it in a session of its
-    /// own.
-    #[cfg(target_family = "unix")]
+    /// own. On Windows the `sleep` stays in the Job Object of the process.
     fn exiting_with_detached_child() -> Self {
         Self {
-            script: "setsid sh {child} \"$1\" \"child-$2\" &\nsleep 3".to_string(),
+            script: cfg_select! {
+                target_family = "unix" => "setsid sh {child} \"$1\" \"child-$2\" &\nsleep 3".to_string(),
+                target_family = "windows" => format!("{START_CHILD}\nStart-Sleep -Seconds 3"),
+            },
             ..Self::sleeping()
         }
     }
 
     /// Gives the executable an id of its own, for scenarios with several executables.
-    #[cfg(target_family = "unix")]
     fn named(self, id: &'static str) -> Self {
         Self {
             id,
@@ -98,7 +108,6 @@ impl Executable {
     }
 
     /// Changes what the tests look for, for a new definition of the same executable.
-    #[cfg(target_family = "unix")]
     fn marked(self, marker: &str) -> Self {
         Self {
             marker: marker.to_string(),
@@ -117,7 +126,6 @@ struct Scenario {
     agent_type: String,
     dirs: TempBasePaths,
     opamp_server: FakeServer,
-    #[cfg(target_family = "unix")]
     scripts: TempDir,
     exec_ids: Vec<&'static str>,
     markers: Vec<String>,
@@ -142,7 +150,6 @@ impl Scenario {
             agent_type: String::new(),
             dirs: TempBasePaths::default(),
             opamp_server: FakeServer::start(tokio_runtime().handle()),
-            #[cfg(target_family = "unix")]
             scripts: TempDir::new().unwrap(),
             exec_ids: Vec::new(),
             markers: Vec::new(),
@@ -169,7 +176,6 @@ impl Scenario {
 
     /// Finds the process the executable that tests do not name started as a child of its main
     /// process.
-    #[cfg(target_family = "unix")]
     fn child_pattern(&self) -> String {
         self.pattern_of(&format!("child-{DEFAULT_EXECUTABLE}"))
     }
@@ -246,14 +252,27 @@ impl Scenario {
 
     #[cfg(target_family = "windows")]
     fn command_of(&self, executable: &Executable) -> (&'static str, Vec<String>) {
+        let child_path = self
+            .scripts
+            .path()
+            .join(format!("{}-child.ps1", executable.id));
+        fs::write(&child_path, format!("Start-Sleep -Seconds {SLEEP_SECONDS}")).unwrap();
+        let script_path = self.scripts.path().join(format!("{}.ps1", executable.id));
+        let script = executable
+            .script
+            .replace("{child}", &child_path.display().to_string());
+        fs::write(&script_path, script).unwrap();
         (
             "powershell",
             vec![
-                "-Command".to_string(),
-                format!(
-                    "Start-Sleep -Seconds {SLEEP_SECONDS} # ${{nr-sub:agent_id}} {}",
-                    executable.marker
-                ),
+                "-NoProfile".to_string(),
+                "-ExecutionPolicy".to_string(),
+                "Bypass".to_string(),
+                "-File".to_string(),
+                // The arguments are YAML double-quoted strings, where `\` starts an escape.
+                script_path.display().to_string().replace('\\', "/"),
+                "${nr-sub:agent_id}".to_string(),
+                executable.marker.clone(),
             ],
         )
     }
@@ -424,9 +443,8 @@ fn test_sub_agent_removed_while_agent_control_is_stopped_is_terminated_on_start(
 
 /// Given Agent Control with the experimental flag left the processes of two sub-agents running,
 /// when one of them is removed from the config while Agent Control is stopped, then a new Agent
-/// Control terminates only the process of the removed one. The other sub-agent keeps running: on
-/// Linux its process is adopted, on Windows it is replaced, see
-/// `test_process_is_terminated_and_replaced_instead_of_adopted_on_windows`.
+/// Control terminates only the process of the removed one. The other sub-agent keeps running: its
+/// process is adopted.
 #[test]
 #[ignore = "run by the detached-processes integration target"]
 fn test_only_the_sub_agent_removed_while_agent_control_is_stopped_is_terminated_on_start() {
@@ -443,43 +461,14 @@ fn test_only_the_sub_agent_removed_while_agent_control_is_stopped_is_terminated_
     scenario.start_agent_control();
 
     wait_for_no_process(&pattern);
-    #[cfg(target_family = "unix")]
     assert_processes_unchanged(&[(&other_pattern, &other_pid)]);
-    #[cfg(target_family = "windows")]
-    wait_for_single_process(&other_pattern);
 }
 
-/// Given Agent Control with the experimental flag left a sub-agent process running, when a new
-/// Agent Control starts on Windows, then it does not adopt the process: it terminates it and starts
-/// a new one.
-#[test]
-#[ignore = "run by the detached-processes integration target"]
-#[cfg(target_family = "windows")]
-fn test_process_is_terminated_and_replaced_instead_of_adopted_on_windows() {
-    let mut scenario = Scenario::new(&[Executable::sleeping()]);
-    let pattern = scenario.pattern();
-    scenario.start_agent_control();
-    let pid = wait_for_single_process(&pattern);
-
-    scenario.restart_agent_control();
-
-    retry(30, Duration::from_secs(1), || {
-        let pids = find_processes_by_pattern(&pattern);
-        if pids.len() == 1 && !pids.contains(&pid) {
-            Ok(())
-        } else {
-            Err(
-                format!("expected only a new process, not the first one {pid}, found: {pids:?}")
-                    .into(),
-            )
-        }
-    });
-}
-
-#[cfg(target_family = "unix")]
 mod adoption {
     use super::*;
+    #[cfg(target_family = "unix")]
     use nix::sys::wait::waitpid;
+    #[cfg(target_family = "unix")]
     use nix::unistd::Pid;
 
     /// Waits until the only process matching the pattern is not `old_pid`, and returns its PID.
@@ -498,9 +487,28 @@ mod adoption {
 
     /// Kills a process that is a child of this test and waits for it. A killed child that nobody
     /// waits for stays a zombie, which a real orphan never does: its new parent reaps it.
+    #[cfg(target_family = "unix")]
     fn kill_and_reap(pid: &str) {
         kill_processes(&[pid.to_string()]);
         waitpid(Pid::from_raw(pid.parse().unwrap()), None).unwrap();
+    }
+
+    /// Kills the process, but not its children, and waits for it. Windows has no zombies to reap.
+    #[cfg(target_family = "windows")]
+    fn kill_and_reap(pid: &str) {
+        // Unlike `kill_processes`, `Stop-Process` leaves the children running.
+        let script = format!(
+            "Stop-Process -Id {pid} -Force -ErrorAction Stop; \
+             Wait-Process -Id {pid} -ErrorAction SilentlyContinue; exit 0"
+        );
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed to kill process {pid}: {output:?}"
+        );
     }
 
     /// Given Agent Control with the experimental flag left a sub-agent process running, when a new
@@ -617,9 +625,9 @@ mod adoption {
         assert_processes_unchanged(&[(&second_pattern, &second_pid)]);
     }
 
-    /// Given an executable that exits by itself leaving a descendant in a session of its own, when
-    /// it exits, then the descendant is terminated and the restart policy starts the executable
-    /// again.
+    /// Given an executable that exits by itself leaving a descendant that outlives it (on Unix in a
+    /// session of its own), when it exits, then the descendant is terminated and the restart policy
+    /// starts the executable again.
     #[test]
     #[ignore = "run by the detached-processes integration target"]
     fn test_descendants_of_an_exited_process_are_terminated() {
