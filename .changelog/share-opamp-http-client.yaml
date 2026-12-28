@@ -1,0 +1,2 @@
+type: enhancement
+message: Reduce the CPU and memory used when starting or restarting on-host sub-agents by building the health check HTTP client only for sub-agents that declare an http health check, and by building the OpAMP HTTP client once and sharing it

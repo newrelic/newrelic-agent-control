@@ -1,6 +1,7 @@
 //! Builder for the OpAMP HTTP client, including authentication and protobuf headers.
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::error;
 
@@ -33,12 +34,38 @@ pub trait HttpClientBuilder {
     fn build(&self) -> Result<Self::Client, HttpClientBuilderError>;
 }
 
+/// Builds an [`HttpClient`] once and hands out clones afterwards.
+///
+/// Building a client loads and parses the platform's whole CA bundle, which dominated Agent
+/// Control's CPU and allocations whenever sub-agents were created or restarted. The clones share
+/// one connection pool and TLS root store, so a CA bundle changed on disk is picked up when Agent
+/// Control restarts, not when a sub-agent does.
+#[derive(Debug, Clone, Default)]
+struct SharedHttpClient(OnceLock<HttpClient>);
+
+impl SharedHttpClient {
+    /// Returns a clone of the shared client, building it with `build` on first use. A failed build
+    /// is not remembered, so the next call tries again.
+    fn get_or_build(
+        &self,
+        build: impl FnOnce() -> Result<HttpClient, HttpBuildError>,
+    ) -> Result<HttpClient, HttpBuildError> {
+        if let Some(client) = self.0.get() {
+            return Ok(client.clone());
+        }
+        // Two concurrent first calls may both build; `get_or_init` keeps the first one stored.
+        let built = build()?;
+        Ok(self.0.get_or_init(|| built).clone())
+    }
+}
+
 /// Default [`HttpClientBuilder`] that builds an authenticated OpAMP HTTP client.
 #[derive(Debug, Clone)]
 pub struct OpAMPHttpClientBuilder<R> {
     opamp_config: OpAMPClientConfig,
     proxy_config: ProxyConfig,
     secret_retriever: R,
+    http_client: SharedHttpClient,
 }
 
 impl<R> OpAMPHttpClientBuilder<R>
@@ -55,6 +82,7 @@ where
             opamp_config,
             proxy_config,
             secret_retriever,
+            http_client: SharedHttpClient::default(),
         }
     }
 
@@ -88,7 +116,9 @@ where
         );
         let url = self.opamp_config.endpoint.clone();
         let headers = self.headers();
-        let client = HttpClient::new(http_config)?;
+        let client = self
+            .http_client
+            .get_or_build(|| HttpClient::new(http_config))?;
         let token_retriever = TokenRetrieverImpl::try_build(
             self.opamp_config.clone().auth_config,
             &self.secret_retriever,
@@ -130,6 +160,37 @@ pub(crate) mod tests {
     use crate::sub_agent::identity::AgentIdentity;
 
     use super::*;
+
+    #[test]
+    fn shared_http_client_builds_only_once() {
+        let shared = SharedHttpClient::default();
+        let mut builds = 0;
+        for _ in 0..3 {
+            shared
+                .get_or_build(|| {
+                    builds += 1;
+                    HttpClient::new(HttpConfig::default())
+                })
+                .unwrap();
+        }
+        assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn shared_http_client_retries_after_a_failed_build() {
+        let shared = SharedHttpClient::default();
+        let failed = shared.get_or_build(|| Err(HttpBuildError::ClientBuilder("boom".into())));
+        assert_matches!(failed, Err(HttpBuildError::ClientBuilder(_)));
+
+        let mut builds = 0;
+        shared
+            .get_or_build(|| {
+                builds += 1;
+                HttpClient::new(HttpConfig::default())
+            })
+            .unwrap();
+        assert_eq!(builds, 1);
+    }
 
     // Mock the HttpClient
     mock! {

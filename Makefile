@@ -37,6 +37,19 @@ lint/powershell:
 		$$results = $$files | ForEach-Object { Invoke-ScriptAnalyzer -Path $$_ -Settings ./.github/PSScriptAnalyzerSettings.psd1 }; \
 		if ($$results) { $$results | Format-Table -AutoSize; Write-Error "PSScriptAnalyzer found $$($$results.Count) issue(s)"; exit 1 }'
 
+##########################################
+# 		   Benchmark targets 			 #
+##########################################
+# On-host Linux benchmark with dummy sub-agents; see docs/BENCHMARKS.md. Needs a dedicated machine.
+.PHONY: bench
+bench:
+	./scripts/bench/run.sh
+
+# Reduced run, useful to check the harness works before the full one.
+.PHONY: bench-quick
+bench-quick:
+	AGENTS=1,10 RUNS=1 IDLE_RUNS=1 IDLE_SECS=5 CHURN_PUSHES=3 ./scripts/bench/run.sh
+
 help:
 	@echo "## Available targets:"
 	@echo $(TARGETS)

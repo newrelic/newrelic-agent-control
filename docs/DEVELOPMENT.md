@@ -495,6 +495,9 @@ COVERAGE_OUT_FORMAT=json COVERAGE_OUT_FILEPATH=jcov-info.json make coverage
 
 ## Profiling
 
+For repeatable measurements of startup, launch, config-apply time, memory and CPU with 1 to N sub-agents, and for
+CPU and heap profiles taken under that load, use the benchmark harness described in [`BENCHMARKS.md`](BENCHMARKS.md).
+
 ### Heap Profiling
 
 Heap profiling is supported via the [`dhat` crate](https://docs.rs/dhat/latest/dhat/) and is gated behind the

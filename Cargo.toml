@@ -12,6 +12,7 @@ members = [
   "cgroup-tracker",
   "job-object",
   "test/e2e-runner",
+  "test/crates/ac-bench",
   "test/crates/oci-test-utils",
 ]
 

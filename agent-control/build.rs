@@ -28,6 +28,7 @@ const LOGGING_ENABLED_CRATES: &[&str] = &[
 // Every workspace member must appear in exactly one of the two lists — the build
 // fails otherwise, forcing an explicit decision when a new crate is added.
 const LOGGING_DISABLED_CRATES: &[&str] = &[
+    "ac_bench",
     "wrapper_with_default",
     "e2e_runner",
     "fake_opamp_server",
