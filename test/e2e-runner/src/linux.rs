@@ -45,9 +45,6 @@ pub fn run_linux_e2e() {
         LinuxScenarios::EBPFAgent(args) => {
             scenarios::ebpf_agent::test_ebpf_agent(args);
         }
-        LinuxScenarios::NrdotAgent(args) => {
-            scenarios::nrdot_agent::test_nrdot_agent(args);
-        }
         LinuxScenarios::RemoteConfig(args) => {
             scenarios::remote_config::test_remote_config_is_applied(args);
         }

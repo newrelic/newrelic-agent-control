@@ -9,6 +9,8 @@ It runs on a Linux or Windows runner and, in one execution:
 3. Configures AC to run the infrastructure agent plus your agent, with signature verification off, pulling everything from that registry.
 4. Polls your NRQL until it returns a meaningful value, or fails after 10 minutes. On exit it dumps the AC logs and the `/status` output.
 
+Agents that are not infrastructure agent integrations (e.g. nrdot) do not need the infrastructure agent. Set `infra-agent: 'false'` to skip it: it is then neither run nor mirrored. The default (`'true'`) keeps the behavior above.
+
 > [!IMPORTANT]
 > A green run proves **only what your NRQL proves**. There is no negative control and no AC-side check. Write a query that cannot match data from other hosts or other runs, and that returns nothing (or zero) when your agent is not working.
 

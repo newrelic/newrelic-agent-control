@@ -54,9 +54,6 @@ pub fn run_windows_e2e() {
         WindowsScenarios::Proxy(args) => {
             scenarios::proxy::test_proxy(args);
         }
-        WindowsScenarios::Nrdot(args) => {
-            scenarios::installation_nrdot::test_nrdot(args);
-        }
         WindowsScenarios::RemoteConfig(args) => {
             scenarios::remote_config::test_remote_config_is_applied(args);
         }

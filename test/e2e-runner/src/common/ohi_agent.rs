@@ -55,14 +55,24 @@ pub struct OhiAgentArgs {
     #[arg(long, ignore_case = true)]
     pub nr_region: Region,
 
-    /// Agent versions resolved by the `agent-versions` action (its `json` output)
+    /// Do not run the infrastructure agent next to the agent under test. Use it for agents that do not
+    /// need the infra agent as a host (e.g. nrdot)
+    #[arg(long)]
+    pub without_infra_agent: bool,
+
+    /// Agent versions resolved by the `agent-versions` action (its `json` output). Only needed to run the
+    /// infrastructure agent, so it can be omitted with `--without-infra-agent`
     #[arg(long, env = "AGENT_METADATA")]
-    pub agent_metadata: AgentMetadataSet,
+    pub agent_metadata: Option<AgentMetadataSet>,
 }
 
 impl OhiAgentArgs {
     pub fn agent(&self, agent: AgentKind) -> AgentMetadata {
-        self.agent_metadata.get(agent).clone()
+        self.agent_metadata
+            .as_ref()
+            .unwrap_or_else(|| panic!("AGENT_METADATA is required to resolve {agent:?}"))
+            .get(agent)
+            .clone()
     }
 
     pub fn installation_args(&self) -> InstallationArgs {

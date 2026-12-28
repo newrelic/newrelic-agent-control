@@ -78,7 +78,6 @@ jobs:
           - remote-config
           - ebpf-agent
           - infra-agent
-          - nrdot-agent
           - proxy
           - self-update-latest-to-current
           - self-update-rollback
@@ -100,12 +99,6 @@ jobs:
               runner: ubuntu-26.04-arm
               environment: linux-arm64
             group: infra-agent
-            region: us
-          - platform:
-              arch: arm64
-              runner: ubuntu-26.04-arm
-              environment: linux-arm64
-            group: nrdot-agent
             region: us
           - platform:
               arch: arm64
@@ -216,6 +209,107 @@ jobs:
         with:
           name: e2e-result-${{ matrix.platform.environment }}-${{ matrix.group }}-${{ matrix.region }}
           path: e2e-result-*-${{ matrix.platform.environment }}-${{ matrix.group }}-${{ matrix.region }}.txt
+          if-no-files-found: warn
+
+  on-host-nrdot-e2e:
+    name: OnHost ${{ matrix.platform.os }} E2E tests (${{ matrix.platform.arch }}) nrdot
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - os: Linux
+            arch: amd64
+            runner: ubuntu-26.04
+            environment: linux
+            scenario: nrdot-agent
+            platform: linux
+            package-suffix: linux_amd64.tar.gz
+          - os: Linux
+            arch: arm64
+            runner: ubuntu-26.04-arm
+            environment: linux-arm64
+            scenario: nrdot-agent
+            platform: linux
+            package-suffix: linux_arm64.tar.gz
+          - os: Windows
+            arch: amd64
+            runner: windows-latest
+            environment: windows
+            scenario: nrdot
+            platform: windows
+            package-suffix: windows_amd64.zip
+    steps:
+      - name: Record job start time
+        shell: bash
+        run: echo "JOB_START_TIME=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: ./.github/actions/agent-versions/load
+
+      # NRDOT_VERSION is the package version resolved from Instrumentation Metadata, exported by the load action.
+      - name: Download the nrdot package
+        id: nrdot
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${NRDOT_VERSION:?not resolved from Instrumentation Metadata}"
+          archive="nrdot-collector_${version}_${{ matrix.platform.package-suffix }}"
+          gh release download "$version" --repo newrelic/nrdot-collector-releases --pattern "$archive" --dir "$RUNNER_TEMP"
+          echo "package=$RUNNER_TEMP/$archive" >> "$GITHUB_OUTPUT"
+
+      # The agent type under test is the published one for the resolved version, as an installation would get it.
+      # The artifact layer is a tarball holding `<tag>.yaml`.
+      - name: Download the published agent type
+        id: agent-type
+        shell: bash
+        run: |
+          : "${NRDOT_AGENT_TYPE_VERSION:?not resolved from Instrumentation Metadata}"
+          repository=newrelic/agent-control-agent-types
+          tag="host-${{ matrix.platform.platform }}-com.newrelic.opentelemetry.collector-${NRDOT_AGENT_TYPE_VERSION}"
+          registry=https://registry-1.docker.io/v2/$repository
+          token="$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repository:pull" | jq -r .token)"
+          digest="$(curl -fsSL -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" \
+            "$registry/manifests/$tag" | jq -r '.layers[0].digest')"
+          dir="$RUNNER_TEMP/agent-type"
+          mkdir -p "$dir"
+          # `cd` instead of `tar -C`: GNU tar misreads the `D:\...` runner temp path on Windows.
+          (cd "$dir" && curl -fsSL -H "Authorization: Bearer $token" "$registry/blobs/$digest" | tar -xz)
+          echo "file=$dir/$tag.yaml" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/test-ohi-agent
+        with:
+          agent-type-file: ${{ steps.agent-type.outputs.file }}
+          package-file: ${{ steps.nrdot.outputs.package }}
+          config-file: test/e2e-runner/assets/nrdot-config.yaml
+          nrql-assertion: "SELECT `system.memory.utilization` FROM Metric WHERE `host.id` = '{{test_id}}' LIMIT 1"
+          infra-agent: 'false'
+          nr-license-key: ${{ secrets.E2E_LICENSE_KEY }}
+          nr-api-key: ${{ secrets.E2E_API_KEY }}
+          nr-account-id: ${{ secrets.E2E_ACCOUNT_ID }}
+
+      - name: Report test result to New Relic
+        if: always()
+        shell: bash
+        env:
+          NR_LICENSE_KEY: ${{ secrets.E2E_LICENSE_KEY }}
+          NR_ACCOUNT_ID: ${{ secrets.E2E_ACCOUNT_ID }}
+          E2E_SCENARIO: ${{ matrix.platform.scenario }}
+          E2E_ENVIRONMENT: ${{ matrix.platform.environment }}
+          E2E_STATUS: ${{ job.status }}
+          E2E_CALLER_WORKFLOW: ${{ inputs.caller_workflow }}
+          E2E_REGION: us
+        run: bash .github/workflows/scripts/report_e2e_result.sh
+
+      - name: Upload e2e result summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-result-${{ matrix.platform.environment }}-${{ matrix.platform.scenario }}-us
+          path: e2e-result-*-${{ matrix.platform.environment }}-${{ matrix.platform.scenario }}-us.txt
           if-no-files-found: warn
 
   build-e2e-runner-lima:
@@ -350,7 +444,6 @@ jobs:
       matrix:
         group:
           - infra-agent
-          - nrdot
           - proxy
           - remote-config
           - switch-infra-agent-version

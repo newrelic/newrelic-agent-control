@@ -29,8 +29,6 @@ enum LinuxScenarios {
     /// Local installation of Agent Control with eBPF agent. Uses the infra agent to generate traffic and checks that
     /// the eBPF agent reports data.
     EBPFAgent(InstallationArgs),
-    /// Local installation of Agent Control with NRDot. It checks that nr-dot eventually reports data.
-    NrdotAgent(InstallationArgs),
     /// Checks that remote configuration for a sub-agent has been applied.
     RemoteConfig(InstallationArgs),
     /// Checks that the Agent Control proxy support works as expected. It uses mitproxy as a docker service.
@@ -91,8 +89,6 @@ enum LinuxScenarios {
 enum WindowsScenarios {
     /// Simple installation of Agent Control on Windows with an Infrastructure Agent.
     InfraAgent(InstallationArgs),
-    /// Simple installation of Agent Control on Windows with NRDOT Agent.
-    Nrdot(InstallationArgs),
     Proxy(InstallationArgs),
     /// Installs Agent Control with the infra-agent and the provided agent (agent type,
     /// package and config served from a local registry), and verifies that the NRQL assertion passes.
