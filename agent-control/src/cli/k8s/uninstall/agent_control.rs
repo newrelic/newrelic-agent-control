@@ -228,8 +228,10 @@ mod tests {
 
     #[test]
     fn deletes_sub_agent_owned_object() {
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let obj = dynamic_object(
             Some(Labels::new(&agent_id).get()),
             Some(Annotations::new_sub_agent_owned_with_type(&agent_type_id).get()),

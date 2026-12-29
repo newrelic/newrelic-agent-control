@@ -50,7 +50,7 @@ fn k8s_signature_disabled() {
     let instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("hello-world").unwrap(),
+        &"hello-world".parse::<AgentID>().unwrap(),
     );
 
     // Update the agent configuration via OpAMP

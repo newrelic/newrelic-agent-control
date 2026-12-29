@@ -188,7 +188,9 @@ pub mod tests {
     /// serves under that tag.
     fn test_agent_type_tag() -> AgentTypeTag {
         AgentTypeTag::new(
-            &AgentTypeID::try_from("newrelic/some.agent.type:0.0.42").unwrap(),
+            &"newrelic/some.agent.type:0.0.42"
+                .parse::<AgentTypeID>()
+                .unwrap(),
             Environment::Linux,
         )
     }

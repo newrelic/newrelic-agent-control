@@ -102,11 +102,11 @@ pub mod tests {
         let mut registry = MockAgentTypeRegistry::new();
 
         let agent_type_definition =
-            AgentTypeDefinition::empty_with_metadata("ns/name:0.0.1".try_into().unwrap());
+            AgentTypeDefinition::empty_with_metadata("ns/name:0.0.1".parse().unwrap());
 
         //Expectations
         registry.should_get(
-            AgentTypeID::try_from("ns/name:0.0.1").unwrap(),
+            "ns/name:0.0.1".parse::<AgentTypeID>().unwrap(),
             &agent_type_definition,
         );
 
@@ -126,7 +126,7 @@ agents:
     #[test]
     fn test_non_existing_agent_type_validation() {
         let mut registry = MockAgentTypeRegistry::new();
-        registry.expect_get_not_found(AgentTypeID::try_from("ns/another:0.0.1").unwrap());
+        registry.expect_get_not_found("ns/another:0.0.1".parse::<AgentTypeID>().unwrap());
 
         let dynamic_config = serde_saphyr::from_str::<AgentControlDynamicConfig>(
             r#"

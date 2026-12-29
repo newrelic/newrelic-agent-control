@@ -154,7 +154,7 @@ fn run_file_logging_scenario(
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     // Let the first run write its log before the reload can change/disable logging.
     std::thread::sleep(Duration::from_secs(5));

@@ -24,6 +24,7 @@
 //! The `directory` module creates it and checks who else can use it.
 
 use std::fmt::{Display, Formatter};
+use std::str::FromStr;
 
 /// Object manager directory of the namespace of every job, shared by all sessions. Win32 names
 /// reach it as `Global\`.
@@ -81,10 +82,10 @@ impl TryFrom<String> for JobName {
     }
 }
 
-impl TryFrom<&str> for JobName {
-    type Error = InvalidJobName;
+impl FromStr for JobName {
+    type Err = InvalidJobName;
 
-    fn try_from(name: &str) -> Result<Self, Self::Error> {
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::try_from(name.to_string())
     }
 }
@@ -108,7 +109,7 @@ impl JobName {
         if pid.to_string() != suffix {
             return None;
         }
-        let prefix = JobNamePrefix::try_from(prefix).ok()?;
+        let prefix = prefix.parse::<JobNamePrefix>().ok()?;
         Some((prefix, pid))
     }
 
@@ -148,10 +149,10 @@ impl TryFrom<String> for JobNamePrefix {
     }
 }
 
-impl TryFrom<&str> for JobNamePrefix {
-    type Error = InvalidJobNamePrefix;
+impl FromStr for JobNamePrefix {
+    type Err = InvalidJobNamePrefix;
 
-    fn try_from(prefix: &str) -> Result<Self, Self::Error> {
+    fn from_str(prefix: &str) -> Result<Self, Self::Err> {
         Self::try_from(prefix.to_string())
     }
 }
@@ -197,7 +198,7 @@ mod tests {
     #[case::plain("agent", r"\BaseNamedObjects\_nr-ac\agent")]
     #[case::composed("my-agent_1_exec", r"\BaseNamedObjects\_nr-ac\my-agent_1_exec")]
     fn valid_names(#[case] name: &str, #[case] expected_nt_path: &str) {
-        let job_name = JobName::try_from(name).unwrap();
+        let job_name = name.parse::<JobName>().unwrap();
         assert_eq!(job_name.as_ref(), name);
         assert_eq!(job_name.to_string(), name);
         assert_eq!(job_name.nt_path(), expected_nt_path);
@@ -213,7 +214,7 @@ mod tests {
     #[case::nul("a\0b")]
     #[case::too_long(&"a".repeat(MAX_LEN + 1))]
     fn invalid_names(#[case] name: &str) {
-        assert_matches!(JobName::try_from(name), Err(InvalidJobName { .. }));
+        assert_matches!(name.parse::<JobName>(), Err(InvalidJobName { .. }));
     }
 
     #[test]
@@ -227,7 +228,7 @@ mod tests {
     #[case::too_long(&"a".repeat(PREFIX_MAX_LEN + 1))]
     fn invalid_prefixes(#[case] prefix: &str) {
         assert_matches!(
-            JobNamePrefix::try_from(prefix),
+            prefix.parse::<JobNamePrefix>(),
             Err(InvalidJobNamePrefix { .. })
         );
     }
@@ -236,7 +237,7 @@ mod tests {
     fn a_too_long_prefix_reports_the_prefix_limit() {
         let prefix = "a".repeat(PREFIX_MAX_LEN + 1);
 
-        let err = JobNamePrefix::try_from(prefix.as_str()).unwrap_err();
+        let err = prefix.as_str().parse::<JobNamePrefix>().unwrap_err();
 
         assert_eq!(
             err.to_string(),
@@ -254,13 +255,13 @@ mod tests {
 
         let name = JobName::with_pid(&prefix, pid);
 
-        assert_eq!(JobName::try_from(name.as_ref()), Ok(name.clone()));
+        assert_eq!(name.as_ref().parse::<JobName>(), Ok(name.clone()));
         assert_eq!(name.prefix_and_pid(), Some((prefix, pid)));
     }
 
     #[test]
     fn the_pid_is_split_from_a_prefix_holding_the_separator() {
-        let prefix = JobNamePrefix::try_from("agent_exec").unwrap();
+        let prefix = "agent_exec".parse::<JobNamePrefix>().unwrap();
 
         let name = JobName::with_pid(&prefix, 1234);
 

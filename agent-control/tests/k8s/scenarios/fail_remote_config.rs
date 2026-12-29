@@ -71,7 +71,7 @@ some-resource:
     let instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("fake-agent").unwrap(),
+        &"fake-agent".parse::<AgentID>().unwrap(),
     );
 
     server.set_config_response(

@@ -110,15 +110,15 @@ impl GroupPrefix {
         let mut parts = prefix.split('_');
         let (agent_id, exec_id) = (parts.next()?, parts.next()?);
         let config_hash = match parts.next() {
-            Some(hash) => Some(ConfigHash::try_from(hash).ok()?),
+            Some(hash) => Some(hash.parse().ok()?),
             None => None,
         };
         if parts.next().is_some() {
             return None;
         }
         Some(Self {
-            agent_id: AgentID::try_from(agent_id).ok()?,
-            exec_id: ExecId::try_from(exec_id).ok()?,
+            agent_id: agent_id.parse::<AgentID>().ok()?,
+            exec_id: exec_id.parse().ok()?,
             config_hash,
         })
     }
@@ -344,7 +344,7 @@ pub mod tests {
 
         /// A tracker whose `tracked_groups` are one group of each of the agents.
         pub fn tracking(tracked_agent_ids: Vec<AgentID>) -> Self {
-            let exec_id = ExecId::try_from("exec").unwrap();
+            let exec_id = "exec".parse::<ExecId>().unwrap();
             let config_hash = ConfigHash::test_default();
             Self::tracking_groups(
                 tracked_agent_ids
@@ -461,11 +461,11 @@ pub mod tests {
     }
 
     fn agent(id: &str) -> AgentID {
-        AgentID::try_from(id).unwrap()
+        id.parse::<AgentID>().unwrap()
     }
 
     fn exec(id: &str) -> ExecId {
-        ExecId::try_from(id).unwrap()
+        id.parse::<ExecId>().unwrap()
     }
 
     #[test]

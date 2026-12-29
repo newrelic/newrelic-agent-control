@@ -356,7 +356,7 @@ mod tests {
             sa_dir.clone(),
         ));
 
-        let agent_id = AgentID::try_from("test").unwrap();
+        let agent_id = "test".parse::<AgentID>().unwrap();
         let path = file_store.get_testing_instance_id_path(&agent_id);
         assert_eq!(
             path,
@@ -498,7 +498,7 @@ mod tests {
 
     #[fixture]
     fn agent_id() -> AgentID {
-        AgentID::try_from("some-agent-id").unwrap()
+        "some-agent-id".parse::<AgentID>().unwrap()
     }
 
     #[rstest]
@@ -783,7 +783,7 @@ state: applied
     const FLEET_ID: &str = "test-fleet-id";
 
     fn test_data() -> (AgentID, PathBuf, PathBuf) {
-        let agent_id = AgentID::try_from("test").unwrap();
+        let agent_id = "test".parse::<AgentID>().unwrap();
         let sa_path = PathBuf::from("/super");
         let instance_id_path = PathBuf::from("/super/fleet-data/test/instance_id.yaml");
         (agent_id, sa_path, instance_id_path)

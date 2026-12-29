@@ -111,7 +111,9 @@ deployment:
 "#;
 
     fn agent_type_id() -> AgentTypeID {
-        AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.1.0").unwrap()
+        "newrelic/com.newrelic.infrastructure:0.1.0"
+            .parse::<AgentTypeID>()
+            .unwrap()
     }
 
     #[test]

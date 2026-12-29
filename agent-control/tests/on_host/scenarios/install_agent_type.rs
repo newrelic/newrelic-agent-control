@@ -149,7 +149,7 @@ agents:
             .map_err(|e| e.into())
     });
 
-    let sub_agent_id = AgentID::try_from(AGENT_ID).unwrap();
+    let sub_agent_id = AGENT_ID.parse::<AgentID>().unwrap();
 
     let sub_agent_instance_id = get_instance_id(&sub_agent_id, base_paths.clone());
 
@@ -182,7 +182,7 @@ fn assert_agent_control_still_running(agent_control: &mut StartedAgentControl) {
 
 fn agent_type_id(version: &str) -> AgentTypeID {
     let id = format!("{AGENT_TYPE_NAMESPACE}/{AGENT_TYPE_NAME}:{version}");
-    AgentTypeID::try_from(id.as_str()).unwrap()
+    id.as_str().parse::<AgentTypeID>().unwrap()
 }
 
 fn agent_type_definition_yaml() -> String {

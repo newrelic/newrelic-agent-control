@@ -172,7 +172,7 @@ impl TestJobName {
 /// resulting name in [TestJobName::with_pid] to remove the job on drop.
 pub fn unique_job_name_prefix() -> JobNamePrefix {
     enable_permanent_privilege();
-    JobNamePrefix::try_from(unique_job_name().as_ref()).unwrap()
+    unique_job_name().as_ref().parse::<JobNamePrefix>().unwrap()
 }
 
 fn enable_permanent_privilege() {

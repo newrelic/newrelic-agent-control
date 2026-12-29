@@ -169,7 +169,7 @@ pub fn extract_remote_config_values<R: AgentTypeRegistry>(
     let mut config = opamp_remote_config.agent_configs_iter().try_fold(
         YAMLConfig::default(),
         |mut acc, (_, content)| {
-            let cfg = YAMLConfig::try_from(content.as_str()).map_err(|err| {
+            let cfg = content.as_str().parse::<YAMLConfig>().map_err(|err| {
                 RemoteConfigParserError::InvalidValues(format!("decoding config: {err}"))
             })?;
             acc = YAMLConfig::try_append(acc, cfg).map_err(|err| {
@@ -184,9 +184,12 @@ pub fn extract_remote_config_values<R: AgentTypeRegistry>(
     })?;
 
     if let Some(override_content) = overrides.blob() {
-        let override_config = YAMLConfig::try_from(override_content.as_str()).map_err(|err| {
-            RemoteConfigParserError::InvalidValues(format!("decoding override values: {err}"))
-        })?;
+        let override_config = override_content
+            .as_str()
+            .parse::<YAMLConfig>()
+            .map_err(|err| {
+                RemoteConfigParserError::InvalidValues(format!("decoding override values: {err}"))
+            })?;
         config = YAMLConfig::merge_override(config, override_config);
     }
 

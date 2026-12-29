@@ -5,6 +5,7 @@
 use std::fmt::Display;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use crate::utils::extract::{extract_tar_gz, extract_zip};
 use flate2::read::GzDecoder;
@@ -24,10 +25,10 @@ pub enum ManifestArtifactType {
     /// An agent type artifact (an Agent Type definition).
     AgentType,
 }
-impl TryFrom<&str> for ManifestArtifactType {
-    type Error = DefinitionError;
+impl FromStr for ManifestArtifactType {
+    type Err = DefinitionError;
 
-    fn try_from(artifact_type: &str) -> Result<Self, Self::Error> {
+    fn from_str(artifact_type: &str) -> Result<Self, Self::Err> {
         match artifact_type {
             AGENT_PACKAGE_ARTIFACT_TYPE => Ok(ManifestArtifactType::AgentPackage),
             AGENT_TYPE_ARTIFACT_TYPE => Ok(ManifestArtifactType::AgentType),

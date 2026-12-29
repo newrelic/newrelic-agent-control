@@ -484,8 +484,8 @@ pub mod tests {
     #[test]
     fn test_build_dynamic_objects() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("test").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let mock_k8s_client = MockK8sClient::default();
@@ -529,8 +529,8 @@ pub mod tests {
     fn test_k8s_objects_supervisor() {
         let interval = Duration::from_millis(250);
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("test").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let apply_issue = "some issue";
 
@@ -675,8 +675,8 @@ pub mod tests {
         // Apply new config
         let rendered_agent = RenderedAgent::new(
             AgentIdentity::from((
-                AgentID::try_from(TEST_AGENT_ID).unwrap(),
-                AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+                TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+                TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
             )),
             Runtime {
                 deployment: Deployment::K8s(config),
@@ -736,8 +736,8 @@ pub mod tests {
 
         let not_started = NotStartedSupervisorK8s::<MockK8sClient>::new(
             AgentIdentity::from((
-                AgentID::try_from(TEST_AGENT_ID).unwrap(),
-                AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+                TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+                TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
             )),
             Arc::new(mock_client),
             initial_config,
@@ -748,8 +748,8 @@ pub mod tests {
 
         let rendered_agent = RenderedAgent::new(
             AgentIdentity::from((
-                AgentID::try_from(TEST_AGENT_ID).unwrap(),
-                AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+                TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+                TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
             )),
             Runtime {
                 deployment: Deployment::K8s(new_config),
@@ -793,8 +793,8 @@ pub mod tests {
 
         let not_started = NotStartedSupervisorK8s::<MockK8sClient>::new(
             AgentIdentity::from((
-                AgentID::try_from(TEST_AGENT_ID).unwrap(),
-                AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+                TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+                TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
             )),
             Arc::new(mock_client),
             initial_config,
@@ -805,8 +805,8 @@ pub mod tests {
 
         let rendered_agent = RenderedAgent::new(
             AgentIdentity::from((
-                AgentID::try_from(TEST_AGENT_ID).unwrap(),
-                AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+                TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+                TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
             )),
             Runtime {
                 deployment: Deployment::K8s(new_config),
@@ -884,8 +884,8 @@ pub mod tests {
         additional_expectations_fn: Option<fn(&mut MockK8sClient)>,
     ) -> NotStartedSupervisorK8s<MockK8sClient> {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from(TEST_AGENT_ID).unwrap(),
-            AgentTypeID::try_from(TEST_GENT_FQN).unwrap(),
+            TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+            TEST_GENT_FQN.parse::<AgentTypeID>().unwrap(),
         ));
 
         let mut mock_client = MockK8sClient::default();

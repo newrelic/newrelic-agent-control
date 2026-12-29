@@ -118,7 +118,7 @@ fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
             );
             continue;
         }
-        match JobName::try_from(name.as_str()) {
+        match name.as_str().parse::<JobName>() {
             Ok(job_name) => names.push(job_name),
             Err(e) => debug!(name, "Skipping job with an invalid name: {e}"),
         }
@@ -158,7 +158,7 @@ mod tests {
     ) {
         let path = TestDirectory::new();
         let leaf = "test-list";
-        let name = JobName::try_from(leaf).unwrap();
+        let name = leaf.parse::<JobName>().unwrap();
         directory::open_or_create(&path).unwrap();
         assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
 
@@ -198,6 +198,6 @@ mod tests {
         let _invalid = job_at("invalid name.");
 
         let names = list_job_names_at(&path, INITIAL_BUFFER_BYTES).unwrap();
-        assert_eq!(names, vec![JobName::try_from("valid-job").unwrap()]);
+        assert_eq!(names, vec!["valid-job".parse::<JobName>().unwrap()]);
     }
 }

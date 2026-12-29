@@ -402,7 +402,7 @@ mod tests {
 
     /// Helper to build a [OpampRemoteConfig] for testing.
     fn testing_agent_config(config_map: serde_json::Value) -> OpampRemoteConfig {
-        let agent_id = AgentID::try_from("test-agent").unwrap();
+        let agent_id = "test-agent".parse::<AgentID>().unwrap();
         let hash = Hash::from("some-hash");
         let state = ConfigState::Applying;
         let config_map = ConfigurationMap::new(

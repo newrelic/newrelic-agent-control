@@ -781,7 +781,7 @@ agents:
         /// Stores the remote config provided as string with the corresponding state
         fn store_remote_config(&self, s: &str, state: ConfigState) {
             let remote_config = RemoteConfig {
-                config: YAMLConfig::try_from(s).unwrap(),
+                config: s.parse::<YAMLConfig>().unwrap(),
                 hash: Hash::new(s),
                 state,
             };
@@ -796,7 +796,7 @@ agents:
             AgentControlDynamicConfig,
             StartedSubAgents<MockStartedSubAgent>,
         ) {
-            let dyn_config = AgentControlDynamicConfig::try_from(s).unwrap();
+            let dyn_config = s.parse::<AgentControlDynamicConfig>().unwrap();
             let started_sub_agents = self.build_started_subagents(&dyn_config);
             (dyn_config, started_sub_agents)
         }
@@ -817,7 +817,7 @@ agents:
 
         /// Gets the corresponding entities from the provided config
         fn identities_from_agents_config(&self, s: &str) -> Vec<AgentIdentity> {
-            let dyn_config = AgentControlDynamicConfig::try_from(s).unwrap();
+            let dyn_config = s.parse::<AgentControlDynamicConfig>().unwrap();
             dyn_config
                 .agents
                 .into_iter()
@@ -830,7 +830,7 @@ agents:
 
         /// Gets the [SubAgentsMap] the provided config declares.
         fn agents_map_from_config(&self, s: &str) -> SubAgentsMap {
-            AgentControlDynamicConfig::try_from(s).unwrap().agents
+            s.parse::<AgentControlDynamicConfig>().unwrap().agents
         }
 
         /// Helper to easily build identities
@@ -838,8 +838,8 @@ agents:
             values
                 .into_iter()
                 .map(|(id, at)| {
-                    let agent_id = AgentID::try_from(id).unwrap();
-                    let agent_type_id = AgentTypeID::try_from(at).unwrap();
+                    let agent_id = id.parse::<AgentID>().unwrap();
+                    let agent_type_id = at.parse::<AgentTypeID>().unwrap();
                     AgentIdentity {
                         id: agent_id,
                         agent_type_id,
@@ -1086,7 +1086,7 @@ agents:
         sub_agent.expect_stop().never();
         sub_agent.should_exit();
         let sub_agents =
-            StartedSubAgents::from(HashMap::from([("id1".try_into().unwrap(), sub_agent)]));
+            StartedSubAgents::from(HashMap::from([("id1".parse().unwrap(), sub_agent)]));
 
         t.publish_stop_event();
         let reason = agent_control.process_events(sub_agents);
@@ -1102,7 +1102,7 @@ agents:
         sub_agent.expect_stop().never();
         sub_agent.should_exit();
         let sub_agents =
-            StartedSubAgents::from(HashMap::from([("id1".try_into().unwrap(), sub_agent)]));
+            StartedSubAgents::from(HashMap::from([("id1".parse().unwrap(), sub_agent)]));
 
         t.channels
             .internal_publisher
@@ -1359,7 +1359,7 @@ chart_version: 0.0.1 # Set for consistency but it is actually unused since we us
         let opamp_remote_config = t.build_ac_remote_config(remote_config);
 
         // Version update fails
-        let dyn_config = AgentControlDynamicConfig::try_from(remote_config).unwrap();
+        let dyn_config = remote_config.parse::<AgentControlDynamicConfig>().unwrap();
         agent_control
             .version_updater
             .expect_update()
@@ -1455,7 +1455,9 @@ agents:
         agent_control.expect_on_agent_type_changed(vec![(
             t.identities(vec![("id2", "newrelic/remote.example.b:0.0.2")])
                 .remove(0),
-            AgentTypeID::try_from("newrelic/remote.example.b2:0.0.2").unwrap(),
+            "newrelic/remote.example.b2:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         )]);
 
         let result = agent_control.handle_remote_config(
@@ -1802,8 +1804,9 @@ version: 1.2.3
         });
 
         agent_control.set_initial_config_local(TestData::SINGLE_AGENT_CONFIG.to_string());
-        let dyn_config =
-            AgentControlDynamicConfig::try_from(TestData::SINGLE_AGENT_CONFIG).unwrap();
+        let dyn_config = TestData::SINGLE_AGENT_CONFIG
+            .parse::<AgentControlDynamicConfig>()
+            .unwrap();
         let agent_id = dyn_config.agents.keys().next().unwrap().clone();
 
         let remote_config = "agents: {}";

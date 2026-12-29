@@ -42,7 +42,7 @@ fn onhost_subagent_multiple_executables_some_failed_launching() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let subagent_instance_id = get_instance_id(
-        &AgentID::try_from("nr-sleep-agent").unwrap(),
+        &"nr-sleep-agent".parse::<AgentID>().unwrap(),
         dirs.base_paths(),
     );
     // Set sub-agent configuration remotely
@@ -82,7 +82,7 @@ fn onhost_subagent_multiple_executables_some_commands_failed_after_max_retries()
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let subagent_instance_id = get_instance_id(
-        &AgentID::try_from("nr-sleep-agent").unwrap(),
+        &"nr-sleep-agent".parse::<AgentID>().unwrap(),
         dirs.base_paths(),
     );
     // Set sub-agent configuration remotely

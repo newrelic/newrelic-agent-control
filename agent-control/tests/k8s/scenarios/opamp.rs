@@ -57,7 +57,7 @@ fn k8s_opamp_remove_subagent() {
     let sub_agent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &ac_ns,
-        &AgentID::try_from("hello-world").unwrap(),
+        &"hello-world".parse::<AgentID>().unwrap(),
     );
 
     retry(60, Duration::from_secs(1), || {
@@ -170,7 +170,7 @@ agents:
     let sub_agent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &ac_ns,
-        &AgentID::try_from("hello-world").unwrap(),
+        &"hello-world".parse::<AgentID>().unwrap(),
     );
 
     retry(60, Duration::from_secs(1), || {
@@ -220,7 +220,7 @@ fn k8s_opamp_modify_subagent_config() {
     let instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("hello-world").unwrap(),
+        &"hello-world".parse::<AgentID>().unwrap(),
     );
 
     retry(60, Duration::from_secs(1), || {

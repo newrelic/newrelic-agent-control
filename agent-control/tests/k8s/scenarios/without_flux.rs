@@ -109,7 +109,7 @@ agents:
     let subagent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("test-config-map").unwrap(),
+        &"test-config-map".parse::<AgentID>().unwrap(),
     );
     server.set_config_response(
         subagent_instance_id,
@@ -252,7 +252,7 @@ agents:
     let subagent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("test-config-map").unwrap(),
+        &"test-config-map".parse::<AgentID>().unwrap(),
     );
     server.set_config_response(
         subagent_instance_id,
@@ -347,7 +347,7 @@ agents:
     let subagent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("test-config-map").unwrap(),
+        &"test-config-map".parse::<AgentID>().unwrap(),
     );
 
     server.set_config_response(

@@ -24,7 +24,7 @@ fn test_file_health_without_supervisor() {
     let opamp_server = FakeServer::start(tokio_runtime().handle());
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent").unwrap();
+    let sub_agent_id = "test-agent".parse::<AgentID>().unwrap();
 
     let health_file_path = dirs.local_dir().join("health_file.yaml");
     let health_config = format!(
@@ -122,7 +122,7 @@ fn test_http_health_without_supervisor() {
     });
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent").unwrap();
+    let sub_agent_id = "test-agent".parse::<AgentID>().unwrap();
 
     let health_config = format!(
         r#"
@@ -193,7 +193,7 @@ fn test_no_health_in_agent_type_when_start_failure() {
     let mut opamp_server = FakeServer::start(tokio_runtime().handle());
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent-broken-fs").unwrap();
+    let sub_agent_id = "test-agent-broken-fs".parse::<AgentID>().unwrap();
 
     let agent_type = OnHostCustomAgentTypeBuilder::empty()
         .with_health(None)
@@ -251,7 +251,7 @@ fn test_health_in_agent_type_when_start_failure() {
     let mut opamp_server = FakeServer::start(tokio_runtime().handle());
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent-broken-fs").unwrap();
+    let sub_agent_id = "test-agent-broken-fs".parse::<AgentID>().unwrap();
 
     let agent_type = OnHostCustomAgentTypeBuilder::empty()
         .with_variables(
@@ -305,7 +305,7 @@ fn test_no_health_in_agent_type_with_running_executables() {
     let opamp_server = FakeServer::start(tokio_runtime().handle());
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent-no-health").unwrap();
+    let sub_agent_id = "test-agent-no-health".parse::<AgentID>().unwrap();
 
     let agent_type = OnHostCustomAgentTypeBuilder::default()
         .with_executables(Some(

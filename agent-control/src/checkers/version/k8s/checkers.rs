@@ -208,7 +208,7 @@ mod tests {
                 let k8s_objects = Arc::new(self.k8s_objects);
                 let result = K8sAgentVersionChecker::checked_new(
                     Arc::new(MockK8sClient::new()),
-                    &AgentID::try_from("some-agent-id").unwrap(),
+                    &"some-agent-id".parse::<AgentID>().unwrap(),
                     k8s_objects,
                     OPAMP_SUBAGENT_CHART_VERSION_ATTRIBUTE_KEY.to_string(),
                 );

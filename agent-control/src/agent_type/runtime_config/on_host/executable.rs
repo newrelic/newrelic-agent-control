@@ -1,6 +1,7 @@
 //! On-host executable definition: binary path, arguments, environment and restart policy.
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -148,10 +149,10 @@ impl TryFrom<String> for ExecId {
     }
 }
 
-impl TryFrom<&str> for ExecId {
-    type Error = ExecIdError;
+impl FromStr for ExecId {
+    type Err = ExecIdError;
 
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         Self::try_from(String::from(input))
     }
 }
@@ -177,7 +178,7 @@ pub(crate) mod tests {
     use rstest::rstest;
 
     pub fn exec_id(id: &str) -> ExecId {
-        ExecId::try_from(id).unwrap()
+        id.parse::<ExecId>().unwrap()
     }
 
     #[rstest]
@@ -208,7 +209,7 @@ pub(crate) mod tests {
     #[case::reserved_verify("nr-verify")]
     #[case::reserved_post_download_hook("nr-post-download-hook")]
     fn invalid_ids(#[case] input: &str) {
-        ExecId::try_from(input).unwrap_err();
+        input.parse::<ExecId>().unwrap_err();
     }
 
     #[test]
@@ -223,7 +224,7 @@ pub(crate) mod tests {
     #[test]
     fn error_message_names_the_invalid_id() {
         assert_eq!(
-            ExecId::try_from("A").unwrap_err().to_string(),
+            "A".parse::<ExecId>().unwrap_err().to_string(),
             "invalid executable id 'A': it must have 32 characters at most, contain lowercase alphanumeric characters or dashes only, start with a letter, and not be one of the ids reserved by Agent Control"
         );
     }

@@ -83,7 +83,7 @@ agents:
     let subagent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("foo-agent").unwrap(),
+        &"foo-agent".parse::<AgentID>().unwrap(),
     );
     server.set_config_response(subagent_instance_id, "data: some-data\n");
 
@@ -197,7 +197,7 @@ agents:
     let subagent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from("bar-agent").unwrap(),
+        &"bar-agent".parse::<AgentID>().unwrap(),
     );
     server.set_config_response(subagent_instance_id, "data: some-data\n");
 

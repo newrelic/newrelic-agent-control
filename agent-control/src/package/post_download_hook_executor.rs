@@ -269,7 +269,7 @@ mod tests {
             .path()
             .join(format!("{}.{}", script_name, script_extension()));
         let executor = PostDownloadHookExecutor::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             temp_dir.path().to_path_buf(),
         );
         (temp_dir, script_path, executor)
@@ -373,7 +373,7 @@ mod tests {
 
         let post_download_hook = create_script_hook(script_path, vec![]);
         let executor = PostDownloadHookExecutor {
-            agent_id: AgentID::try_from("test-agent").unwrap(),
+            agent_id: "test-agent".parse::<AgentID>().unwrap(),
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_secs(1),
         };
@@ -422,7 +422,7 @@ mod tests {
 
         let post_download_hook = create_script_hook(script_path, vec![]);
         let executor = PostDownloadHookExecutor {
-            agent_id: AgentID::try_from("test-agent").unwrap(),
+            agent_id: "test-agent".parse::<AgentID>().unwrap(),
             package_dir: temp_dir.path().to_path_buf(),
             timeout: Duration::from_millis(500),
         };
@@ -472,7 +472,7 @@ mod tests {
         let post_download_hook = create_script_hook(script_path, vec![]);
 
         let executor = PostDownloadHookExecutor::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             temp_dir.path().to_path_buf(),
         );
         assert!(executor.execute(&post_download_hook).is_ok());

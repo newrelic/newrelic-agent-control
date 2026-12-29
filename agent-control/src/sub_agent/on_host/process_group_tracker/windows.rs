@@ -168,8 +168,8 @@ mod tests {
 
     fn group_prefix() -> GroupPrefix {
         GroupPrefix::new(
-            &AgentID::try_from("tracker-test").unwrap(),
-            &ExecId::try_from("exec").unwrap(),
+            &"tracker-test".parse::<AgentID>().unwrap(),
+            &"exec".parse::<ExecId>().unwrap(),
             &ConfigHash::test_default(),
         )
     }
@@ -291,8 +291,8 @@ mod tests {
         job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
             .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
         let prefix = GroupPrefix::new(
-            &AgentID::try_from("gc-spawned").unwrap(),
-            &ExecId::try_from("exec").unwrap(),
+            &"gc-spawned".parse::<AgentID>().unwrap(),
+            &"exec".parse::<ExecId>().unwrap(),
             &ConfigHash::test_default(),
         );
         let (group, mut child) = WindowsProcessGroupTracker::Permanent

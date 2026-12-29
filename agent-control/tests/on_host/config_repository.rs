@@ -40,7 +40,7 @@ fn test_store_remote_no_mocks() {
     ));
     let values_repo = ConfigRepo::new(file_store);
 
-    let agent_id = AgentID::try_from("some-agent-id").unwrap();
+    let agent_id = "some-agent-id".parse::<AgentID>().unwrap();
 
     let agent_values = RemoteConfig {
         config: serde_saphyr::from_reader(AGENT_VALUES_SINGLE_FILE.as_bytes()).unwrap(),
@@ -52,7 +52,7 @@ fn test_store_remote_no_mocks() {
         .store_remote(
             &agent_id.clone(),
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.1").unwrap(),
+                "test/test_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
             ),
             &agent_values,
         )

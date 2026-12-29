@@ -5,6 +5,7 @@ use crate::values::yaml_config::YAMLConfig;
 use aws_lc_rs::digest::{Context, SHA256};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 use thiserror::Error;
 
 /// Hex encoded SHA-256 of the values of a sub-agent and its agent type.
@@ -45,11 +46,11 @@ impl ConfigHash {
 #[error("invalid config hash: {0}")]
 pub struct InvalidConfigHash(String);
 
-impl TryFrom<&str> for ConfigHash {
-    type Error = InvalidConfigHash;
+impl FromStr for ConfigHash {
+    type Err = InvalidConfigHash;
 
     /// Tries to create a `ConfigHash` from a Hex encoded SHA-256 digest.
-    fn try_from(hash: &str) -> Result<Self, Self::Error> {
+    fn from_str(hash: &str) -> Result<Self, Self::Err> {
         let is_lower_hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
         if hash.len() != Self::HEX_DIGEST_LENGTH {
             return Err(InvalidConfigHash("invalid length".to_string()));
@@ -83,11 +84,11 @@ pub mod tests {
     use rstest::rstest;
 
     fn agent_type(id: &str) -> AgentTypeID {
-        AgentTypeID::try_from(id).unwrap()
+        id.parse::<AgentTypeID>().unwrap()
     }
 
     fn values(yaml: &str) -> YAMLConfig {
-        YAMLConfig::try_from(yaml).unwrap()
+        yaml.parse::<YAMLConfig>().unwrap()
     }
 
     impl ConfigHash {
@@ -108,7 +109,7 @@ pub mod tests {
         let hash = ConfigHash::test_default();
 
         assert_eq!(hash.to_string().len(), ConfigHash::HEX_DIGEST_LENGTH);
-        assert_eq!(ConfigHash::try_from(hash.to_string().as_str()), Ok(hash));
+        assert_eq!(hash.to_string().as_str().parse::<ConfigHash>(), Ok(hash));
     }
 
     #[test]
@@ -179,7 +180,7 @@ nested:
     #[case::not_hexadecimal(&"g".repeat(ConfigHash::HEX_DIGEST_LENGTH))]
     fn test_try_from_rejects_what_is_not_a_hash(#[case] hash: &str) {
         assert!(matches!(
-            ConfigHash::try_from(hash),
+            hash.parse::<ConfigHash>(),
             Err(InvalidConfigHash(_))
         ));
     }

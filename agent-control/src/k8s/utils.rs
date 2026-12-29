@@ -6,6 +6,7 @@ use k8s_openapi::{
 };
 use kube::api::{DynamicObject, ObjectMeta, TypeMeta};
 use serde_json::{Map, Value};
+use std::str::FromStr;
 
 /// This is a helper to have the number of pods or percentages for update strategies.
 ///
@@ -26,12 +27,12 @@ use serde_json::{Map, Value};
 ///
 /// let percent_string = "50%";
 /// let percent_literal = 50.0/100.0;
-/// let IntOrPercentage::Percentage(percent_parsed) = IntOrPercentage::try_from(percent_string).unwrap() else { todo!() };
+/// let IntOrPercentage::Percentage(percent_parsed) = percent_string.parse::<IntOrPercentage>().unwrap() else { todo!() };
 /// assert_eq!(percent_literal, percent_parsed);
 ///
 /// let int_string = "5";
 /// let int_literal = 5;
-/// let IntOrPercentage::Int(int_parsed) = IntOrPercentage::try_from(int_string).unwrap() else { todo!() };
+/// let IntOrPercentage::Int(int_parsed) = int_string.parse::<IntOrPercentage>().unwrap() else { todo!() };
 /// assert_eq!(int_literal, int_parsed);
 /// ```
 #[derive(Debug, PartialEq)]
@@ -53,10 +54,10 @@ impl TryFrom<IntOrString> for IntOrPercentage {
     }
 }
 
-impl TryFrom<&str> for IntOrPercentage {
-    type Error = std::num::ParseIntError;
+impl FromStr for IntOrPercentage {
+    type Err = std::num::ParseIntError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         IntOrPercentage::try_from(value.to_string())
     }
 }
@@ -87,8 +88,8 @@ impl IntOrPercentage {
     /// ```
     /// use newrelic_agent_control::k8s::utils::IntOrPercentage;
     ///
-    /// let int = IntOrPercentage::try_from("5").unwrap();
-    /// let percent = IntOrPercentage::try_from("33%").unwrap();
+    /// let int = "5".parse::<IntOrPercentage>().unwrap();
+    /// let percent = "33%".parse::<IntOrPercentage>().unwrap();
     /// let total = 20;
     ///
     /// assert_eq!(int.scaled_value(total, false), 5);

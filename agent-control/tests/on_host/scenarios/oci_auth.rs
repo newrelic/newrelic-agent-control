@@ -56,7 +56,7 @@ fn test_agent_remote_package_with_auth_oci_registry() {
     let package_reference = push_fake_package_with_basic_auth(&signer);
     let package_tag = package_reference.tag().unwrap().to_string();
 
-    let agent_id = AgentID::try_from(AGENT_ID).unwrap();
+    let agent_id = AGENT_ID.parse::<AgentID>().unwrap();
 
     create_local_config(
         agent_id.as_str(),
@@ -150,7 +150,7 @@ fn verify_fake_agent_has_been_pulled(
 ) -> Result<(), Box<dyn Error>> {
     verify_fake_artifact_has_been_pulled(
         remote_dir,
-        &AgentID::try_from(AGENT_ID).unwrap(),
+        &AGENT_ID.parse::<AgentID>().unwrap(),
         &PackageData {
             id: AGENT_PACKAGE_ID.to_string(),
             oci: Oci {

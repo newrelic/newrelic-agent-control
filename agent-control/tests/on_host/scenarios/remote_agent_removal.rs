@@ -85,7 +85,7 @@ agents:
     });
 
     let subagent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     // Provide config for the subagent
     opamp_server.set_config_response(
@@ -164,7 +164,7 @@ agents:
     opamp_server.set_config_response(ac_instance_id.clone(), agents_config_with_agent.as_str());
 
     let new_subagent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     assert_ne!(
         new_subagent_instance_id, subagent_instance_id,

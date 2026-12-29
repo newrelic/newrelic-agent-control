@@ -28,7 +28,7 @@ fn onhost_opamp_sub_agent_invalid_remote_config() {
 
     let dirs = TempBasePaths::default();
 
-    let sub_agent_id = AgentID::try_from("nr-sleep-agent").unwrap();
+    let sub_agent_id = "nr-sleep-agent".parse::<AgentID>().unwrap();
 
     let sleep_agent_type = OnHostCustomAgentTypeBuilder::default().write(dirs.local_dir());
 
@@ -91,7 +91,7 @@ fn test_invalid_config_executable_less_supervisor() {
     let mut opamp_server = FakeServer::start(tokio_runtime().handle());
 
     let dirs = TempBasePaths::default();
-    let sub_agent_id = AgentID::try_from("test-agent").unwrap();
+    let sub_agent_id = "test-agent".parse::<AgentID>().unwrap();
 
     let agent_type = OnHostCustomAgentTypeBuilder::default()
         .without_deployment()
@@ -160,7 +160,7 @@ fn onhost_opamp_sub_agent_invalid_remote_config_rollback_previous_remote() {
 
     let dirs = TempBasePaths::default();
 
-    let sub_agent_id = AgentID::try_from("nr-sleep-agent").unwrap();
+    let sub_agent_id = "nr-sleep-agent".parse::<AgentID>().unwrap();
 
     let sleep_agent_type = OnHostCustomAgentTypeBuilder::default().write(dirs.local_dir());
 

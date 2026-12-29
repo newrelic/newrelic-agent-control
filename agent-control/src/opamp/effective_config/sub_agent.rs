@@ -78,7 +78,7 @@ mod tests {
     use std::sync::Arc;
 
     fn test_agent() -> AgentID {
-        AgentID::try_from("test-agent").unwrap()
+        "test-agent".parse::<AgentID>().unwrap()
     }
     #[test]
     fn test_effective_config_success_cases() {

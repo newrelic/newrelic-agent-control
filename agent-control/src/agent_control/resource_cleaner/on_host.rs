@@ -192,7 +192,7 @@ where
             if skip.contains(&name) {
                 continue;
             }
-            let agent_id = match AgentID::try_from(name.as_str()) {
+            let agent_id = match name.as_str().parse::<AgentID>() {
                 Ok(id) => id,
                 Err(err) => {
                     warn!(?err, name, "skipping stale directory with invalid agent id");
@@ -543,7 +543,7 @@ mod tests {
     use std::path::Path;
 
     fn agent_id(s: &str) -> AgentID {
-        AgentID::try_from(s).unwrap()
+        s.parse::<AgentID>().unwrap()
     }
 
     fn packages_error() -> OCIPackageManagerError {
@@ -554,7 +554,9 @@ mod tests {
     }
 
     fn any_type_id() -> AgentTypeID {
-        AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap()
+        "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap()
     }
 
     /// Root for the fake bases below. Under the OS temp dir so a test that accidentally exercises
@@ -681,7 +683,7 @@ mod tests {
                 (
                     agent_id(id),
                     crate::agent_control::config::SubAgentConfig {
-                        agent_type: AgentTypeID::try_from(*agent_type).unwrap(),
+                        agent_type: (*agent_type).parse::<AgentTypeID>().unwrap(),
                     },
                 )
             })
@@ -1019,7 +1021,7 @@ mod tests {
             },
             "additional-files": { "kind": "dir_content_from_map", "source": "${nr-var:ohi_additional_files}" },
         }));
-        let type_id = AgentTypeID::try_from("test/ohi:0.0.1").unwrap();
+        let type_id = "test/ohi:0.0.1".parse::<AgentTypeID>().unwrap();
         // The other agent independently declares the same co-owned drop-zone directory.
         let other_definition = host_type_with_shared(serde_json::json!({
             "ohi-configs": {
@@ -1027,7 +1029,7 @@ mod tests {
                 "entries": { "nri-other.yaml": { "kind": "file", "text": "other" } },
             },
         }));
-        let other_type_id = AgentTypeID::try_from("test/other:0.0.1").unwrap();
+        let other_type_id = "test/other:0.0.1".parse::<AgentTypeID>().unwrap();
 
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(type_id.clone(), &definition);
@@ -1076,7 +1078,7 @@ mod tests {
             },
             "additional-files": { "kind": "dir_content_from_map", "source": "${nr-var:ohi_additional_files}" },
         }));
-        let type_id = AgentTypeID::try_from("test/ohi:0.0.1").unwrap();
+        let type_id = "test/ohi:0.0.1".parse::<AgentTypeID>().unwrap();
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(type_id.clone(), &definition);
 
@@ -1114,7 +1116,7 @@ mod tests {
         }));
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(
-            AgentTypeID::try_from("test/redis:0.0.1").unwrap(),
+            "test/redis:0.0.1".parse::<AgentTypeID>().unwrap(),
             &definition,
         );
 
@@ -1201,7 +1203,7 @@ mod tests {
         }));
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(
-            AgentTypeID::try_from("test/redis:0.0.1").unwrap(),
+            "test/redis:0.0.1".parse::<AgentTypeID>().unwrap(),
             &definition,
         );
 
@@ -1276,7 +1278,7 @@ mod tests {
         let definition = host_type_with_shared(serde_json::json!({
             "declared-file": { "kind": "file", "text": "hi" },
         }));
-        let type_id = AgentTypeID::try_from("test/ohi:0.0.1").unwrap();
+        let type_id = "test/ohi:0.0.1".parse::<AgentTypeID>().unwrap();
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(type_id, &definition);
 
@@ -1309,8 +1311,8 @@ mod tests {
         std::fs::write(agent_dir.join("logging.d").join("syslog.yaml"), "log").unwrap();
         std::fs::write(agent_dir.join("other.db"), "state").unwrap();
 
-        let old_type_id = AgentTypeID::try_from("test/oldagent:0.0.1").unwrap();
-        let new_type_id = AgentTypeID::try_from("test/newagent:0.0.2").unwrap();
+        let old_type_id = "test/oldagent:0.0.1".parse::<AgentTypeID>().unwrap();
+        let new_type_id = "test/newagent:0.0.2".parse::<AgentTypeID>().unwrap();
 
         let old_definition = host_type_with_filesystem(serde_json::json!({
             "config.yaml":  { "kind": "file", "text": "cfg" },
@@ -1364,8 +1366,8 @@ mod tests {
         std::fs::create_dir_all(agent_dir.join("extra")).unwrap();
         std::fs::write(agent_dir.join("extra").join("a.yaml"), "a").unwrap();
 
-        let old_type_id = AgentTypeID::try_from("test/oldagent:0.0.1").unwrap();
-        let new_type_id = AgentTypeID::try_from("test/newagent:0.0.2").unwrap();
+        let old_type_id = "test/oldagent:0.0.1".parse::<AgentTypeID>().unwrap();
+        let new_type_id = "test/newagent:0.0.2".parse::<AgentTypeID>().unwrap();
 
         let old_definition = host_type_with_filesystem(serde_json::json!({
             "extra": {
@@ -1406,8 +1408,8 @@ mod tests {
         std::fs::create_dir_all(shared.join("old-managed")).unwrap();
         std::fs::write(shared.join("old-managed").join("file.log"), "log").unwrap();
 
-        let old_type_id = AgentTypeID::try_from("test/oldagent:0.0.1").unwrap();
-        let new_type_id = AgentTypeID::try_from("test/newagent:0.0.2").unwrap();
+        let old_type_id = "test/oldagent:0.0.1".parse::<AgentTypeID>().unwrap();
+        let new_type_id = "test/newagent:0.0.2".parse::<AgentTypeID>().unwrap();
 
         let old_definition = host_type_with_shared(serde_json::json!({
             "ohi-configs": {
@@ -1477,8 +1479,8 @@ mod tests {
         std::fs::create_dir_all(shared.join("old-configs")).unwrap();
         std::fs::write(shared.join("old-configs").join("a.yaml"), "a").unwrap();
 
-        let old_type_id = AgentTypeID::try_from("test/oldagent:0.0.1").unwrap();
-        let new_type_id = AgentTypeID::try_from("test/newagent:0.0.2").unwrap();
+        let old_type_id = "test/oldagent:0.0.1".parse::<AgentTypeID>().unwrap();
+        let new_type_id = "test/newagent:0.0.2".parse::<AgentTypeID>().unwrap();
 
         let old_definition = host_type_with_shared(serde_json::json!({
             "old-configs": {
@@ -1518,9 +1520,9 @@ mod tests {
         std::fs::write(shared.join("co-owned.yaml"), "data").unwrap();
         std::fs::write(shared.join("exclusive.yaml"), "data").unwrap();
 
-        let old_type_id = AgentTypeID::try_from("test/oldagent:0.0.1").unwrap();
-        let new_type_id = AgentTypeID::try_from("test/newagent:0.0.2").unwrap();
-        let other_type_id = AgentTypeID::try_from("test/otheragent:0.0.1").unwrap();
+        let old_type_id = "test/oldagent:0.0.1".parse::<AgentTypeID>().unwrap();
+        let new_type_id = "test/newagent:0.0.2".parse::<AgentTypeID>().unwrap();
+        let other_type_id = "test/otheragent:0.0.1".parse::<AgentTypeID>().unwrap();
 
         // Old type declares both files; new type declares neither.
         let old_definition = host_type_with_shared(serde_json::json!({
@@ -1567,8 +1569,8 @@ mod tests {
 
     #[test]
     fn type_replaced_wipes_all_per_agent_resources() {
-        let old_type = AgentTypeID::try_from("test/old_agent:0.1.0").unwrap();
-        let new_type = AgentTypeID::try_from("test/new_agent:0.1.0").unwrap();
+        let old_type = "test/old_agent:0.1.0".parse::<AgentTypeID>().unwrap();
+        let new_type = "test/new_agent:0.1.0".parse::<AgentTypeID>().unwrap();
         let id = agent_id("my-agent");
 
         let mut instance_id_storer = MockInstanceIDStorer::new();

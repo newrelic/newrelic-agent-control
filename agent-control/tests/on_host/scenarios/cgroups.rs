@@ -114,8 +114,8 @@ impl Scenario {
         create_local_config(agent_id.clone(), LOCAL_CONFIG.to_string(), dirs.local_dir());
         Self {
             config_hash: ConfigHash::new(
-                &YAMLConfig::try_from(LOCAL_CONFIG).unwrap(),
-                &AgentTypeID::try_from(agent_type_id.as_str()).unwrap(),
+                &LOCAL_CONFIG.parse::<YAMLConfig>().unwrap(),
+                &agent_type_id.parse::<AgentTypeID>().unwrap(),
             ),
             agent_id,
             dirs,

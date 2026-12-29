@@ -140,26 +140,26 @@ pub mod tests {
     fn test_get() {
         let definitions = vec![
             AgentTypeDefinition::empty_with_metadata(
-                AgentTypeID::try_from("ns/agent_1:0.0.0").unwrap(),
+                "ns/agent_1:0.0.0".parse::<AgentTypeID>().unwrap(),
             ),
             AgentTypeDefinition::empty_with_metadata(
-                AgentTypeID::try_from("ns/agent_2:0.0.0").unwrap(),
+                "ns/agent_2:0.0.0".parse::<AgentTypeID>().unwrap(),
             ),
         ];
 
         let registry = LocalRegistry::try_new(definitions.clone()).unwrap();
 
         let agent_1 = registry
-            .get(&AgentTypeID::try_from("ns/agent_1:0.0.0").unwrap())
+            .get(&"ns/agent_1:0.0.0".parse::<AgentTypeID>().unwrap())
             .unwrap();
         assert_eq!(definitions[0], agent_1);
         let agent_2 = registry
-            .get(&AgentTypeID::try_from("ns/agent_2:0.0.0").unwrap())
+            .get(&"ns/agent_2:0.0.0".parse::<AgentTypeID>().unwrap())
             .unwrap();
         assert_eq!(definitions[1], agent_2);
 
         assert_matches!(
-            registry.get(&AgentTypeID::try_from("ns/not_existent:0.0.0").unwrap()),
+            registry.get(&"ns/not_existent:0.0.0".parse::<AgentTypeID>().unwrap()),
             Err(AgentTypeRegistryError::NotFound(s)) => {
                 assert_eq!(s, "ns/not_existent:0.0.0".to_string());
             }
@@ -171,7 +171,7 @@ pub mod tests {
         let mut registry = LocalRegistry::default();
 
         let definition = AgentTypeDefinition::empty_with_metadata(
-            AgentTypeID::try_from("ns/agent:0.0.0").unwrap(),
+            "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap(),
         );
         let duplicate = definition.clone();
 
@@ -234,7 +234,7 @@ deployment:
 
         // Custom over earlier custom: the second file's definition wins.
         let custom = registry
-            .get(&AgentTypeID::try_from("ns/io.test:0.0.0").unwrap())
+            .get(&"ns/io.test:0.0.0".parse::<AgentTypeID>().unwrap())
             .unwrap();
         assert!(!custom.variables.0.contains_key("version"));
         assert!(custom.variables.0.contains_key("different"));
@@ -242,7 +242,11 @@ deployment:
         // Custom over embedded: the embedded infrastructure definition is replaced.
         assert!(
             registry
-                .get(&AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.1.0").unwrap())
+                .get(
+                    &"newrelic/com.newrelic.infrastructure:0.1.0"
+                        .parse::<AgentTypeID>()
+                        .unwrap()
+                )
                 .unwrap()
                 .variables
                 .0

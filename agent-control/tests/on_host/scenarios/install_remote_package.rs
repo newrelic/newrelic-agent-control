@@ -107,7 +107,7 @@ fn test_install_and_update_agent_remote_package_with_oci_registry() {
     opamp_server.set_config_response(ac_instance_id.clone(), agent_a);
 
     let sleep_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     retry(60, Duration::from_secs(1), || {
         let expected_identifying_attributes = convert_to_vec_key_value(Vec::from([(
@@ -195,7 +195,7 @@ fn test_unsigned_artifact_makes_remote_config_fail_with_oci_registry() {
     opamp_server.set_config_response(ac_instance_id.clone(), agents);
 
     let sleep_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
     // The agent-type use 'fake_variable' to get the agent version
     let sleep_agent_cfg = format!("fake_variable: '{version}'").to_string();
     opamp_server.set_config_response(sleep_instance_id.clone(), sleep_agent_cfg);

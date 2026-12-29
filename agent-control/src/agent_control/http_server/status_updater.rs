@@ -158,10 +158,10 @@ mod tests {
 
     fn fixed_agents() -> SubAgentsStatus {
         SubAgentsStatus::from([(
-            AgentID::try_from("fixed-agent-id").unwrap(),
+            "fixed-agent-id".parse::<AgentID>().unwrap(),
             SubAgentStatus::new(
-                AgentID::try_from("fixed-agent-id").unwrap(),
-                AgentTypeID::try_from("ns/type:1.0.0").unwrap(),
+                "fixed-agent-id".parse::<AgentID>().unwrap(),
+                "ns/type:1.0.0".parse::<AgentTypeID>().unwrap(),
                 0,
                 HealthInfo::new(String::default(), true, None, 0, 0),
             ),
@@ -170,8 +170,10 @@ mod tests {
 
     fn agent_identity(id: &str) -> AgentIdentity {
         AgentIdentity::from((
-            AgentID::try_from(id).unwrap(),
-            AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+            id.parse::<AgentID>().unwrap(),
+            "namespace/some_agent_type:0.0.1"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ))
     }
 
@@ -233,25 +235,25 @@ mod tests {
         },
     )]
     #[case::sub_agent_removed(
-        SubAgentRemoved(AgentID::try_from("some-agent-id").unwrap()),
+        SubAgentRemoved("some-agent-id".parse::<AgentID>().unwrap()),
         Status {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([
                 (
-                    AgentID::try_from("some-agent-id").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-agent-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-agent-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(String::default(), true, None, 0, 0),
                     ),
                 ),
                 (
-                    AgentID::try_from("some-other-id").unwrap(),
+                    "some-other-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-other-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-other-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(String::default(), true, None, 0, 0),
                     ),
@@ -262,10 +264,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-other-id").unwrap(),
+                "some-other-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-other-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-other-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 ),
@@ -380,10 +382,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 ),
@@ -409,10 +411,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(
                         String::default(),
@@ -440,19 +442,19 @@ mod tests {
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([
                 (
-                    AgentID::try_from("some-agent-id").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-agent-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-agent-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(String::default(), true, None, 0, 0),
                     ),
                 ),
                 (
-                    AgentID::try_from("some-other-id").unwrap(),
+                    "some-other-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-other-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-other-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(String::default(), true, None, 0, 0),
                     ),
@@ -464,10 +466,10 @@ mod tests {
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([
                 (
-                    AgentID::try_from("some-agent-id").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-agent-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-agent-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(
                             String::default(),
@@ -479,10 +481,10 @@ mod tests {
                     ),
                 ),
                 (
-                    AgentID::try_from("some-other-id").unwrap(),
+                    "some-other-id".parse::<AgentID>().unwrap(),
                     SubAgentStatus::new(
-                        AgentID::try_from("some-other-id").unwrap(),
-                        AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                        "some-other-id".parse::<AgentID>().unwrap(),
+                        "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                         0,
                         HealthInfo::new(String::default(), true, None, 0, 0),
                     ),
@@ -501,7 +503,7 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::with_identity(agent_identity("some-agent-id"))
                     .with_start_time(SystemTime::UNIX_EPOCH),
             )]),
@@ -513,10 +515,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 ),
@@ -526,10 +528,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 ),
@@ -545,10 +547,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 ),
@@ -558,10 +560,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 )
@@ -581,10 +583,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 )
@@ -598,10 +600,10 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::new(
-                    AgentID::try_from("some-agent-id").unwrap(),
-                    AgentTypeID::try_from("namespace/some_agent_type:0.0.1").unwrap(),
+                    "some-agent-id".parse::<AgentID>().unwrap(),
+                    "namespace/some_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
                     0,
                     HealthInfo::new(String::default(), true, None, 0, 0),
                 )
@@ -627,7 +629,7 @@ mod tests {
             agent_control: fixed_agent_control(),
             fleet: fixed_fleet(),
             agents: SubAgentsStatus::from([(
-                AgentID::try_from("some-agent-id").unwrap(),
+                "some-agent-id".parse::<AgentID>().unwrap(),
                 SubAgentStatus::with_identity(agent_identity("some-agent-id"))
                     .with_attributes(HashMap::from([(
                         "identifying/agent_version".to_string(),

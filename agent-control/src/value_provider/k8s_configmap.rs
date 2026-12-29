@@ -1,5 +1,6 @@
 //! Value provider that reads values from Kubernetes ConfigMaps.
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -32,7 +33,7 @@ impl<C: K8sClient> ValueProvider for K8sConfigMapProvider<C> {
             namespace,
             name,
             key,
-        } = K8sConfigMapPath::try_from(configmap_path)?;
+        } = configmap_path.parse::<K8sConfigMapPath>()?;
 
         self.k8s_client
             .get_configmap_key(&name, &namespace, &key)
@@ -54,9 +55,9 @@ pub struct K8sConfigMapPath {
 }
 
 /// Converts a format like `<namespace>:<name>:<key>` into a [K8sConfigMapPath].
-impl TryFrom<&str> for K8sConfigMapPath {
-    type Error = K8sConfigMapProviderError;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl FromStr for K8sConfigMapPath {
+    type Err = K8sConfigMapProviderError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let parts: Vec<&str> = value.split(':').collect();
         if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
             return Err(K8sConfigMapProviderError(format!(
@@ -89,7 +90,7 @@ mod tests {
         #[case] expected_name: &str,
         #[case] expected_key: &str,
     ) {
-        let result = K8sConfigMapPath::try_from(input).unwrap();
+        let result = input.parse::<K8sConfigMapPath>().unwrap();
 
         assert_eq!(result.namespace, expected_namespace);
         assert_eq!(result.name, expected_name);
@@ -106,7 +107,7 @@ mod tests {
     #[case(":name:key")]
     #[case("")]
     fn test_invalid_configmap_paths(#[case] input: &str) {
-        let result = K8sConfigMapPath::try_from(input);
+        let result = input.parse::<K8sConfigMapPath>();
         assert_matches!(result, Err(K8sConfigMapProviderError(msg)) => {
             assert!(msg.contains("does not have a valid format"))
         });

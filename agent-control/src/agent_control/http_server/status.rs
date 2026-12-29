@@ -420,20 +420,20 @@ pub mod tests {
             },
             agents: SubAgentsStatus::from([
                 (
-                    AgentID::try_from("agent-id-1").unwrap(),
+                    "agent-id-1".parse::<AgentID>().unwrap(),
                     SubAgentStatus {
-                        agent_id: AgentID::try_from("agent-id-1").unwrap(),
-                        agent_type: AgentTypeID::try_from("ns/some.type:1.2.3").unwrap(),
+                        agent_id: "agent-id-1".parse::<AgentID>().unwrap(),
+                        agent_type: "ns/some.type:1.2.3".parse::<AgentTypeID>().unwrap(),
                         agent_start_time_unix_nano: 0,
                         health_info: None,
                         attributes: Default::default(),
                     },
                 ),
                 (
-                    AgentID::try_from("agent-id-2").unwrap(),
+                    "agent-id-2".parse::<AgentID>().unwrap(),
                     SubAgentStatus {
-                        agent_id: AgentID::try_from("agent-id-2").unwrap(),
-                        agent_type: AgentTypeID::try_from("ns/some.type:1.2.3").unwrap(),
+                        agent_id: "agent-id-2".parse::<AgentID>().unwrap(),
+                        agent_type: "ns/some.type:1.2.3".parse::<AgentTypeID>().unwrap(),
                         agent_start_time_unix_nano: 0,
                         health_info: Some(HealthInfo {
                             healthy: true,
@@ -446,10 +446,10 @@ pub mod tests {
                     },
                 ),
                 (
-                    AgentID::try_from("agent-id-3").unwrap(),
+                    "agent-id-3".parse::<AgentID>().unwrap(),
                     SubAgentStatus {
-                        agent_id: AgentID::try_from("agent-id-3").unwrap(),
-                        agent_type: AgentTypeID::try_from("ns/some.type:1.2.3").unwrap(),
+                        agent_id: "agent-id-3".parse::<AgentID>().unwrap(),
+                        agent_type: "ns/some.type:1.2.3".parse::<AgentTypeID>().unwrap(),
                         agent_start_time_unix_nano: 0,
                         health_info: Some(HealthInfo {
                             healthy: false,

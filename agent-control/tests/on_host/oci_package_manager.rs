@@ -40,7 +40,7 @@ fn test_install_and_uninstall_with_oci_registry() {
     let package_manager =
         new_testing_oci_package_manager(base_path.clone(), OCI_TEST_REGISTRY_URL.to_string());
 
-    let agent_id = AgentID::try_from("test-agent").unwrap();
+    let agent_id = "test-agent".parse::<AgentID>().unwrap();
     let pkg_id = "test-package".to_string();
 
     // Install
@@ -105,7 +105,7 @@ fn test_install_skips_download_if_exists_with_oci_registry() {
     let package_manager =
         new_testing_oci_package_manager(base_path.clone(), OCI_TEST_REGISTRY_URL.to_string());
 
-    let agent_id = AgentID::try_from("test-agent").unwrap();
+    let agent_id = "test-agent".parse::<AgentID>().unwrap();
     let pkg_id = "test-package-idempotency";
 
     let package_data = PackageData {
@@ -176,7 +176,7 @@ fn test_install_runs_hook_on_every_install_even_when_present_with_oci_registry()
     let package_manager =
         new_testing_oci_package_manager(base_path.clone(), OCI_TEST_REGISTRY_URL.to_string());
 
-    let agent_id = AgentID::try_from("test-agent").unwrap();
+    let agent_id = "test-agent".parse::<AgentID>().unwrap();
 
     let package_data = PackageData {
         id: "test-package-hook-every-install".to_string(),

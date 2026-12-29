@@ -150,7 +150,7 @@ ohi_config:
     });
 
     // Update: push new values over OpAMP; the sub-agent re-applies and rewrites the entry.
-    let sub_instance_id = get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+    let sub_instance_id = get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
     opamp_server.set_config_response(sub_instance_id, "ohi_config: v2");
 
     retry(60, Duration::from_secs(1), || {
@@ -715,7 +715,7 @@ ohi_binary:
     let mtime = |path: &Path| metadata(path).unwrap().modified().unwrap();
 
     // Update: switch the binary to v2 while v1 is running.
-    let sub_instance_id = get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+    let sub_instance_id = get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
     opamp_server.set_config_response(
         sub_instance_id,
         format!("ohi_binary: '{}'", v2_source.display()),

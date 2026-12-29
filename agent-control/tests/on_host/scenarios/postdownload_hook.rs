@@ -66,7 +66,7 @@ agents:
     opamp_server.set_config_response(ac_instance_id, agents);
 
     let sleep_instance_id =
-        get_instance_id(&AgentID::try_from(AGENT_ID).unwrap(), dirs.base_paths());
+        get_instance_id(&AGENT_ID.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     (agent_control, sleep_instance_id)
 }

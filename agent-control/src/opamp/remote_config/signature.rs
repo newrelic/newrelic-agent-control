@@ -134,7 +134,10 @@ impl TryFrom<RawSignatureData> for SignatureData {
         Ok(Self {
             signature: s.signature,
             key_id: s.key_id,
-            signing_algorithm: SigningAlgorithm::try_from(s.signing_algorithm.as_str())
+            signing_algorithm: s
+                .signing_algorithm
+                .as_str()
+                .parse::<SigningAlgorithm>()
                 .map_err(|e| SignatureError::InvalidData(e.to_string()))?,
         })
     }
@@ -222,7 +225,7 @@ pub mod tests {
     impl SignatureData {
         pub fn new(signature: &str, signing_algorithm: &str, key_id: &str) -> Self {
             Self {
-                signing_algorithm: signing_algorithm.try_into().unwrap(),
+                signing_algorithm: signing_algorithm.parse().unwrap(),
                 signature: signature.to_string(),
                 key_id: key_id.to_string(),
             }

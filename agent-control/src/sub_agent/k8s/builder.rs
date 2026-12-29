@@ -218,8 +218,10 @@ pub mod tests {
     #[test]
     fn test_k8s_agent_build_success() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from(TEST_AGENT_ID).unwrap(),
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
+            TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+            "newrelic/com.newrelic.infrastructure:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ));
 
         let (opamp_builder, instance_id_getter) =
@@ -261,8 +263,10 @@ pub mod tests {
     #[test]
     fn test_k8s_agent_error_building_opamp() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from(TEST_AGENT_ID).unwrap(),
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
+            TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+            "newrelic/com.newrelic.infrastructure:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ));
 
         let (opamp_builder, instance_id_getter) =
@@ -308,8 +312,10 @@ pub mod tests {
     #[test]
     fn supervisor_build_ok() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from(TEST_AGENT_ID).unwrap(),
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
+            TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+            "newrelic/com.newrelic.infrastructure:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ));
 
         let rendered_agent = RenderedAgent::new(
@@ -328,8 +334,10 @@ pub mod tests {
     #[test]
     fn supervisor_build_fails_for_invalid_k8s_object_kind() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from(TEST_AGENT_ID).unwrap(),
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
+            TEST_AGENT_ID.parse::<AgentID>().unwrap(),
+            "newrelic/com.newrelic.infrastructure:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ));
 
         let rendered_agent = RenderedAgent::new(

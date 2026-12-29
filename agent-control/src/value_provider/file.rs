@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::str::FromStr;
 use thiserror::Error;
 
 use crate::value_provider::ValueProvider;
@@ -18,7 +19,7 @@ impl ValueProvider for FileProvider {
     type Error = std::io::Error;
 
     fn get_value(&self, path: &str) -> Result<String, Self::Error> {
-        let FilePath { path: file_path } = FilePath::try_from(path)?;
+        let FilePath { path: file_path } = path.parse::<FilePath>()?;
         fs::read_to_string(&file_path).map(|content| content.trim().to_string())
     }
 }
@@ -30,10 +31,10 @@ pub struct FilePath {
 }
 
 /// Converts a raw string path into a [FilePath].
-impl TryFrom<&str> for FilePath {
-    type Error = std::io::Error;
+impl FromStr for FilePath {
+    type Err = std::io::Error;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.trim().is_empty() {
             return Err(std::io::Error::other("value path cannot be empty"));
         }

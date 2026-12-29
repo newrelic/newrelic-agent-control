@@ -38,7 +38,7 @@ fn test_attributes() {
     let dirs = TempBasePaths::default();
 
     let agent_type = OnHostCustomAgentTypeBuilder::empty().write(dirs.local_dir());
-    let agent_type_id = AgentTypeID::try_from(agent_type.as_str()).unwrap();
+    let agent_type_id = agent_type.as_str().parse::<AgentTypeID>().unwrap();
 
     OnHostAgentControlConfigBuilder::new(opamp_server.endpoint(), opamp_server.jwks_endpoint())
         .with_agent(agent_id, agent_type)
@@ -50,7 +50,7 @@ fn test_attributes() {
     let ac_instance_id = get_instance_id(&AgentID::AgentControl, dirs.base_paths());
 
     let test_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     let expected_identifying_attributes = convert_to_vec_key_value(Vec::from([
         (
@@ -217,7 +217,7 @@ agents:
     });
 
     let sleep_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     let expected_identifying_attributes = convert_to_vec_key_value(Vec::from([
         (

@@ -143,7 +143,9 @@ fn agent_type_and_oci_config(
 #[ignore = "needs oci registry (use *with_oci_registry suffix)"]
 fn test_remote_registry_resolves_signed_agent_type_with_oci_registry() {
     let signer = OCISigner::start(tokio_runtime().handle().clone());
-    let id = AgentTypeID::try_from("example/some.agent.type:0.0.123").unwrap();
+    let id = "example/some.agent.type:0.0.123"
+        .parse::<AgentTypeID>()
+        .unwrap();
     let reference = push_agent_type(
         Some(&signer),
         "some.agent.type",
@@ -166,7 +168,9 @@ fn test_remote_registry_resolves_signed_agent_type_with_oci_registry() {
 #[ignore = "needs oci registry (use *with_oci_registry suffix)"]
 fn test_remote_registry_rejects_unsigned_agent_type_when_verification_enabled_with_oci_registry() {
     let signer = OCISigner::start(tokio_runtime().handle().clone());
-    let id = AgentTypeID::try_from("example/some.agent.type:0.0.124").unwrap();
+    let id = "example/some.agent.type:0.0.124"
+        .parse::<AgentTypeID>()
+        .unwrap();
     // Pushed without signing while verification is enabled below.
     let reference = push_agent_type(
         None,
@@ -202,7 +206,9 @@ fn test_remote_registry_errors_on_missing_agent_type_with_oci_registry() {
         Url::parse(&signer.jwks_url().to_string()).unwrap(),
     );
 
-    let missing = AgentTypeID::try_from("example/another.agent.type:9.9.9").unwrap();
+    let missing = "example/another.agent.type:9.9.9"
+        .parse::<AgentTypeID>()
+        .unwrap();
     assert_matches!(
         registry.get(&missing),
         Err(AgentTypeRegistryError::Remote(_))
@@ -214,8 +220,10 @@ fn test_remote_registry_errors_on_missing_agent_type_with_oci_registry() {
 fn test_build_agent_type_registry_resolves_embedded_and_caches_remote_with_oci_registry() {
     let signer = OCISigner::start(tokio_runtime().handle().clone());
 
-    let embedded_id = AgentTypeID::try_from(EMBEDDED_AGENT_TYPE_ID).unwrap();
-    let remote_id = AgentTypeID::try_from("example/some.agent.type:0.0.126").unwrap();
+    let embedded_id = EMBEDDED_AGENT_TYPE_ID.parse::<AgentTypeID>().unwrap();
+    let remote_id = "example/some.agent.type:0.0.126"
+        .parse::<AgentTypeID>()
+        .unwrap();
     let tag = "kubernetes-some.agent.type-0.0.126";
 
     let reference = push_agent_type(Some(&signer), "some.agent.type", "0.0.126", "first", tag);
