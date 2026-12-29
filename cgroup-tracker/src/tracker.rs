@@ -435,7 +435,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn name(value: &str) -> CgroupName {
-        CgroupName::try_from(value).unwrap()
+        value.parse().unwrap()
     }
 
     fn tracker() -> (TempDir, CgroupTracker) {

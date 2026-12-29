@@ -30,6 +30,7 @@
 
 use crate::error::InvalidCgroupName;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 /// Directory, relative to the tracker base, holding every cgroup created by the tracker.
 pub(crate) const CGROUP_ROOT: &str = "_nr-ac";
@@ -79,7 +80,7 @@ impl CgroupName {
         if pid.starts_with('0') || !pid.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        Some((Self::try_from(name).ok()?, pid.parse().ok()?))
+        Some((name.parse().ok()?, pid.parse().ok()?))
     }
 }
 
@@ -104,10 +105,10 @@ impl TryFrom<String> for CgroupName {
     }
 }
 
-impl TryFrom<&str> for CgroupName {
-    type Error = InvalidCgroupName;
+impl FromStr for CgroupName {
+    type Err = InvalidCgroupName;
 
-    fn try_from(name: &str) -> Result<Self, Self::Error> {
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::try_from(name.to_string())
     }
 }
@@ -141,7 +142,7 @@ mod tests {
     #[case::v1_tasks("tasks", "_nr-ac/tasks_42")]
     #[case::v1_notify("notify_on_release", "_nr-ac/notify_on_release_42")]
     fn valid_names(#[case] name: &str, #[case] expected: &str) {
-        let name = CgroupName::try_from(name).unwrap();
+        let name = name.parse::<CgroupName>().unwrap();
         assert_eq!(name.relative_path(42), PathBuf::from(expected));
         assert_eq!(name.to_string(), name.as_ref());
     }
@@ -159,7 +160,7 @@ mod tests {
     #[case::nul("a\0b")]
     #[case::too_long_for_a_pid(&"a".repeat(CgroupName::MAX_LEN + 1))]
     fn invalid_names(#[case] name: &str) {
-        assert_matches!(CgroupName::try_from(name), Err(InvalidCgroupName { .. }));
+        assert_matches!(name.parse::<CgroupName>(), Err(InvalidCgroupName { .. }));
     }
 
     #[rstest]
@@ -167,7 +168,7 @@ mod tests {
     #[case::many_digits(4194304, "agent_exec_4194304")]
     #[case::max(u32::MAX, "agent_exec_4294967295")]
     fn dir_name_appends_the_pid(#[case] pid: u32, #[case] expected: &str) {
-        let name = CgroupName::try_from("agent_exec").unwrap();
+        let name = "agent_exec".parse::<CgroupName>().unwrap();
 
         let dir_name = name.dir_name(pid);
 
@@ -179,7 +180,7 @@ mod tests {
     #[case::one_digit(7)]
     #[case::max(u32::MAX)]
     fn dir_name_prefix_followed_by_a_pid_parses_back(#[case] pid: u32) {
-        let name = CgroupName::try_from("agent_exec").unwrap();
+        let name = "agent_exec".parse::<CgroupName>().unwrap();
 
         let prefix = name.dir_name_prefix();
         let dir_name = format!("{prefix}{pid}");
@@ -219,7 +220,7 @@ mod tests {
     fn parse_dir_name_keeps_separators_in_the_name() {
         assert_eq!(
             CgroupName::parse_dir_name("_a__b_12"),
-            Some((CgroupName::try_from("_a__b").unwrap(), 12))
+            Some(("_a__b".parse::<CgroupName>().unwrap(), 12))
         );
     }
 }
