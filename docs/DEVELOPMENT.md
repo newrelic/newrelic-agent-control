@@ -150,13 +150,11 @@ What happens to the processes when Agent Control stops:
 
 Limitations while this is experimental:
 
-- On Windows a new Agent Control instance does not adopt the processes left running: when it starts an executable, it
-  terminates the processes left in its Job Objects and starts new ones. Each start of an executable gets a Job Object
-  of its own, named after the pid of its process, so an executable can have several. On Linux it adopts them, see the
-  cgroups below.
-- On Windows, a Job Object left behind keeps its name until it is removed and no handle to it is left, or the host
-  reboots. Agent Control removes it when its executable is started again or its sub-agent is stopped, or when the
-  sub-agent no longer declares the executable or is no longer configured, see below.
+- On Windows the flag keeps the processes of each executable in a permanent Job Object of its own, named after the pid
+  of its main process. A Job Object keeps its name until it is removed and no handle to it is left, or the host
+  reboots. Agent Control removes it, with everything left in it, when the executable ends, is restarted or its
+  sub-agent is stopped, but not when Agent Control exits. It also removes the ones of executables the sub-agent no
+  longer declares or of sub-agents no longer configured, see below.
 - On Windows, the flag assumes Agent Control runs as the installed service. If it is started inside a Job Object, e.g.
   by a remote shell, a scheduled task or a CI runner, an instance started later from a different one cannot open the
   Job Objects left behind: it skips them with a warning, so their processes keep running next to the new ones.
@@ -169,12 +167,16 @@ Limitations while this is experimental:
 - At startup, Agent Control also removes what the flag left behind for agents that are no longer in the configuration
   (the cgroups on Linux, the Job Objects on Windows). When it starts the executables of a sub-agent, it removes the
   groups left for executables that sub-agent no longer declares, whether they hold processes or not.
-- When a new Agent Control instance starts an executable whose cgroup still has its main process (the member the
-  cgroup is named after, still leading its own process group), it adopts that process instead of starting another: it
-  is supervised and stopped like any other. It is not a child of the new instance, so its exit status is unknown and
-  its exit is handled as a failure (unhealthy report and restart policy). A cgroup whose main process is gone is
-  killed with whatever is left in it, and the executable is started from scratch. If several cgroups of the
-  executable are left, they are all killed and the executable is started from scratch.
+- When a new Agent Control instance starts an executable whose cgroup or Job Object still has its main process (the
+  process it is named after, still in it and, on Linux, still leading its own process group), it adopts that process
+  instead of starting another: it is supervised and stopped like any other. On Linux it is not a child of the new
+  instance, so its exit status is unknown and its exit is handled as a failure (unhealthy report and restart policy).
+  On Windows its exit status is known. A cgroup or Job Object whose main process is gone is killed with whatever is
+  left in it, and the executable is started from scratch. If several of them are left for the executable, they are all
+  killed and the executable is started from scratch.
+- On Windows, if the main process exits while Agent Control is stopped and a process left in its Job Object starts
+  another one that gets the same pid, a new Agent Control adopts that process as the main one. Linux rules out most of
+  these cases, as the main process must also lead its own process group.
 - An adopted process keeps the definition it was started with: if the executable (binary, arguments or environment)
   changes while Agent Control is stopped, the new definition takes effect when the process restarts.
 
@@ -444,8 +446,8 @@ cargo nextest run -p job-object --all-targets --run-ignored only _without_privil
 
 The tests of what happens to the processes of the sub-agents when Agent Control stops and starts again, behind the
 experimental flag, are ignored, so the other targets leave them out. On Unix they need a cgroup delegated to the test
-binary, as systemd owns the rest of the hierarchy, and the adoption of the processes a previous run left is implemented
-for Linux only. Run them with the test binary wrapped in a delegated scope, for example:
+binary, as systemd owns the rest of the hierarchy. Run them with the test binary wrapped in a delegated scope, for
+example:
 
 ```sh
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo systemd-run --scope --quiet --collect -p Delegate=yes --" \

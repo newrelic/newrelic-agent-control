@@ -64,7 +64,7 @@ pub struct PermanentJobObject {
 
 impl PermanentJobObject {
     /// Starts `command` and creates the JobObject it runs in, named after `job_name_prefix` and the
-    /// pid of the process, see [JobName::with_pid] and [PermanentJobObject::new]. Processes it
+    /// pid of the process, see [JobName::new] and [PermanentJobObject::new]. Processes it
     /// creates join the job too.
     ///
     /// The process is created suspended, so its pid is known before the job is created. Then the
@@ -84,7 +84,7 @@ impl PermanentJobObject {
         command: &mut Command,
     ) -> Result<(Self, Child), JobObjectError> {
         let mut child = spawn_suspended(command)?;
-        let name = JobName::with_pid(job_name_prefix, child.id());
+        let name = JobName::new(job_name_prefix, child.id());
         let job = match Self::new(&name) {
             Ok(job) => job,
             Err(err) => {
@@ -204,6 +204,11 @@ impl PermanentJobObject {
         }
     }
 
+    /// Pid of the process the job was created for, the one it is named after. It may have exited.
+    pub fn pid(&self) -> u32 {
+        self.name.pid()
+    }
+
     /// Blocks new processes, terminates the ones in the job, then makes it temporary, so its name
     /// goes away once no handle to it is left. It is made temporary last: if a step fails, the job
     /// keeps its name and can still be found and removed. See [PermanentJobObject::open] for the
@@ -264,6 +269,7 @@ fn check_job_status(status: NTSTATUS) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege};
+    use job_name::tests::fake_pid;
     use nt::tests::{NtMakePermanentObject, with_create_temporary_attributes};
     use rstest::rstest;
     use security::descriptor_from_sddl;
@@ -482,7 +488,9 @@ mod tests {
                 |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'),
                 "_",
             );
-        JobName::try_from(format!("test-{test}-{}", std::process::id())).unwrap()
+        let prefix =
+            JobNamePrefix::try_from(format!("test-{test}-{}", std::process::id())).unwrap();
+        JobName::new(&prefix, fake_pid())
     }
 
     /// Owner and DACL of the job, as SDDL.

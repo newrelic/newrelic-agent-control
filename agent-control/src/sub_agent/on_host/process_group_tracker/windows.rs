@@ -54,9 +54,10 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     }
 
     /// The temporary Job Objects cannot be found again, so only the permanent ones are returned.
-    /// Their names end with the pid of their process, so an executable started more than once
-    /// can have several. Only the jobs whose prefix `filter` accepts are opened. A job that cannot
-    /// be opened, e.g. because it was not created by this account, is skipped.
+    /// Their names end with the pid of their process, so one executable can have several when the
+    /// job of an earlier start could not be removed. Only the jobs whose prefix `filter` accepts
+    /// are opened. A job that cannot be opened, e.g. because it was not created by this account, is
+    /// skipped.
     fn filter_tracked_groups(
         &self,
         filter: impl Fn(&GroupPrefix) -> bool,
@@ -68,9 +69,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 Ok(names
                     .into_iter()
                     .filter_map(|name| {
-                        let (job_name_prefix, _) = name.prefix_and_pid()?;
-                        let prefix =
-                            GroupPrefix::parse(job_name_prefix.as_ref()).filter(&filter)?;
+                        let prefix = GroupPrefix::parse(name.prefix().as_ref()).filter(&filter)?;
                         let opened = PermanentJobObject::open_with_every_access(&name);
                         let job = match opened {
                             Ok(Some(job)) => job,
@@ -78,7 +77,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                             Ok(None) => return None,
                             Err(err) => {
                                 warn!(
-                                    job_name = name.as_ref(),
+                                    job_name = %name,
                                     "Skipping a Job Object that cannot be opened: {err}"
                                 );
                                 return None;
@@ -132,9 +131,18 @@ impl TrackedProcessGroup for JobObjectProcessGroup {
         }
     }
 
-    /// Job Objects are never adopted.
+    /// The main process, the one the job is named after, while it is still in the job. A process
+    /// of the job that got the same pid after the main one exited is taken for it. Temporary jobs
+    /// cannot be found again, so there is never one left to adopt.
     fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError> {
-        Ok(None)
+        match &self.job {
+            Job::Temporary(_) => Ok(None),
+            Job::Permanent(job) => {
+                let pid = ProcessId::try_from(job.pid()).map_err(ProcessGroupTrackerError::new)?;
+                let members = job.process_ids().map_err(ProcessGroupTrackerError::new)?;
+                Ok(members.contains(&u32::from(pid)).then_some(pid))
+            }
+        }
     }
 }
 
@@ -144,6 +152,7 @@ mod tests {
     use crate::agent_control::agent_id::AGENT_ID_MAX_LENGTH;
     use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::ExecId;
+    use crate::sub_agent::on_host::process_group_tracker::tests::process_id;
     use crate::utils::retry::retry;
     use job_object::JobHandle;
     use rstest::rstest;
@@ -286,20 +295,92 @@ mod tests {
     #[test]
     #[ignore = "requires SeCreatePermanentPrivilege"]
     fn permanent_tracker_lists_the_job_it_spawned_into_as_root() {
-        job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
-            .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
-        let prefix = GroupPrefix::new(
-            &AgentID::try_from("gc-spawned").unwrap(),
-            &ExecId::try_from("exec").unwrap(),
-        );
+        enable_create_permanent_privilege();
+        let prefix = permanent_prefix("gc-spawned");
         let (group, mut child) = WindowsProcessGroupTracker::Permanent
             .spawn_in_new_group(&prefix, exit_0())
             .unwrap();
         child.wait().unwrap();
-        let listed = tracked_agent_ids().contains(&"gc-spawned".to_string());
+        let listed = tracked_agent_ids().contains(&prefix.agent_id().to_string());
         group.kill_and_remove().unwrap();
 
         assert!(listed);
+    }
+
+    fn enable_create_permanent_privilege() {
+        job_object::enable_privilege(job_object::SE_CREATE_PERMANENT_PRIVILEGE)
+            .expect("run the test as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM");
+    }
+
+    /// Permanent jobs are shared by the whole host and outlive a failed run, so each test names its
+    /// own after `agent_id` and the id of the test process.
+    fn permanent_prefix(agent_id: &str) -> GroupPrefix {
+        GroupPrefix::new(
+            &AgentID::try_from(format!("{agent_id}-{}", std::process::id())).unwrap(),
+            &ExecId::try_from("exec").unwrap(),
+        )
+    }
+
+    /// The group of `prefix` as the next Agent Control run finds it, by the name of its job.
+    fn find_permanent_group(prefix: &GroupPrefix) -> JobObjectProcessGroup {
+        let mut groups = WindowsProcessGroupTracker::Permanent
+            .filter_tracked_groups(|tracked| tracked == prefix)
+            .unwrap();
+        assert_eq!(groups.len(), 1, "expected a single group of {prefix}");
+        groups.remove(0)
+    }
+
+    fn long_running() -> Command {
+        let mut command = Command::new("ping");
+        command.args(["-n", &PING_COUNT.to_string(), "127.0.0.1"]);
+        command
+    }
+
+    #[test]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
+    fn permanent_group_adopts_its_running_process_as_root() {
+        enable_create_permanent_privilege();
+        let prefix = permanent_prefix("adopt-running");
+        let (spawned, mut child) = WindowsProcessGroupTracker::Permanent
+            .spawn_in_new_group(&prefix, long_running())
+            .unwrap();
+        // The run that spawned it exits, leaving the job behind.
+        drop(spawned);
+
+        let group = find_permanent_group(&prefix);
+        let adopted = group.running_main_pid().unwrap();
+        group.kill_and_remove().unwrap();
+        let _ = child.wait();
+
+        assert_eq!(adopted, Some(process_id(child.id())));
+    }
+
+    #[test]
+    #[ignore = "requires SeCreatePermanentPrivilege"]
+    fn permanent_group_does_not_adopt_a_descendant_left_by_its_process_as_root() {
+        enable_create_permanent_privilege();
+        let prefix = permanent_prefix("adopt-descendant");
+        let leave_a_descendant = format!(
+            "Start-Process -FilePath 'ping.exe' -ArgumentList '-n','{PING_COUNT}','127.0.0.1' \
+             -WindowStyle Hidden"
+        );
+        let (spawned, mut root) = WindowsProcessGroupTracker::Permanent
+            .spawn_in_new_group(&prefix, powershell(leave_a_descendant))
+            .unwrap();
+        root.wait().unwrap();
+        // A process that exited is still listed in its job for a moment after a wait on it returns.
+        wait_until("the root to leave its job", || {
+            !spawned.job().process_ids().unwrap().contains(&root.id())
+        });
+        // `Start-Process` returns once the descendant is created, so it is in the job by now.
+        assert!(!spawned.job().process_ids().unwrap().is_empty());
+        drop(spawned);
+
+        let group = find_permanent_group(&prefix);
+        let adopted = group.running_main_pid().unwrap();
+        group.kill_and_remove().unwrap();
+
+        assert_eq!(adopted, None);
     }
 
     #[rstest]

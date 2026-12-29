@@ -296,11 +296,7 @@ fn a_job_named_after_the_pid_of_its_process_is_found_by_name_with_privilege() {
     )
     .unwrap();
     let _cleanup = Processes::of_child(&process);
-    let name = TestJobName::with_suffix(&format!("pid-{}", process.id()));
-    assert!(
-        name.to_string()
-            .ends_with(&format!("-pid-{}", process.id()))
-    );
+    let name = TestJobName::with_pid(&unique_job_name_prefix(), process.id());
 
     let job = PermanentJobObject::new(&name).unwrap();
     job.assign_process(&process).unwrap();
@@ -310,6 +306,7 @@ fn a_job_named_after_the_pid_of_its_process_is_found_by_name_with_privilege() {
     let reopened = PermanentJobObject::open(&name, REMOVE_ACCESS)
         .unwrap()
         .expect("the job should keep its name");
+    assert_eq!(reopened.pid(), process.id());
     assert_eq!(reopened.process_ids().unwrap(), vec![process.id()]);
     assert!(is_listed(&name));
 
@@ -377,7 +374,7 @@ fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
 /// The `Global\` alias of the NT path of `name`, for the Win32 functions that create the other
 /// kinds of objects squatting a name.
 fn win32_name(name: &JobName) -> HSTRING {
-    HSTRING::from(format!(r"Global\_nr-ac\{}", name.as_ref()))
+    HSTRING::from(format!(r"Global\_nr-ac\{name}"))
 }
 
 fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {

@@ -39,7 +39,7 @@ struct DirectoryEntry {
 /// `SYSTEM` have access to it. If it does not exist yet, neither does any job, so the list is
 /// empty. Like [crate::PermanentJobObject::new], it fails if the directory was not created by the
 /// account running this process. Entries that are not jobs, or whose name is not a valid
-/// [JobName], are skipped.
+/// [JobName], `<prefix>_<pid>`, are skipped.
 pub fn list_job_names() -> Result<Vec<JobName>, JobObjectError> {
     list_job_names_at(&directory::directory_path(), INITIAL_BUFFER_BYTES)
 }
@@ -130,7 +130,8 @@ fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
 mod tests {
     use super::*;
     use crate::permanent::directory::tests::TestDirectory;
-    use crate::permanent::job_name::NAMESPACE;
+    use crate::permanent::job_name::tests::fake_pid;
+    use crate::permanent::job_name::{JobNamePrefix, NAMESPACE};
     use crate::permanent::security::permanent_object_descriptor;
     use crate::permanent::tests::create_new_named_temporary_job_object;
     use rstest::rstest;
@@ -157,14 +158,13 @@ mod tests {
         #[case] initial_buffer_bytes: NonZeroUsize,
     ) {
         let path = TestDirectory::new();
-        let leaf = "test-list";
-        let name = JobName::try_from(leaf).unwrap();
+        let name = JobName::new(&JobNamePrefix::try_from("test-list").unwrap(), fake_pid());
         directory::open_or_create(&path).unwrap();
         assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
 
         // A temporary named job lives as long as its handle, which is enough to be listed.
         let descriptor = permanent_object_descriptor().unwrap();
-        let job = create_new_named_temporary_job_object(&format!(r"{}\{leaf}", *path), &descriptor)
+        let job = create_new_named_temporary_job_object(&format!(r"{}\{name}", *path), &descriptor)
             .unwrap();
         assert_eq!(
             list_job_names_at(&path, initial_buffer_bytes).unwrap(),
@@ -186,18 +186,21 @@ mod tests {
                 .unwrap()
         };
 
-        let _job = job_at("valid-job");
+        let valid = JobName::new(&JobNamePrefix::try_from("valid-job").unwrap(), fake_pid());
+        let _valid_job = job_at(&valid.to_string());
         // Valid name, but not a job. There is no Win32 way to create an event by NT path, so it
         // uses the `Global\` alias of the namespace.
-        let event_name = format!(r"{}\valid-event", path.replacen(NAMESPACE, "Global", 1));
+        let event_name = JobName::new(&JobNamePrefix::try_from("valid-event").unwrap(), fake_pid());
+        let event_path = format!(r"{}\{event_name}", path.replacen(NAMESPACE, "Global", 1));
         // Safety: the handle is just created and owned here.
         let _event = unsafe {
-            Owned::new(CreateEventW(None, true, false, &HSTRING::from(event_name)).unwrap())
+            Owned::new(CreateEventW(None, true, false, &HSTRING::from(event_path)).unwrap())
         };
-        // A job, but its name is not a valid `JobName`.
+        // Jobs, but their names are not valid `JobName`s.
         let _invalid = job_at("invalid name.");
+        let _without_pid = job_at("job-without-pid");
 
         let names = list_job_names_at(&path, INITIAL_BUFFER_BYTES).unwrap();
-        assert_eq!(names, vec![JobName::try_from("valid-job").unwrap()]);
+        assert_eq!(names, vec![valid]);
     }
 }

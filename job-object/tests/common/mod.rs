@@ -141,8 +141,7 @@ impl Drop for Processes {
     }
 }
 
-/// Name of a permanent job private to a single test: `tag` must be unique among the tests, and
-/// the pid tells test processes apart.
+/// Name of a permanent job private to a single test, see [unique_job_name].
 ///
 /// Creating permanent jobs needs `SeCreatePermanentPrivilege`, so it is enabled first. On drop,
 /// the job still holding the name is removed, so a failing test leaves neither processes nor
@@ -151,28 +150,22 @@ pub struct TestJobName(JobName);
 
 impl TestJobName {
     pub fn new() -> Self {
-        Self::with_suffix("")
-    }
-
-    /// Like [TestJobName::new], with `suffix` added to the name, e.g. the pid of a process.
-    pub fn with_suffix(suffix: &str) -> Self {
         enable_permanent_privilege();
-        Self(unique_job_name_with(suffix))
+        Self(unique_job_name())
     }
 
     /// The name [PermanentJobObject::new_with_spawned_process] gives the job of the process `pid`
     /// it started with `prefix`, see [unique_job_name_prefix].
     pub fn with_pid(prefix: &JobNamePrefix, pid: u32) -> Self {
-        Self(JobName::with_pid(prefix, pid))
+        Self(JobName::new(prefix, pid))
     }
 }
 
-/// Prefix unique to each call, like [unique_job_name], for the jobs that
-/// [PermanentJobObject::new_with_spawned_process] names after the pid of their process. Wrap the
-/// resulting name in [TestJobName::with_pid] to remove the job on drop.
+/// Prefix unique to each call, like [unique_job_name], for the jobs named after the pid of a real
+/// process. Wrap the resulting name in [TestJobName::with_pid] to remove the job on drop.
 pub fn unique_job_name_prefix() -> JobNamePrefix {
     enable_permanent_privilege();
-    JobNamePrefix::try_from(unique_job_name().as_ref()).unwrap()
+    unique_prefix()
 }
 
 fn enable_permanent_privilege() {
@@ -198,14 +191,20 @@ impl Drop for TestJobName {
 }
 
 /// Job name unique to each call, to the running test, or the case of a parametrized test, and to
-/// this test process. It is built from the name of the test thread, which libtest sets to the test
-/// path, and a counter, so a test can ask for several.
+/// this test process, named after [fake_pid].
 pub fn unique_job_name() -> JobName {
-    unique_job_name_with("")
+    JobName::new(&unique_prefix(), fake_pid())
 }
 
-/// Like [unique_job_name], with `extra` added to the name.
-pub fn unique_job_name_with(extra: &str) -> JobName {
+/// Pid for the name of a test job, when the test needs just a name and no process: like the jobs
+/// of Agent Control, every job is named after a pid.
+fn fake_pid() -> u32 {
+    42
+}
+
+/// Built from the name of the test thread, which libtest sets to the test path, a counter, so a
+/// test can ask for several, and the id of this test process.
+fn unique_prefix() -> JobNamePrefix {
     let thread = std::thread::current();
     let test = thread
         .name()
@@ -218,10 +217,9 @@ pub fn unique_job_name_with(extra: &str) -> JobName {
     // Counter needed because more than one job can created from the same test
     static CALLS: AtomicU32 = AtomicU32::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    JobName::try_from(format!(
-        "integration-test-{test}-{call}-{}{}{extra}",
-        std::process::id(),
-        if extra.is_empty() { "" } else { "-" }
+    JobNamePrefix::try_from(format!(
+        "integration-test-{test}-{call}-{}",
+        std::process::id()
     ))
     .unwrap()
 }
