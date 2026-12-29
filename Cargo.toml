@@ -32,7 +32,7 @@ tracing = "0.1.45"
 regex = "1.13.2"
 mockall = "0.15.0"
 clap = "4.6.10"
-flate2 = "1.1.11"
+flate2 = "1.2.0"
 tar = "0.4.47"
 nix = "0.32.0"
 tracing-subscriber = { version = "0.3.24", features = ["json"] }
