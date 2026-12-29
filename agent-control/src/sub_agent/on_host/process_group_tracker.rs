@@ -506,12 +506,6 @@ pub mod tests {
         );
     }
 
-    fn kill_stale(tracker: &CountingProcessGroupTracker, ids: &[&str], hash: &ConfigHash) {
-        let ids: Vec<ExecId> = ids.iter().map(|id| exec(id)).collect();
-        let ids: Vec<&ExecId> = ids.iter().collect();
-        kill_stale_groups(tracker, &agent("agent-a"), hash, &ids).unwrap();
-    }
-
     #[test]
     fn kills_only_the_groups_of_the_agent_whose_executable_is_not_current() {
         let hash = ConfigHash::test_default();
@@ -521,7 +515,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-b"), &exec("old"), &hash),
         ]);
 
-        kill_stale(&tracker, &["new"], &hash);
+        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[&exec("new")]).unwrap();
 
         assert_eq!(
             tracker.killed_groups(),
@@ -538,7 +532,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-b"), &exec("one"), &old),
         ]);
 
-        kill_stale(&tracker, &["one"], &new);
+        kill_stale_groups(&tracker, &agent("agent-a"), &new, &[&exec("one")]).unwrap();
 
         assert_eq!(
             tracker.killed_groups(),
@@ -554,7 +548,13 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
         ]);
 
-        kill_stale(&tracker, &["one", "two"], &hash);
+        kill_stale_groups(
+            &tracker,
+            &agent("agent-a"),
+            &hash,
+            &[&exec("one"), &exec("two")],
+        )
+        .unwrap();
 
         assert_eq!(tracker.kills(), 0);
     }
@@ -567,7 +567,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
         ]);
 
-        kill_stale(&tracker, &[], &hash);
+        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[]).unwrap();
 
         assert_eq!(tracker.kills(), 2);
     }
@@ -581,7 +581,7 @@ pub mod tests {
         ]);
         tracker.fail_kills();
 
-        kill_stale(&tracker, &[], &hash);
+        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[]).unwrap();
 
         assert_eq!(tracker.kills(), 2);
     }
