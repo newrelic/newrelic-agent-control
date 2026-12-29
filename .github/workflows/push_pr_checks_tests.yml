@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: shellcheck@0.12.0
 
@@ -144,7 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-shear@1.14.1
 
@@ -382,7 +382,7 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
+      - uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: binary-size
           message: ${{ needs.binary-size-report.outputs.binary-size-report }}
@@ -424,7 +424,7 @@ jobs:
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -445,7 +445,7 @@ jobs:
         if: ${{ matrix.os == 'ubuntu-latest' }}
         run: bash build/package/preremove_test.sh
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -497,7 +497,7 @@ jobs:
           restore-strategy: 'nearest'
           save-cache: false
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -534,7 +534,7 @@ jobs:
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -671,7 +671,7 @@ jobs:
           restore-strategy: ${{ github.ref == 'refs/heads/main' && 'exact' || 'nearest' }}
           save-cache: true
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -701,7 +701,7 @@ jobs:
           restore-strategy: 'nearest'
           save-cache: false
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
@@ -766,7 +766,7 @@ jobs:
 
       - uses: ./.github/actions/setup-zigbuild
 
-      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-nextest@0.9.154
 
