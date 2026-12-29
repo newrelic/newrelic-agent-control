@@ -102,19 +102,24 @@ impl GroupPrefix {
         self.config_hash.as_ref()
     }
 
-    /// Parses a prefix written as [fmt::Display] writes it, `<agent_id>_<exec_id>_<config_hash>`.
-    /// Neither the ids nor the hash contain `_`, so it splits the prefix in three. A string that
-    /// does not follow that format is not one of ours.
+    /// Parses a prefix written as [fmt::Display] writes it, `<agent_id>_<exec_id>` for a
+    /// short-lived process and `<agent_id>_<exec_id>_<config_hash>` otherwise. Neither the ids nor
+    /// the hash contain `_`, so it splits the prefix on it. A string that does not follow that
+    /// format is not one of ours.
     fn parse(prefix: &str) -> Option<Self> {
         let mut parts = prefix.split('_');
-        let (agent_id, exec_id, config_hash) = (parts.next()?, parts.next()?, parts.next()?);
+        let (agent_id, exec_id) = (parts.next()?, parts.next()?);
+        let config_hash = match parts.next() {
+            Some(hash) => Some(ConfigHash::try_from(hash).ok()?),
+            None => None,
+        };
         if parts.next().is_some() {
             return None;
         }
         Some(Self {
             agent_id: AgentID::try_from(agent_id).ok()?,
             exec_id: ExecId::try_from(exec_id).ok()?,
-            config_hash: Some(ConfigHash::try_from(config_hash).ok()?),
+            config_hash,
         })
     }
 }
@@ -475,12 +480,18 @@ pub mod tests {
     }
 
     #[test]
+    fn a_short_lived_group_name_round_trips_to_the_same_group_prefix() {
+        let prefix = GroupPrefix::new_short_lived(&agent("agent-a"), &exec("exec-1"));
+
+        assert_eq!(GroupPrefix::parse(&prefix.to_string()), Some(prefix));
+    }
+
+    #[test]
     fn names_that_are_not_ours_are_not_parsed() {
         assert_eq!(GroupPrefix::parse("noseparator"), None);
         assert_eq!(GroupPrefix::parse("agent-a_"), None);
         assert_eq!(GroupPrefix::parse("_exec"), None);
         assert_eq!(GroupPrefix::parse("agent-a_Not-Valid"), None);
-        assert_eq!(GroupPrefix::parse("agent-a_exec-1"), None);
         assert_eq!(GroupPrefix::parse("agent-a_exec-1_not-a-hash"), None);
         let hash = ConfigHash::test_default();
         assert_eq!(

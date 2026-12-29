@@ -220,7 +220,7 @@ mod tests {
     #[rstest]
     #[case::every_agent(&["agent-a_exec-1_HASH_1", "agent-a_exec-2_HASH_2", "agent-b_exec-1_HASH_3"], &["agent-a", "agent-a", "agent-b"])]
     #[case::invalid_executable_id(&["agent-a_my_exec_HASH_1"], &[])]
-    #[case::without_hash(&["agent-a_exec_1"], &[])]
+    #[case::short_lived_without_hash(&["agent-a_exec_1"], &["agent-a"])]
     #[case::without_pid(&["agent-a_exec_HASH"], &[])]
     #[case::without_separator(&["agentexec_HASH_1"], &[])]
     #[case::empty_agent(&["_exec_HASH_1"], &[])]
