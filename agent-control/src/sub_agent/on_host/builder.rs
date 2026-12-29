@@ -200,6 +200,7 @@ where
             filesystem: on_host.filesystem,
             shared_filesystem: on_host.shared_filesystem,
             process_group_tracker: self.process_group_tracker.clone(),
+            config_hash: rendered_agent.config_hash().clone(),
             detach_on_stop: self.detach_on_stop,
         })
     }
