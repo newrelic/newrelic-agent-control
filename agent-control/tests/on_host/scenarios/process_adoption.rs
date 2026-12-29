@@ -318,7 +318,7 @@ impl Drop for Scenario {
             if let Ok(tracker) = CgroupTracker::detect()
                 && let Ok(cgroups) = tracker.list()
             {
-                // The name of the cgroups holds the hash of the config, which scenarios change.
+                // The name of the cgroups holds the hash of the config, which changes depending on the scenario.
                 let prefixes: Vec<String> = self
                     .exec_ids
                     .iter()
