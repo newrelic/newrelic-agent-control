@@ -15,8 +15,8 @@ use wrapper_with_default::WrapperWithDefault;
 
 use crate::agent_control::agent_id::AgentID;
 use crate::agent_type::runtime_config::on_host::executable::ExecId;
-use crate::sub_agent::on_host::managed_process::short_lived::ShortLivedProcess;
 use crate::sub_agent::on_host::process_group_tracker::{GroupPrefix, PlatformProcessGroupTracker};
+use crate::sub_agent::on_host::short_lived_process::ShortLivedProcess;
 
 // Configuration and OpAMP connectivity checks take up 8 seconds in total.
 // Setting the default timeout to 20 seconds gives room for the checks to complete while
@@ -140,7 +140,6 @@ impl VerifyExecutor for ProcessVerifyExecutor {
         let (process, output) = ShortLivedProcess::spawn(
             &PlatformProcessGroupTracker::default(),
             &GroupPrefix::new(&AgentID::AgentControl, &ExecId::Verify),
-            &AgentID::AgentControl,
             command,
         )
         .map_err(|err| VerifyError::SubProcessError(format!("spawning verify process: {err}")))?;

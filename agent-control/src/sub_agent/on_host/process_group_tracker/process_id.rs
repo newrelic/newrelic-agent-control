@@ -3,11 +3,7 @@
 use thiserror::Error;
 
 #[cfg(target_family = "unix")]
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, kill},
-    unistd::Pid,
-};
+use nix::unistd::Pid;
 
 /// The id of an operating system process, never one that has a special meaning for the system
 /// calls taking it.
@@ -73,20 +69,6 @@ impl From<ProcessId> for Option<Pid> {
     }
 }
 
-#[cfg(target_family = "unix")]
-impl ProcessId {
-    /// Sends the signal to every process of the group this process leads (pgid = pid).
-    ///
-    /// Pid 1 is rejected with `EINVAL`: `kill(-1, ..)` signals every process the caller can.
-    pub fn signal_group(self, signal: Signal) -> nix::Result<()> {
-        let pid = Pid::from(self);
-        if pid.as_raw() == 1 {
-            return Err(Errno::EINVAL);
-        }
-        kill(Pid::from_raw(-pid.as_raw()), signal)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,34 +117,6 @@ mod tests {
         assert_eq!(
             Pid::from(ProcessId::try_from(42).unwrap()),
             Pid::from_raw(42)
-        );
-    }
-
-    #[cfg(target_family = "unix")]
-    #[test]
-    fn signaling_the_group_of_pid_one_is_rejected() {
-        let init = ProcessId::try_from(1).unwrap();
-
-        assert_eq!(init.signal_group(Signal::SIGKILL), Err(Errno::EINVAL));
-    }
-
-    #[cfg(target_family = "unix")]
-    #[test]
-    fn signaling_a_group_reaches_its_leader() {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
-
-        let mut leader = std::process::Command::new("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        let pid = ProcessId::try_from(leader.id()).unwrap();
-
-        pid.signal_group(Signal::SIGKILL).unwrap();
-
-        assert_eq!(
-            leader.wait().unwrap().signal(),
-            Some(Signal::SIGKILL as i32)
         );
     }
 }

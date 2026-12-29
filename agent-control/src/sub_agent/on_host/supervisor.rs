@@ -25,15 +25,14 @@ use crate::opamp::attributes::publish_update_attributes_event;
 use crate::package::manager::{PackageData, PackageManager};
 use crate::sub_agent::agent_renderer::{AgentRendererError, RenderedAgent};
 use crate::sub_agent::identity::AgentIdentity;
-use crate::sub_agent::on_host::managed_process::spawned_process::error::CommandError;
-use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
-use crate::sub_agent::on_host::managed_process::spawned_process::log_files::{
-    SubAgentFileLoggingConfig, agent_log_dir,
-};
-use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
-use crate::sub_agent::on_host::managed_process::{ProcessExit, ProcessState, SupervisedProcess};
+use crate::sub_agent::on_host::executable;
+use crate::sub_agent::on_host::executable::error::CommandError;
+use crate::sub_agent::on_host::executable::executable_data::ExecutableData;
+use crate::sub_agent::on_host::executable::log_files::{SubAgentFileLoggingConfig, agent_log_dir};
+use crate::sub_agent::on_host::executable::restart_policy::RestartPolicy;
 use crate::sub_agent::on_host::process_group_tracker::{
-    ProcessGroupTracker, TrackedProcessGroup, kill_groups_of_other_executables,
+    ProcessExit, ProcessGroupTracker, ProcessState, TrackedProcess,
+    kill_groups_of_other_executables,
 };
 use crate::sub_agent::supervisor::{Supervisor, SupervisorStarter};
 use crate::utils::thread_context::{
@@ -473,19 +472,19 @@ where
                     .map(|hp| HealthHandler::new(exec_id.clone(), hp));
 
                 info!(%agent_id, %exec_id, "Starting executable");
-                let supervised_process = SupervisedProcess::start(
+                let process = executable::start(
                     &process_group_tracker,
                     &agent_id,
                     &exec_data,
                     maybe_log_dir.clone(),
                 );
-                let executable_result = supervised_process
+                let executable_result = process
                     .inspect_err(
                         |err| warn!(%agent_id, %exec_id, "Failed to start executable: {err}"),
                     )
-                    .and_then(|supervised_process| {
+                    .and_then(|process| {
                         wait_exit(
-                            supervised_process,
+                            process,
                             &stop_consumer,
                             detach_on_stop,
                             HEALTHY_DELAY,
@@ -590,8 +589,8 @@ enum WaitOutcome {
 /// Waits for the command to complete or be cancelled. When cancelled, the process is terminated,
 /// within the shutdown timeout of `exec_data`, unless Agent Control is exiting and
 /// `detach_on_stop` is set, in which case it is left running.
-fn wait_exit<G: TrackedProcessGroup>(
-    supervised_process: SupervisedProcess<G>,
+fn wait_exit(
+    mut process: impl TrackedProcess,
     stop_consumer: &EventConsumer<CancellationMessage>,
     detach_on_stop: bool,
     healthy_publish_delay: Duration,
@@ -603,10 +602,9 @@ fn wait_exit<G: TrackedProcessGroup>(
     info!(%agent_id, %exec_id, "Waiting for executable to complete or be cancelled");
     let deadline = Instant::now() + healthy_publish_delay;
     let mut healthy_already_published = false;
-    let mut process = supervised_process;
 
     loop {
-        match process.try_wait() {
+        process = match process.try_wait() {
             ProcessState::Exited(exit_status) => {
                 if !healthy_already_published && exit_status.success() {
                     debug!(%agent_id, %exec_id, "Informing executable as healthy after terminating successfully");
@@ -614,39 +612,41 @@ fn wait_exit<G: TrackedProcessGroup>(
                 }
                 break Ok(WaitOutcome::Exited(exit_status));
             }
-            ProcessState::Running(running) => {
-                // Busy waiting is avoided with `cancellation_with_timeout`
-                match stop_consumer.cancellation_with_timeout(WAIT_FOR_EXIT_TIMEOUT) {
-                    Some(CancellationMessage::AgentControlExit) if detach_on_stop => {
-                        info!(%agent_id, %exec_id, "Detaching from executable");
-                        break Ok(WaitOutcome::Detached);
-                    }
-                    // explicitly pattern match on the available messages
-                    // so we are warned if any new reasons are added
-                    Some(
-                        reason @ (CancellationMessage::ConfigChanged
-                        | CancellationMessage::SubAgentRemoved
-                        | CancellationMessage::ConfigUnavailable
-                        | CancellationMessage::Disconnected
-                        | CancellationMessage::AgentControlExit),
-                    ) => {
-                        info!(%agent_id, %exec_id, ?reason, "Stopping executable");
-                        let exit_status = running.shutdown(exec_data.shutdown_timeout).inspect_err(
-                            |err| error!(%agent_id, %exec_id, "Failed to terminate executable: {err}"),
-                        )?;
-                        info!(%agent_id, %exec_id, "Executable terminated");
-                        break Ok(WaitOutcome::Stopped(exit_status));
-                    }
-                    None => {
-                        // Publish healthy status once after the process has been running
-                        // for an arbitrary long time without issues.
-                        if !healthy_already_published && Instant::now() > deadline {
-                            debug!(%agent_id, %exec_id, "{}", format!("Informing executable as healthy after running for {} seconds", healthy_publish_delay.as_secs()));
-                            health_handler.inspect(|h| h.publish_healthy());
-                            healthy_already_published = true;
-                        }
-                        process = running;
-                    }
+            ProcessState::Running(running) => running,
+        };
+
+        // Busy waiting is avoided with `cancellation_with_timeout`
+        match stop_consumer.cancellation_with_timeout(WAIT_FOR_EXIT_TIMEOUT) {
+            Some(CancellationMessage::AgentControlExit) if detach_on_stop => {
+                info!(%agent_id, %exec_id, "Detaching from executable");
+                break Ok(WaitOutcome::Detached);
+            }
+            // explicitly pattern match on the available messages
+            // so we are warned if any new reasons are added
+            Some(
+                reason @ (CancellationMessage::ConfigChanged
+                | CancellationMessage::SubAgentRemoved
+                | CancellationMessage::ConfigUnavailable
+                | CancellationMessage::Disconnected
+                | CancellationMessage::AgentControlExit),
+            ) => {
+                info!(%agent_id, %exec_id, ?reason, "Stopping executable");
+                let exit_status = process
+                    .stop(exec_data.shutdown_timeout)
+                    .inspect_err(
+                        |err| error!(%agent_id, %exec_id, "Failed to terminate executable: {err}"),
+                    )
+                    .map_err(CommandError::Tracker)?;
+                info!(%agent_id, %exec_id, "Executable terminated");
+                break Ok(WaitOutcome::Stopped(exit_status));
+            }
+            None => {
+                // Publish healthy status once after the process has been running
+                // for an arbitrary long time without issues.
+                if !healthy_already_published && Instant::now() > deadline {
+                    debug!(%agent_id, %exec_id, "{}", format!("Informing executable as healthy after running for {} seconds", healthy_publish_delay.as_secs()));
+                    health_handler.inspect(|h| h.publish_healthy());
+                    healthy_already_published = true;
                 }
             }
         }
@@ -785,10 +785,8 @@ pub mod tests {
     use crate::package::manager::tests::MockPackageManager;
     use crate::sub_agent::agent_renderer::RenderedAgent;
     use crate::sub_agent::config_hash::ConfigHash;
-    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::BackoffStrategy;
-    use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::{
-        Backoff, RestartPolicy,
-    };
+    use crate::sub_agent::on_host::executable::restart_policy::BackoffStrategy;
+    use crate::sub_agent::on_host::executable::restart_policy::{Backoff, RestartPolicy};
     use crate::sub_agent::on_host::process_group_tracker::PlatformProcessGroupTracker;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroupTracker, FailingProcessGroupTracker, TestProcessGroupTracker,
