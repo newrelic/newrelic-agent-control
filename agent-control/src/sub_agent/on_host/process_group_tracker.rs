@@ -185,15 +185,21 @@ pub trait TrackedProcessGroup {
     fn running_main_pid(&self) -> Result<Option<ProcessId>, ProcessGroupTrackerError>;
 }
 
-/// Kills the groups of `agent_id` that `is_current` rejects, whether they hold processes or not: the
-/// ones of an executable the agent no longer declares and the ones created for a configuration it
-/// no longer runs with. A previous run left them behind and nothing else would reclaim them. A
-/// group that fails to be killed is logged and does not stop the others.
+/// Kills the groups a previous run left behind for `agent_id` that this run will not reuse.
+///
+/// A group is kept only if it was created for `config_hash` and for one of `exec_ids`. Any other
+/// group of the agent is killed, whether or not it still holds processes.
+///
+/// A group that fails to be killed is logged and does not stop the others.
 pub fn kill_stale_groups<T: ProcessGroupTracker>(
     tracker: &T,
     agent_id: &AgentID,
-    is_current: impl Fn(&GroupPrefix) -> bool,
+    config_hash: &ConfigHash,
+    exec_ids: &[&ExecId],
 ) -> Result<(), ProcessGroupTrackerError> {
+    let is_current = |prefix: &GroupPrefix| {
+        prefix.config_hash() == Some(config_hash) && exec_ids.contains(&prefix.exec_id())
+    };
     let stale_groups = tracker
         .filter_tracked_groups(|prefix| prefix.agent_id() == agent_id && !is_current(prefix))?;
 
@@ -500,10 +506,10 @@ pub mod tests {
         );
     }
 
-    fn current(ids: &[&str], hash: &ConfigHash) -> impl Fn(&GroupPrefix) -> bool {
+    fn kill_stale(tracker: &CountingProcessGroupTracker, ids: &[&str], hash: &ConfigHash) {
         let ids: Vec<ExecId> = ids.iter().map(|id| exec(id)).collect();
-        let hash = hash.clone();
-        move |id| ids.contains(id.exec_id()) && id.config_hash() == Some(&hash)
+        let ids: Vec<&ExecId> = ids.iter().collect();
+        kill_stale_groups(tracker, &agent("agent-a"), hash, &ids).unwrap();
     }
 
     #[test]
@@ -515,7 +521,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-b"), &exec("old"), &hash),
         ]);
 
-        kill_stale_groups(&tracker, &agent("agent-a"), current(&["new"], &hash)).unwrap();
+        kill_stale(&tracker, &["new"], &hash);
 
         assert_eq!(
             tracker.killed_groups(),
@@ -532,7 +538,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-b"), &exec("one"), &old),
         ]);
 
-        kill_stale_groups(&tracker, &agent("agent-a"), current(&["one"], &new)).unwrap();
+        kill_stale(&tracker, &["one"], &new);
 
         assert_eq!(
             tracker.killed_groups(),
@@ -548,7 +554,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
         ]);
 
-        kill_stale_groups(&tracker, &agent("agent-a"), current(&["one", "two"], &hash)).unwrap();
+        kill_stale(&tracker, &["one", "two"], &hash);
 
         assert_eq!(tracker.kills(), 0);
     }
@@ -561,7 +567,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
         ]);
 
-        kill_stale_groups(&tracker, &agent("agent-a"), current(&[], &hash)).unwrap();
+        kill_stale(&tracker, &[], &hash);
 
         assert_eq!(tracker.kills(), 2);
     }
@@ -575,7 +581,7 @@ pub mod tests {
         ]);
         tracker.fail_kills();
 
-        kill_stale_groups(&tracker, &agent("agent-a"), current(&[], &hash)).unwrap();
+        kill_stale(&tracker, &[], &hash);
 
         assert_eq!(tracker.kills(), 2);
     }

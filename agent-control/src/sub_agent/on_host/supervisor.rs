@@ -396,12 +396,13 @@ where
         // Kill the groups a previous run left behind that this run will not reuse: those of
         // executables no longer declared and those started with another configuration. Nothing
         // else would reclaim them.
-        if let Err(err) =
-            kill_stale_groups(&self.process_group_tracker, &self.agent_identity.id, |id| {
-                id.config_hash() == Some(&self.config_hash)
-                    && self.executables.iter().any(|e| &e.id == id.exec_id())
-            })
-        {
+        let exec_ids: Vec<_> = self.executables.iter().map(|e| &e.id).collect();
+        if let Err(err) = kill_stale_groups(
+            &self.process_group_tracker,
+            &self.agent_identity.id,
+            &self.config_hash,
+            &exec_ids,
+        ) {
             warn!(%err, "Failed to kill the stale process groups of the agent");
         }
 
