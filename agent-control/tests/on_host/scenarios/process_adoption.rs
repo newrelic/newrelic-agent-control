@@ -52,6 +52,8 @@ unused_variable:
   default: "default"
 "#;
 
+const DEFAULT_AGENT_TYPE: &str = "newrelic/com.newrelic.custom_agent:0.1.0";
+
 const DEFAULT_LOCAL_CONFIG: &str = "used_variable: value\nunused_variable: one";
 
 const RESTART_POLICY_YAML: &str =
@@ -156,7 +158,7 @@ impl Scenario {
             agent_control: None,
             agent_id: unique_agent_id(),
             other_agent_id,
-            agent_type: String::new(),
+            agent_type: DEFAULT_AGENT_TYPE.to_string(),
             dirs: TempBasePaths::default(),
             opamp_server: FakeServer::start(tokio_runtime().handle()),
             #[cfg(target_family = "unix")]
@@ -198,6 +200,7 @@ impl Scenario {
             .map(|executable| self.executable_yaml(executable))
             .collect();
         self.agent_type = OnHostCustomAgentTypeBuilder::empty()
+            .with_agent_type_id(&self.agent_type)
             .with_variables(VARIABLES_YAML)
             .with_executables(Some(&executables_yaml))
             .write(self.dirs.local_dir());
@@ -291,6 +294,12 @@ impl Scenario {
     fn restart_agent_control(&mut self) {
         self.stop_agent_control();
         self.start_agent_control();
+    }
+
+    #[cfg(target_family = "unix")]
+    fn change_agent_type(&mut self, agent_type_id: &str, executables: &[Executable]) {
+        self.agent_type = agent_type_id.to_string();
+        self.configure(executables);
     }
 
     #[cfg(target_family = "unix")]
@@ -712,6 +721,25 @@ mod adoption {
         assert_processes_unchanged(&[(&pattern, &pid)]);
 
         scenario.change_local_config(changed_config);
+        scenario.start_agent_control();
+
+        wait_for_replacement(&pattern, &pid);
+    }
+
+    #[test]
+    #[ignore = "run by the detached-processes integration target"]
+    fn test_process_is_replaced_when_the_agent_type_changed_while_agent_control_was_stopped() {
+        let mut scenario = Scenario::new(&[Executable::sleeping()]);
+        let pattern = scenario.pattern();
+        scenario.start_agent_control();
+        let pid = wait_for_single_process(&pattern);
+        scenario.stop_agent_control();
+        assert_processes_unchanged(&[(&pattern, &pid)]);
+
+        scenario.change_agent_type(
+            "newrelic/com.newrelic.custom_agent:0.2.0",
+            &[Executable::sleeping()],
+        );
         scenario.start_agent_control();
 
         wait_for_replacement(&pattern, &pid);
