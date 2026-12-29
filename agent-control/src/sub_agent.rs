@@ -1076,11 +1076,11 @@ deployment:
 
         /// It is invalid because 'var' is expected as a string but we set a bool
         fn invalid_config_yaml() -> YAMLConfig {
-            r#"{"var": true}"#.try_into().unwrap()
+            r#"{"var": true}"#.parse().unwrap()
         }
 
         fn valid_config_yaml() -> YAMLConfig {
-            "var: valid".try_into().unwrap()
+            "var: valid".parse().unwrap()
         }
 
         fn valid_config_value() -> String {
@@ -1696,7 +1696,7 @@ deployment:
             .store_local(&TestAgent::id(), &TestAgent::valid_config_yaml())
             .unwrap();
         let old_remote_config = RemoteConfig {
-            config: "var: some old remote".try_into().unwrap(),
+            config: "var: some old remote".parse().unwrap(),
             hash: Hash::from("a-hash"),
             state: ConfigState::Applied,
         };
@@ -1753,7 +1753,7 @@ deployment:
             .store_local(&TestAgent::id(), &TestAgent::valid_config_yaml())
             .unwrap();
         let old_remote_config = RemoteConfig {
-            config: "var: some old remote".try_into().unwrap(),
+            config: "var: some old remote".parse().unwrap(),
             hash: Hash::from("a-hash"),
             state: ConfigState::Applied,
         };
@@ -1867,7 +1867,7 @@ deployment:
             .store_local(&TestAgent::id(), &TestAgent::invalid_config_yaml())
             .unwrap();
         let old_remote_config = RemoteConfig {
-            config: "var: value".try_into().unwrap(),
+            config: "var: value".parse().unwrap(),
             hash: Hash::from("a-hash"),
             state: ConfigState::Applied,
         };
@@ -1926,7 +1926,7 @@ deployment:
         opamp_client.should_update_effective_config(1);
 
         let old_remote_config = RemoteConfig {
-            config: "var: some old remote".try_into().unwrap(),
+            config: "var: some old remote".parse().unwrap(),
             hash: TestAgent::hash(),
             state: ConfigState::Applying,
         };
@@ -1982,7 +1982,7 @@ deployment:
         let (config_repository, mut opamp_client) = test_mocks();
 
         let old_remote_config = RemoteConfig {
-            config: "var: some old remote".try_into().unwrap(),
+            config: "var: some old remote".parse().unwrap(),
             hash: TestAgent::hash(),
             state: ConfigState::Applied,
         };
@@ -2064,7 +2064,7 @@ deployment:
     fn test_bootstrap_fail_to_render_agent_from_local_config() {
         let (config_repository, opamp_client) = test_mocks();
 
-        let config = YAMLConfig::try_from("{}").unwrap(); // missing mandatory value
+        let config = "{}".parse::<YAMLConfig>().unwrap(); // missing mandatory value
         config_repository
             .store_local(&TestAgent::id(), &config)
             .unwrap();
@@ -2228,7 +2228,7 @@ deployment:
             error_message: "some failure".to_string(),
         };
         let input_remote_config = RemoteConfig {
-            config: "var: valid".try_into().unwrap(),
+            config: "var: valid".parse().unwrap(),
             hash,
             state,
         };

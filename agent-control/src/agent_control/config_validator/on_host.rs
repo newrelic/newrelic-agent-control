@@ -179,9 +179,9 @@ mod tests {
             .iter()
             .map(|(agent_id, agent_type)| {
                 (
-                    AgentID::try_from(*agent_id).unwrap(),
+                    (*agent_id).parse::<AgentID>().unwrap(),
                     SubAgentConfig {
-                        agent_type: AgentTypeID::try_from(*agent_type).unwrap(),
+                        agent_type: (*agent_type).parse::<AgentTypeID>().unwrap(),
                     },
                 )
             })
@@ -227,8 +227,8 @@ ohi-configs:
         );
 
         let mut registry = MockAgentTypeRegistry::new();
-        registry.should_get(AgentTypeID::try_from("test/redis:0.0.1").unwrap(), &redis);
-        registry.should_get(AgentTypeID::try_from("test/mysql:0.0.1").unwrap(), &mysql);
+        registry.should_get("test/redis:0.0.1".parse::<AgentTypeID>().unwrap(), &redis);
+        registry.should_get("test/mysql:0.0.1".parse::<AgentTypeID>().unwrap(), &mysql);
 
         let config = dynamic_config(&[
             ("redis-agent", "test/redis:0.0.1"),
@@ -266,8 +266,8 @@ some_path:
         );
 
         let mut registry = MockAgentTypeRegistry::new();
-        registry.should_get(AgentTypeID::try_from("test/short:0.0.1").unwrap(), &short);
-        registry.should_get(AgentTypeID::try_from("test/long:0.0.1").unwrap(), &long);
+        registry.should_get("test/short:0.0.1".parse::<AgentTypeID>().unwrap(), &short);
+        registry.should_get("test/long:0.0.1".parse::<AgentTypeID>().unwrap(), &long);
 
         let config = dynamic_config(&[
             ("short-agent", "test/short:0.0.1"),
@@ -303,11 +303,11 @@ some_dir.txt:
 
         let mut registry = MockAgentTypeRegistry::new();
         registry.should_get(
-            AgentTypeID::try_from("test/managed:0.0.1").unwrap(),
+            "test/managed:0.0.1".parse::<AgentTypeID>().unwrap(),
             &managed,
         );
         registry.should_get(
-            AgentTypeID::try_from("test/sibling:0.0.1").unwrap(),
+            "test/sibling:0.0.1".parse::<AgentTypeID>().unwrap(),
             &sibling,
         );
 
@@ -338,7 +338,7 @@ ohi-configs:
         );
 
         let mut registry = MockAgentTypeRegistry::new();
-        let redis_id = AgentTypeID::try_from("test/redis:0.0.1").unwrap();
+        let redis_id = "test/redis:0.0.1".parse::<AgentTypeID>().unwrap();
         // The same type is resolved once per configured agent.
         registry.should_get(redis_id.clone(), &redis);
         registry.should_get(redis_id, &redis);
@@ -394,9 +394,9 @@ logs.d:
         );
 
         let mut registry = MockAgentTypeRegistry::new();
-        registry.should_get(AgentTypeID::try_from("test/logsd:0.0.1").unwrap(), &managed);
+        registry.should_get("test/logsd:0.0.1".parse::<AgentTypeID>().unwrap(), &managed);
         registry.should_get(
-            AgentTypeID::try_from("test/dropper:0.0.1").unwrap(),
+            "test/dropper:0.0.1".parse::<AgentTypeID>().unwrap(),
             &dropper,
         );
 
@@ -411,7 +411,7 @@ logs.d:
     #[test]
     fn unknown_agent_type_is_rejected() {
         let mut registry = MockAgentTypeRegistry::new();
-        registry.expect_get_not_found(AgentTypeID::try_from("test/missing:0.0.1").unwrap());
+        registry.expect_get_not_found("test/missing:0.0.1".parse::<AgentTypeID>().unwrap());
 
         let config = dynamic_config(&[("some-agent", "test/missing:0.0.1")]);
 

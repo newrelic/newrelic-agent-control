@@ -238,8 +238,10 @@ mod tests {
         let agent_control_instance_id = InstanceID::create();
         let sub_agent_instance_id = InstanceID::create();
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("infra-agent").unwrap(),
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.2").unwrap(),
+            "infra-agent".parse::<AgentID>().unwrap(),
+            "newrelic/com.newrelic.infrastructure:0.0.2"
+                .parse::<AgentTypeID>()
+                .unwrap(),
         ));
 
         let start_settings_infra = infra_agent_default_start_settings(

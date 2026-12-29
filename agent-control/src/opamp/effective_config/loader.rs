@@ -126,7 +126,7 @@ pub mod tests {
             _ => panic!("Expected AgentControl loader"),
         }
 
-        match builder.build(AgentID::try_from("test").unwrap()) {
+        match builder.build("test".parse::<AgentID>().unwrap()) {
             EffectiveConfigLoader::SubAgent(_) => {}
             _ => panic!("Expected SubAgent loader"),
         }

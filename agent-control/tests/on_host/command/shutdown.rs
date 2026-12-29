@@ -19,8 +19,7 @@ fn start_process(
 ) -> SupervisedProcess<TestProcessGroup> {
     let tracker =
         platform_process_group_tracker(false).expect("the platform tracker without detaching");
-    let config_hash =
-        ConfigHash::try_from("a".repeat(ConfigHash::HEX_DIGEST_LENGTH).as_str()).unwrap();
+    let config_hash: ConfigHash = "a".repeat(ConfigHash::HEX_DIGEST_LENGTH).parse().unwrap();
     SupervisedProcess::start(&tracker, agent_id, executable, &config_hash, None).unwrap()
 }
 
@@ -30,7 +29,7 @@ fn non_blocking_runner() {
 
     #[cfg(target_family = "unix")]
     let executable = ExecutableData {
-        id: "sleep".try_into().unwrap(),
+        id: "sleep".parse().unwrap(),
         bin: "sleep".to_string(),
         args: vec!["5".to_string()],
         env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
@@ -39,7 +38,7 @@ fn non_blocking_runner() {
     };
     #[cfg(target_family = "windows")]
     let executable = ExecutableData {
-        id: "sleep".try_into().unwrap(),
+        id: "sleep".parse().unwrap(),
         bin: "powershell".to_string(),
         args: vec!["-Command".to_string(), "Start-Sleep -Seconds 5".to_string()],
         env: HashMap::from([("TEST".to_string(), "TEST".to_string())]),
@@ -59,7 +58,7 @@ fn non_blocking_runner() {
 fn command_shutdown_when_sigterm_is_ignored() {
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
     let executable = ExecutableData {
-        id: "test".try_into().unwrap(),
+        id: "test".parse().unwrap(),
         bin: "tests/on_host/data/ignore_sigterm.sh".to_string(),
         args: Default::default(),
         env: Default::default(),
@@ -89,7 +88,7 @@ fn command_shutdown_kill_orphan_process() {
         .strftime("%Y%m%d_%H%M%S")
         .to_string();
     let executable = ExecutableData {
-        id: "test".try_into().unwrap(),
+        id: "test".parse().unwrap(),
         bin: "powershell".to_string(),
         args: vec![
             "-NoProfile".to_string(),
@@ -133,7 +132,7 @@ fn command_shutdown_sigterm_reaches_descendants() {
 
     let agent_id: AgentID = "test".to_string().try_into().unwrap();
     let executable = ExecutableData {
-        id: "test".try_into().unwrap(),
+        id: "test".parse().unwrap(),
         bin: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/on_host/data/term_propagation.sh")
             .to_string_lossy()

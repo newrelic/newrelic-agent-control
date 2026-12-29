@@ -11,6 +11,7 @@ use opamp_client::operation::capabilities::Capabilities;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::str::FromStr;
 use thiserror::Error;
 
 /// The YAMLConfig represent any YAML config that the AgentControl can read and store.
@@ -257,10 +258,10 @@ impl TryFrom<String> for YAMLConfig {
         parse_yaml_config(value.as_str())
     }
 }
-impl TryFrom<&str> for YAMLConfig {
-    type Error = YAMLConfigError;
+impl FromStr for YAMLConfig {
+    type Err = YAMLConfigError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         parse_yaml_config(value)
     }
 }

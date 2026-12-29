@@ -3,6 +3,7 @@
 use semver::Version;
 use serde::{Deserialize, Deserializer, Serializer};
 use std::fmt::{Display, Formatter};
+use std::str::FromStr;
 use thiserror::Error;
 
 pub(crate) const NAME_NAMESPACE_MAX_LENGTH: usize = 64;
@@ -147,14 +148,14 @@ impl AgentTypeID {
         })
     }
 
-    /// Deserializes an AgentTypeID from a fully qualified name string using the `TryFrom<str>` implementation.
+    /// Deserializes an AgentTypeID from a fully qualified name string using the `FromStr` implementation.
     pub fn deserialize_fqn<'de, D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         let s: String = Deserialize::deserialize(deserializer)?;
 
-        AgentTypeID::try_from(s.as_ref()).map_err(serde::de::Error::custom)
+        s.parse::<AgentTypeID>().map_err(serde::de::Error::custom)
     }
 
     /// Serializes an AgentTypeID to a fully qualified name string using the Display implementation.
@@ -178,10 +179,10 @@ impl Display for AgentTypeID {
 /// Converts from a fully quilified name to an AgentTypeID.
 /// The fully qualified name must be in the format `<namespace>/<name>:<version>`.
 /// Example: `newrelic/nrdot:0.1.0`
-impl TryFrom<&str> for AgentTypeID {
-    type Error = AgentTypeIDError;
+impl FromStr for AgentTypeID {
+    type Err = AgentTypeIDError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let (namespace, rest) = value.split_once('/').unwrap_or_default();
         let (name, version) = rest.split_once(':').unwrap_or_default();
 
@@ -270,7 +271,7 @@ version: 0.1.0
     #[case::build_metadata_version("ns/nrdot:0.1.0+build", |e| matches!(e, AgentTypeIDError::ForbiddenSemVer))]
     #[case::version_too_long("ns/nrdot:1111.1111.11111", |e| matches!(e, AgentTypeIDError::VersionTooLong { length: 15, max: 14 }))]
     fn try_from_invalid_fqn(#[case] fqn: &str, #[case] is_expected_error: ErrorMatcher) {
-        let error = AgentTypeID::try_from(fqn).unwrap_err();
+        let error = fqn.parse::<AgentTypeID>().unwrap_err();
         let rendered = format!("{error:?}");
         assert!(
             is_expected_error(error),
@@ -280,13 +281,13 @@ version: 0.1.0
 
     #[test]
     fn try_from_valid_fqn() {
-        let agent_id = AgentTypeID::try_from("ns/aa:1.1.3").unwrap();
+        let agent_id = "ns/aa:1.1.3".parse::<AgentTypeID>().unwrap();
         assert_eq!(agent_id.name, "aa");
         assert_eq!(agent_id.namespace, "ns");
         assert_eq!(agent_id.version.to_string(), "1.1.3".to_string());
 
         // A plain Major.Minor.Patch version at the maximum allowed length is accepted.
-        assert!(AgentTypeID::try_from("ns/aa:1111.1111.1111").is_ok());
+        assert!("ns/aa:1111.1111.1111".parse::<AgentTypeID>().is_ok());
     }
 
     #[test]
@@ -327,8 +328,8 @@ agent_type_id: namespace/name:invalid_version
     #[case::different_namespace("ns/name:0.1.0", "other/name:0.1.0", false)]
     #[case::different_ns_and_name("ns/name:0.1.0", "other/other:1.0.0", false)]
     fn is_same_type(#[case] a: &str, #[case] b: &str, #[case] expected: bool) {
-        let a = AgentTypeID::try_from(a).unwrap();
-        let b = AgentTypeID::try_from(b).unwrap();
+        let a = a.parse::<AgentTypeID>().unwrap();
+        let b = b.parse::<AgentTypeID>().unwrap();
         assert_eq!(a.is_same_type(&b), expected);
         assert_eq!(b.is_same_type(&a), expected);
     }

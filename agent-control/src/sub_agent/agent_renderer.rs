@@ -348,16 +348,16 @@ pub(crate) mod tests {
 
         // Objects
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("some-agent-id").unwrap(),
-            AgentTypeID::try_from("ns/name:0.0.1").unwrap(),
+            "some-agent-id".parse::<AgentID>().unwrap(),
+            "ns/name:0.0.1".parse::<AgentTypeID>().unwrap(),
         ));
         let agent_type_definition =
-            AgentTypeDefinition::empty_with_metadata("ns/name:0.0.1".try_into().unwrap());
+            AgentTypeDefinition::empty_with_metadata("ns/name:0.0.1".parse().unwrap());
         let values = YAMLConfig::default();
 
         //Expectations
         registry.should_get(
-            AgentTypeID::try_from("ns/name:0.0.1").unwrap(),
+            "ns/name:0.0.1".parse::<AgentTypeID>().unwrap(),
             &agent_type_definition,
         );
 
@@ -375,12 +375,12 @@ pub(crate) mod tests {
 
         // Objects
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("some-agent-id").unwrap(),
-            AgentTypeID::try_from("namespace/name:0.0.1").unwrap(),
+            "some-agent-id".parse::<AgentID>().unwrap(),
+            "namespace/name:0.0.1".parse::<AgentTypeID>().unwrap(),
         ));
 
         //Expectations
-        registry.expect_get_not_found(AgentTypeID::try_from("namespace/name:0.0.1").unwrap());
+        registry.expect_get_not_found("namespace/name:0.0.1".parse::<AgentTypeID>().unwrap());
         let renderer = AgentRenderer::new_for_testing(registry);
 
         let result = renderer.render_agent(&agent_identity, YAMLConfig::default());
@@ -467,7 +467,7 @@ deployment:
             serde_saphyr::from_str::<AgentTypeDefinition>(yaml_definition).unwrap();
         let agent_type_id = agent_type_definition.metadata.id.clone();
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("some-agent-id").unwrap(),
+            "some-agent-id".parse::<AgentID>().unwrap(),
             agent_type_id.clone(),
         ));
 

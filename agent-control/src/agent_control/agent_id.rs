@@ -4,6 +4,7 @@ use crate::agent_control::defaults::{AGENT_CONTROL_ID, RESERVED_AGENT_IDS};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::path::Path;
+use std::str::FromStr;
 use thiserror::Error;
 
 pub(crate) const AGENT_ID_MAX_LENGTH: usize = 32;
@@ -40,9 +41,9 @@ impl TryFrom<String> for AgentID {
     }
 }
 
-impl TryFrom<&str> for AgentID {
-    type Error = AgentIDError;
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
+impl FromStr for AgentID {
+    type Err = AgentIDError;
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         Self::try_from(input.to_string())
     }
 }
@@ -87,9 +88,9 @@ impl TryFrom<String> for SubAgentID {
     }
 }
 
-impl TryFrom<&str> for SubAgentID {
-    type Error = AgentIDError;
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
+impl FromStr for SubAgentID {
+    type Err = AgentIDError;
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         Self::try_from(input.to_string())
     }
 }
@@ -177,7 +178,7 @@ pub(crate) mod tests {
 
     impl Default for AgentID {
         fn default() -> Self {
-            AgentID::try_from("default").unwrap()
+            "default".parse::<AgentID>().unwrap()
         }
     }
 
@@ -186,7 +187,7 @@ pub(crate) mod tests {
         let agent_id = AgentID::AgentControl;
         assert_eq!(agent_id.as_str(), AGENT_CONTROL_ID);
 
-        AgentID::try_from(AGENT_CONTROL_ID).unwrap_err();
+        AGENT_CONTROL_ID.parse::<AgentID>().unwrap_err();
     }
     #[test]
     fn agent_id_validator() {

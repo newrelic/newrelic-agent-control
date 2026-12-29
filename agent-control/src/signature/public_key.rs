@@ -5,6 +5,7 @@ use aws_lc_rs::signature::UnparsedPublicKey;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
+use std::str::FromStr;
 use thiserror::Error;
 use tracing::debug;
 
@@ -27,7 +28,7 @@ pub enum PubKeyError {
 /// Supported signing algorithms (public key algorithm + digest algorithm).
 /// Currently, the only supported algorithm is Ed25519 which uses SHA-512 as the digest algorithm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "&str")]
+#[serde(try_from = "String")]
 pub enum SigningAlgorithm {
     /// Ed25519 (with SHA-512 as the digest algorithm).
     ED25519,
@@ -35,14 +36,22 @@ pub enum SigningAlgorithm {
 
 const ED25519: &str = "ED25519";
 
-impl TryFrom<&str> for SigningAlgorithm {
-    type Error = PubKeyError;
+impl FromStr for SigningAlgorithm {
+    type Err = PubKeyError;
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_uppercase().as_str() {
             ED25519 => Ok(Self::ED25519),
             _unsupported_algorithm => Err(PubKeyError::UnsupportedAlgorithm(s.to_string())),
         }
+    }
+}
+
+impl TryFrom<String> for SigningAlgorithm {
+    type Error = PubKeyError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
     }
 }
 

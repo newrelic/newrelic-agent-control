@@ -97,7 +97,7 @@ pub mod tests {
         /// Package remover that expects `remove_agent_packages` exactly once per given agent id.
         pub fn removing(mut self, agent_ids: &[&str]) -> MockAgentPackagesRemover {
             for id in agent_ids {
-                let id = AgentID::try_from(*id).unwrap();
+                let id = (*id).parse::<AgentID>().unwrap();
                 self.expect_remove()
                     .with(predicate::eq(id))
                     .once()

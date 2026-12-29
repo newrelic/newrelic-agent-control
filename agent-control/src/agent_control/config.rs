@@ -634,9 +634,15 @@ impl TryFrom<&OpampRemoteConfig> for AgentControlDynamicConfig {
 
         for (config_name, config_content) in value.agent_configs_iter() {
             let mut yaml_configuration =
-                YAMLConfig::try_from(config_content.as_str()).map_err(|err| {
-                    AgentControlConfigError(format!("invalid config '{}': {}", config_name, err))
-                })?;
+                config_content
+                    .as_str()
+                    .parse::<YAMLConfig>()
+                    .map_err(|err| {
+                        AgentControlConfigError(format!(
+                            "invalid config '{}': {}",
+                            config_name, err
+                        ))
+                    })?;
 
             if let Some(agents_value) = yaml_configuration.remove_key(AGENTS_KEY) {
                 merged_agents = try_append_agents(merged_agents, agents_value).map_err(|err| {
@@ -1112,9 +1118,9 @@ pub mod tests {
         }
     }
 
-    impl TryFrom<&str> for AgentControlDynamicConfig {
-        type Error = AgentControlConfigError;
-        fn try_from(value: &str) -> Result<Self, Self::Error> {
+    impl FromStr for AgentControlDynamicConfig {
+        type Err = AgentControlConfigError;
+        fn from_str(value: &str) -> Result<Self, Self::Err> {
             serde_saphyr::from_str(value)
                 .map_err(|e| AgentControlConfigError(format!("serializing: {e}")))
         }
@@ -1626,7 +1632,7 @@ k8s:
     #[test]
     fn test_sub_agent_removal_diff_with_removal() {
         let old_sub_agents = helper_get_agent_list();
-        let agent_id_to_remove = AgentID::try_from("infra-agent").unwrap();
+        let agent_id_to_remove = "infra-agent".parse::<AgentID>().unwrap();
         let mut new_sub_agents = old_sub_agents.clone();
         new_sub_agents.remove(&agent_id_to_remove);
 
@@ -1645,21 +1651,23 @@ k8s:
         let diff: Vec<_> = sub_agents_difference(&old_sub_agents, &new_sub_agents).collect();
 
         assert_eq!(diff.len(), 2);
-        assert!(diff.contains(&(
-            &AgentID::try_from("infra-agent").unwrap(),
-            &SubAgentConfig {
-                agent_type:
-                    AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.1").unwrap(),
-            },
-        )));
         assert!(
             diff.contains(&(
-                &AgentID::try_from("nrdot").unwrap(),
+                &"infra-agent".parse::<AgentID>().unwrap(),
                 &SubAgentConfig {
-                    agent_type: AgentTypeID::try_from(
-                        "newrelic/com.newrelic.opentelemetry.collector:0.0.1"
-                    )
-                    .unwrap(),
+                    agent_type: "newrelic/com.newrelic.infrastructure:0.0.1"
+                        .parse::<AgentTypeID>()
+                        .unwrap(),
+                },
+            ))
+        );
+        assert!(
+            diff.contains(&(
+                &"nrdot".parse::<AgentID>().unwrap(),
+                &SubAgentConfig {
+                    agent_type: "newrelic/com.newrelic.opentelemetry.collector:0.0.1"
+                        .parse::<AgentTypeID>()
+                        .unwrap(),
                 },
             ))
         );
@@ -1715,7 +1723,7 @@ k8s:
         let config_map = ConfigurationMap::new(map);
 
         let opamp_config = OpampRemoteConfig::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             Hash::default(),
             crate::opamp::remote_config::hash::ConfigState::Applying,
             config_map,
@@ -1751,7 +1759,7 @@ k8s:
         let config_map = ConfigurationMap::new(map);
 
         let opamp_config = OpampRemoteConfig::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             Hash::default(),
             crate::opamp::remote_config::hash::ConfigState::Applying,
             config_map,
@@ -1771,12 +1779,12 @@ k8s:
         assert!(
             config
                 .agents
-                .contains_key(&AgentID::try_from("agent-a").unwrap())
+                .contains_key(&"agent-a".parse::<AgentID>().unwrap())
         );
         assert!(
             !config
                 .agents
-                .contains_key(&AgentID::try_from("agent-b").unwrap())
+                .contains_key(&"agent-b".parse::<AgentID>().unwrap())
         );
     }
 
@@ -1800,7 +1808,7 @@ k8s:
         let config_map = ConfigurationMap::new(map);
 
         let opamp_config = OpampRemoteConfig::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             Hash::default(),
             crate::opamp::remote_config::hash::ConfigState::Applying,
             config_map,
@@ -1933,9 +1941,10 @@ agent_types:
     ////////////////////////////////////////////////////////////////////////////////////
 
     pub fn infra_identity() -> AgentIdentity {
-        let id = AgentID::try_from("infra-agent").unwrap();
-        let agent_type_id =
-            AgentTypeID::try_from("newrelic/com.newrelic.infrastructure:0.0.1").unwrap();
+        let id = "infra-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.newrelic.infrastructure:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         AgentIdentity { id, agent_type_id }
     }
 
@@ -1950,9 +1959,10 @@ agent_types:
     }
 
     pub fn nrdot_identity() -> AgentIdentity {
-        let id = AgentID::try_from("nrdot").unwrap();
-        let agent_type_id =
-            AgentTypeID::try_from("newrelic/com.newrelic.opentelemetry.collector:0.0.1").unwrap();
+        let id = "nrdot".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.newrelic.opentelemetry.collector:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         AgentIdentity { id, agent_type_id }
     }
 
@@ -2012,7 +2022,7 @@ agent_types:
     }
 
     fn yaml_config(yaml: &str) -> YAMLConfig {
-        YAMLConfig::try_from(yaml).unwrap()
+        yaml.parse::<YAMLConfig>().unwrap()
     }
 
     #[rstest]
@@ -2083,7 +2093,7 @@ agent_types:
     #[tracing_test::traced_test]
     fn test_remote_config_warns_on_ignored_agent_fields() {
         let remote = OpampRemoteConfig::new(
-            AgentID::try_from("test-agent").unwrap(),
+            "test-agent".parse::<AgentID>().unwrap(),
             Hash::default(),
             crate::opamp::remote_config::hash::ConfigState::Applying,
             ConfigurationMap::new(HashMap::from([(

@@ -198,7 +198,7 @@ agents:
             .map_err(|e| e.into())
     });
 
-    let sub_agent_id = AgentID::try_from(AGENT_ID).unwrap();
+    let sub_agent_id = AGENT_ID.parse::<AgentID>().unwrap();
     let sub_agent_instance_id =
         instance_id::get_instance_id(k8s_client.clone(), namespace, &sub_agent_id);
 
@@ -228,5 +228,5 @@ fn assert_agent_control_still_running(agent_control: &mut StartedAgentControl) {
 }
 
 fn agent_type_id() -> AgentTypeID {
-    AgentTypeID::try_from(AGENT_TYPE_ID).unwrap()
+    AGENT_TYPE_ID.parse::<AgentTypeID>().unwrap()
 }

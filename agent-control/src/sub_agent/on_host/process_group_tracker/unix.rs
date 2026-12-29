@@ -174,7 +174,7 @@ mod tests {
     }
 
     fn agent_id() -> AgentID {
-        AgentID::try_from("agent-a").unwrap()
+        "agent-a".parse::<AgentID>().unwrap()
     }
 
     fn passthrough_group() -> UnixProcessGroup {

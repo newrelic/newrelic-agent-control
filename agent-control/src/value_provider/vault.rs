@@ -298,10 +298,9 @@ impl ValueProvider for Vault {
 
         let maybe_secret = vault_source.engine.parse_secret_response(&name, body)?;
 
-        maybe_secret.map_or_else(
-            || Err(VaultError::NotFound),
-            |secret| Ok(secret.to_string()),
-        )
+        maybe_secret
+            .map(|secret| secret.to_string())
+            .ok_or(VaultError::NotFound)
     }
 }
 

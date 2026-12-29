@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn filesystems_are_available() {
         let remote_dir = PathBuf::from(AGENT_CONTROL_DATA_DIR);
-        let agent_id = AgentID::try_from("my-agent").unwrap();
+        let agent_id = "my-agent".parse::<AgentID>().unwrap();
         let log_dir = PathBuf::from(AGENT_CONTROL_LOG_DIR).join("my-agent");
         let attributes =
             AgentAttributes::try_new(agent_id, remote_dir.clone(), log_dir.clone()).unwrap();
@@ -179,14 +179,14 @@ mod tests {
     fn shared_filesystem_dir_is_identical_across_agents() {
         let remote_dir = PathBuf::from(AGENT_CONTROL_DATA_DIR);
         let a = AgentAttributes::try_new(
-            AgentID::try_from("agent-a").unwrap(),
+            "agent-a".parse::<AgentID>().unwrap(),
             remote_dir.clone(),
             PathBuf::new(),
         )
         .unwrap()
         .nr_sub_variables();
         let b = AgentAttributes::try_new(
-            AgentID::try_from("agent-b").unwrap(),
+            "agent-b".parse::<AgentID>().unwrap(),
             remote_dir,
             PathBuf::new(),
         )

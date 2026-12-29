@@ -234,9 +234,9 @@ pub mod tests {
 
     #[test]
     fn test_stop_on_first_layer_hit() {
-        let id = AgentTypeID::try_from("ns/agent:0.0.0").unwrap();
+        let id = "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap();
         let definition = AgentTypeDefinition::empty_with_metadata(
-            AgentTypeID::try_from("ns/agent:0.0.0").unwrap(),
+            "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap(),
         );
 
         let mut first = MockAgentTypeRegistry::new();
@@ -251,9 +251,9 @@ pub mod tests {
 
     #[test]
     fn test_error_falls_through_to_next_layer() {
-        let id = AgentTypeID::try_from("ns/agent:0.0.0").unwrap();
+        let id = "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap();
         let definition = AgentTypeDefinition::empty_with_metadata(
-            AgentTypeID::try_from("ns/agent:0.0.0").unwrap(),
+            "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap(),
         );
 
         let mut first = MockAgentTypeRegistry::new();
@@ -268,7 +268,7 @@ pub mod tests {
 
     #[test]
     fn test_no_layer_hit() {
-        let id = AgentTypeID::try_from("ns/missing:0.0.0").unwrap();
+        let id = "ns/missing:0.0.0".parse::<AgentTypeID>().unwrap();
 
         let mut first = MockAgentTypeRegistry::new();
         first.expect_get_not_found(id.clone());
@@ -284,7 +284,7 @@ pub mod tests {
     #[test]
     fn empty_composite_returns_not_found() {
         let registry: Registry<MockAgentTypeRegistry> = Registry::new(vec![]);
-        let id = AgentTypeID::try_from("ns/agent:0.0.0").unwrap();
+        let id = "ns/agent:0.0.0".parse::<AgentTypeID>().unwrap();
 
         assert_matches!(
             registry.get(&id),

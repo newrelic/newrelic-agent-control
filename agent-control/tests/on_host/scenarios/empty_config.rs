@@ -57,7 +57,7 @@ fn onhost_opamp_sub_agent_set_empty_config_defaults_to_local() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     retry(60, Duration::from_secs(1), || {
         // Then the retrieved effective config should match the expected remote config
@@ -105,7 +105,7 @@ fn onhost_opamp_sub_agent_with_no_local_config() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     // The supervisor will not start but the agent will be able to receive remote configurations
     retry(60, Duration::from_secs(1), || {

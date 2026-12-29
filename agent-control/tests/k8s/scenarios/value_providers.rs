@@ -236,7 +236,7 @@ release:
     let sub_agent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &namespace,
-        &AgentID::try_from(AGENT_ID).unwrap(),
+        &AGENT_ID.parse::<AgentID>().unwrap(),
     );
 
     // Wait until the sub-agent is deployed from local config with the value read at startup.

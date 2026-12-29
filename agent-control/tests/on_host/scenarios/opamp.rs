@@ -128,7 +128,7 @@ agents:
     });
 
     let subagent_instance_id = get_instance_id(
-        &AgentID::try_from("nr-sleep-agent").unwrap(),
+        &"nr-sleep-agent".parse::<AgentID>().unwrap(),
         dirs.base_paths(),
     );
 
@@ -226,7 +226,7 @@ fn onhost_opamp_sub_agent_local_effective_config_with_env_var() {
     let _agent_control =
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     retry(60, Duration::from_secs(1), || {
         {
@@ -330,7 +330,7 @@ fn onhost_opamp_sub_agent_reconfirms_remote_config_status_after_restart() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     // The sub-agent waits for the remote config to be set, it cannot be empty since it would default to
     // local which does not exist.
@@ -416,7 +416,7 @@ fn onhost_opamp_sub_agent_remote_effective_config() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     retry(60, Duration::from_secs(1), || {
         {
@@ -459,7 +459,7 @@ fn onhost_opamp_sub_agent_empty_local_effective_config() {
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     retry(60, Duration::from_secs(1), || {
         {
@@ -516,7 +516,7 @@ checks:
         .with_agent("no-executables", agent_type_wo_exec)
         .write(dirs.local_dir());
 
-    let sub_agent_id = AgentID::try_from("no-executables").unwrap();
+    let sub_agent_id = "no-executables".parse::<AgentID>().unwrap();
     let local_values_config = "fake_variable: valid local config\n";
     create_local_config(
         sub_agent_id.to_string(),

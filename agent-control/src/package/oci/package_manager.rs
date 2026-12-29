@@ -519,7 +519,7 @@ mod tests {
     #[test]
     fn test_removes_untracked_packages_on_install() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
 
         let root_dir = tempdir().unwrap();
 
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn test_removes_only_packages_from_agent_id() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
 
         let root_dir = tempdir().unwrap();
 
@@ -566,7 +566,7 @@ mod tests {
         // Existing package from a different agent id should not be removed
         let other_agent_package = get_package_path(
             root_dir.path(),
-            &AgentID::try_from("other-agent-id").unwrap(),
+            &"other-agent-id".parse::<AgentID>().unwrap(),
             &new_package_version("v0"),
         )
         .unwrap();
@@ -590,7 +590,7 @@ mod tests {
     #[test]
     fn test_removes_older_packages_when_new_installs() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
 
         let root_dir = tempdir().unwrap();
 
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn test_supports_rollback() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
 
         let root_dir = tempdir().unwrap();
 
@@ -658,7 +658,7 @@ mod tests {
     #[test]
     fn test_install_success() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let root_dir = tempdir().unwrap();
@@ -686,7 +686,7 @@ mod tests {
     #[test]
     fn test_install_extraction_failure() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let root_dir = tempdir().unwrap();
@@ -722,7 +722,7 @@ mod tests {
         let downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let temp_dir = tempdir().unwrap();
@@ -754,7 +754,7 @@ mod tests {
         let mut downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let temp_dir = tempdir().unwrap();
@@ -792,7 +792,7 @@ mod tests {
         let mut downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let temp_dir = tempdir().unwrap();
@@ -839,7 +839,7 @@ mod tests {
         let mut downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
 
         let temp_dir = tempdir().unwrap();
@@ -886,7 +886,7 @@ mod tests {
         let downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_path = PathBuf::from("/path/to/package");
 
         directory_manager
@@ -910,7 +910,7 @@ mod tests {
         let downloader = MockOCIDownloader::new();
         let mut directory_manager = MockDirectoryManager::new();
 
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_path = PathBuf::from("/path/to/package");
 
         directory_manager
@@ -935,7 +935,7 @@ mod tests {
     #[test]
     fn test_install_skips_download_if_already_installed() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let package_data = test_package_data();
         let remote_dir = tempdir().unwrap();
 
@@ -960,7 +960,7 @@ mod tests {
     #[test]
     fn test_install_runs_hook_even_when_package_already_present() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let mut package_data = test_package_data();
         package_data.post_download_hook = Some(PostDownloadHook {
             path: "nr-agent-control-nonexistent-hook-command".to_string(),
@@ -993,7 +993,7 @@ mod tests {
     #[test]
     fn test_install_fails_when_post_download_hook_fails() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let mut package_data = test_package_data();
         package_data.post_download_hook = Some(PostDownloadHook {
             path: "nr-agent-control-nonexistent-hook-command".to_string(),
@@ -1027,7 +1027,7 @@ mod tests {
     #[test]
     fn test_install_runs_successful_hook_when_package_already_present() {
         let mut downloader = MockOCIDownloader::new();
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let mut package_data = test_package_data();
         // Cross-platform hook that exits 0 with no side effects: run the test binary with `--list`,
         // which makes the test harness list its tests and exit successfully.
@@ -1059,8 +1059,8 @@ mod tests {
 
     #[test]
     fn test_remove_agent_packages_deletes_only_that_agent() {
-        let agent_id_to_remove = AgentID::try_from("agent-id").unwrap();
-        let other_agent_id = AgentID::try_from("other-agent-id").unwrap();
+        let agent_id_to_remove = "agent-id".parse::<AgentID>().unwrap();
+        let other_agent_id = "other-agent-id".parse::<AgentID>().unwrap();
         let root_dir = tempdir().unwrap();
 
         let agent_package =
@@ -1091,7 +1091,7 @@ mod tests {
 
     #[test]
     fn test_remove_agent_packages_is_ok_when_missing() {
-        let agent_id = AgentID::try_from("agent-id").unwrap();
+        let agent_id = "agent-id".parse::<AgentID>().unwrap();
         let root_dir = tempdir().unwrap();
 
         let pm = OCIPackageManager::new(

@@ -30,9 +30,12 @@ impl AgentIdentity {
             AgentID::AgentControl,
             // This is a safe unwrap because we are creating the AgentTypeID from a string that we know is valid.
             // Unit tests will catch any issues with the string format, before it gets to be released.
-            AgentTypeID::try_from(ac_agent_type_id.as_str()).unwrap_or_else(|_| {
-                panic!("Fail to create AC Agent Type ID from: {ac_agent_type_id}")
-            }),
+            ac_agent_type_id
+                .as_str()
+                .parse::<AgentTypeID>()
+                .unwrap_or_else(|_| {
+                    panic!("Fail to create AC Agent Type ID from: {ac_agent_type_id}")
+                }),
         ))
     }
 }
@@ -68,8 +71,8 @@ pub mod tests {
     impl Default for AgentIdentity {
         fn default() -> Self {
             AgentIdentity {
-                id: AgentID::try_from("default").unwrap(),
-                agent_type_id: AgentTypeID::try_from("default/default:0.0.1").unwrap(),
+                id: "default".parse::<AgentID>().unwrap(),
+                agent_type_id: "default/default:0.0.1".parse::<AgentTypeID>().unwrap(),
             }
         }
     }

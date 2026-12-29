@@ -5,6 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::env::{self, VarError};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::time::Duration;
 
 const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,7 +84,7 @@ impl<'de> Deserialize<'de> for ProxyUrl {
     {
         let s: Option<String> = Option::deserialize(deserializer)?;
         let proxy_url = s
-            .map(|s| Self::try_from(s.as_str()).map_err(serde::de::Error::custom))
+            .map(|s| s.as_str().parse::<Self>().map_err(serde::de::Error::custom))
             .transpose()?
             .unwrap_or_default();
         Ok(proxy_url)
@@ -102,10 +103,10 @@ impl Serialize for ProxyUrl {
     }
 }
 
-impl TryFrom<&str> for ProxyUrl {
-    type Error = ProxyError;
+impl FromStr for ProxyUrl {
+    type Err = ProxyError;
 
-    fn try_from(s: &str) -> Result<Self, Self::Error> {
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.is_empty() {
             return Ok(Self(None));
         }
@@ -208,7 +209,7 @@ impl ProxyConfig {
             .or_else(|_| env_var(HTTP_PROXY_ENV_NAME))
             .unwrap_or_default()
             .as_str()
-            .try_into()?;
+            .parse()?;
         Ok(ProxyConfig { url, ..self })
     }
 }
@@ -219,7 +220,7 @@ impl TryFrom<crate::cli::common::proxy_config::ProxyConfig> for ProxyConfig {
     fn try_from(value: crate::cli::common::proxy_config::ProxyConfig) -> Result<Self, Self::Error> {
         let url = value.proxy_url.unwrap_or_default();
         Ok(Self {
-            url: ProxyUrl::try_from(url.as_str())?,
+            url: url.as_str().parse::<ProxyUrl>()?,
             ca_bundle_dir: PathBuf::from(value.proxy_ca_bundle_dir.unwrap_or_default()),
             ca_bundle_file: PathBuf::from(value.proxy_ca_bundle_file.unwrap_or_default()),
             ignore_system_proxy: value.ignore_system_proxy,
@@ -239,7 +240,7 @@ pub(crate) mod tests {
         /// Convenient builder function for testing
         pub(crate) fn from_url(url: String) -> ProxyConfig {
             ProxyConfig {
-                url: url.as_str().try_into().unwrap(),
+                url: url.as_str().parse().unwrap(),
                 ..Default::default()
             }
         }
@@ -251,7 +252,7 @@ pub(crate) mod tests {
             ignore_system_proxy: bool,
         ) -> Self {
             Self {
-                url: url.try_into().unwrap(),
+                url: url.parse().unwrap(),
                 ca_bundle_dir: PathBuf::from(ca_bundle_dir.unwrap_or_default()),
                 ca_bundle_file: PathBuf::from(ca_bundle_file.unwrap_or_default()),
                 ignore_system_proxy,
@@ -284,7 +285,7 @@ pub(crate) mod tests {
                 _name: "just url",
                 content: r#"url: "http://localhost:8888""#,
                 expected: ProxyConfig {
-                    url: "http://localhost:8888".try_into().unwrap(),
+                    url: "http://localhost:8888".parse().unwrap(),
                     ..Default::default()
                 },
             },
@@ -295,7 +296,7 @@ pub(crate) mod tests {
                     ca_bundle_dir: "/path/to/ca_bundle"
                 "#,
                 expected: ProxyConfig {
-                    url: "http://localhost:8888".try_into().unwrap(),
+                    url: "http://localhost:8888".parse().unwrap(),
                     ca_bundle_dir: PathBuf::from("/path/to/ca_bundle"),
                     ..Default::default()
                 },
@@ -307,7 +308,7 @@ pub(crate) mod tests {
                     ca_bundle_file: "/path/to/ca_bundle.pem"
                 "#,
                 expected: ProxyConfig {
-                    url: "http://localhost:8888".try_into().unwrap(),
+                    url: "http://localhost:8888".parse().unwrap(),
                     ca_bundle_dir: PathBuf::default(),
                     ca_bundle_file: PathBuf::from("/path/to/ca_bundle.pem"),
                     ..Default::default()
@@ -320,7 +321,7 @@ pub(crate) mod tests {
                     ignore_system_proxy: true
                 "#,
                 expected: ProxyConfig {
-                    url: "http://localhost:8888".try_into().unwrap(),
+                    url: "http://localhost:8888".parse().unwrap(),
                     ignore_system_proxy: true,
                     ..Default::default()
                 },
@@ -334,7 +335,7 @@ pub(crate) mod tests {
                     ignore_system_proxy: true
                 "#,
                 expected: ProxyConfig {
-                    url: "http://localhost:8888".try_into().unwrap(),
+                    url: "http://localhost:8888".parse().unwrap(),
                     ca_bundle_dir: PathBuf::from("/path/to/ca_bundle"),
                     ca_bundle_file: PathBuf::from("/path/to/ca_bundle.pem"),
                     ignore_system_proxy: true,
@@ -383,25 +384,25 @@ pub(crate) mod tests {
                 name: "No system proxy configured and proxy url",
                 env_values: HashMap::from([("SOME_OTHER", "env-variable")]),
                 config: ProxyConfig::from_url("http://localhost:8888".to_string()),
-                expected: "http://localhost:8888".try_into().unwrap(),
+                expected: "http://localhost:8888".parse().unwrap(),
             },
             TestCase {
                 name: "Config url proxy has priority over system proxy",
                 env_values: HashMap::from([("HTTPS_PROXY", "http://other.proxy:9999")]),
                 config: ProxyConfig::from_url("http://localhost:8888".to_string()),
-                expected: "http://localhost:8888".try_into().unwrap(),
+                expected: "http://localhost:8888".parse().unwrap(),
             },
             TestCase {
                 name: "HTTPS_PROXY env variable value is used",
                 env_values: HashMap::from([("HTTPS_PROXY", "http://other.proxy:9999")]),
                 config: ProxyConfig::default(),
-                expected: "http://other.proxy:9999".try_into().unwrap(),
+                expected: "http://other.proxy:9999".parse().unwrap(),
             },
             TestCase {
                 name: "HTTP_PROXY env variable value is used",
                 env_values: HashMap::from([("HTTP_PROXY", "http://other.proxy:9999")]),
                 config: ProxyConfig::default(),
-                expected: "http://other.proxy:9999".try_into().unwrap(),
+                expected: "http://other.proxy:9999".parse().unwrap(),
             },
             TestCase {
                 name: "HTTPS_PROXY has more priority",
@@ -410,7 +411,7 @@ pub(crate) mod tests {
                     ("HTTP_PROXY", "http://other.proxy:9999"),
                 ]),
                 config: ProxyConfig::default(),
-                expected: "http://one.proxy:9999".try_into().unwrap(),
+                expected: "http://one.proxy:9999".parse().unwrap(),
             },
             TestCase {
                 name: "System proxy is ignored when the corresponding configuration is set",

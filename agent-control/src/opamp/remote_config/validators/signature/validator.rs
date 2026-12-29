@@ -280,7 +280,7 @@ pub mod tests {
     #[test]
     fn test_noop_signature_validator() {
         let rc = OpampRemoteConfig::new(
-            AgentID::try_from("test").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
             Hash::from("test_payload"),
             ConfigState::Applying,
             ConfigurationMap::default(),
@@ -300,7 +300,7 @@ pub mod tests {
     #[case::all_signatures_missing(
         AgentIdentity::default(),
         OpampRemoteConfig::new(
-            AgentID::try_from("test").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
             Hash::from("test_payload"),
             ConfigState::Applying,
             ConfigurationMap::new(HashMap::from([
@@ -312,7 +312,7 @@ pub mod tests {
     #[case::signature_missing(
         AgentIdentity::default(),
         OpampRemoteConfig::new(
-            AgentID::try_from("test").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
             Hash::from("test_payload"),
             ConfigState::Applying,
             ConfigurationMap::new(HashMap::from([(
@@ -329,7 +329,7 @@ pub mod tests {
     #[case::invalid_sub_agent_signature(
         AgentIdentity::default(),
         OpampRemoteConfig::new(
-            AgentID::try_from("test").unwrap(),
+            "test".parse::<AgentID>().unwrap(),
             Hash::from("test_payload"),
             ConfigState::Applying,
             ConfigurationMap::new(HashMap::from([(

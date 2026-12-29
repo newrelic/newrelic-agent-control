@@ -94,7 +94,7 @@ deployment:
         assert_eq!(definitions.len(), 1);
         assert_eq!(
             definitions[0].agent_type_id(),
-            &AgentTypeID::try_from("ns/valid:0.0.0").unwrap()
+            &"ns/valid:0.0.0".parse::<AgentTypeID>().unwrap()
         );
     }
 

@@ -35,7 +35,7 @@ fn version_bump_preserves_instance_id() {
     let _ac = start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let ac_id = get_instance_id(&AgentID::AgentControl, dirs.base_paths());
-    let agent_id_typed = AgentID::try_from(agent_id).unwrap();
+    let agent_id_typed = agent_id.parse::<AgentID>().unwrap();
 
     // Deploy v1 and wait for AC to report it in its effective config.
     opamp_server.set_config_response(
@@ -93,7 +93,7 @@ fn type_change_resets_instance_id() {
     let _ac = start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let ac_id = get_instance_id(&AgentID::AgentControl, dirs.base_paths());
-    let agent_id_typed = AgentID::try_from(agent_id).unwrap();
+    let agent_id_typed = agent_id.parse::<AgentID>().unwrap();
 
     // Deploy type A and wait for AC to confirm.
     opamp_server.set_config_response(

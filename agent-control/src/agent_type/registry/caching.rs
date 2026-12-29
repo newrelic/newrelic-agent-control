@@ -66,7 +66,10 @@ mod tests {
     use assert_matches::assert_matches;
 
     fn agent_type_id(name: &str) -> AgentTypeID {
-        AgentTypeID::try_from(format!("ns/{name}:0.0.0").as_str()).unwrap()
+        format!("ns/{name}:0.0.0")
+            .as_str()
+            .parse::<AgentTypeID>()
+            .unwrap()
     }
 
     #[test]

@@ -177,7 +177,7 @@ var_e:
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     let expected_config = r#"
 var_a: a
@@ -279,7 +279,7 @@ rendered:
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     // The override value itself references the sub-agent's filesystem dir via `${nr-path:...}`.
     // This placeholder is expanded before the value is used to fill the agent type's variable
@@ -390,7 +390,7 @@ files:
         start_agent_control_with_custom_config(dirs.base_paths(), AGENT_CONTROL_MODE_ON_HOST);
 
     let sub_agent_instance_id =
-        get_instance_id(&AgentID::try_from(agent_id).unwrap(), dirs.base_paths());
+        get_instance_id(&agent_id.parse::<AgentID>().unwrap(), dirs.base_paths());
 
     let initial_agent_config = r#"
 config_agent:

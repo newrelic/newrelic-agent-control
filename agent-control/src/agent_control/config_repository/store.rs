@@ -202,7 +202,7 @@ pub(crate) mod tests {
         agents: {}
         host_id: some
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -228,7 +228,7 @@ pub(crate) mod tests {
         agents: {}
         host_id: some
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -240,7 +240,7 @@ pub(crate) mod tests {
             agent_type: "namespace/name:0.0.2"
         chart_version: "1.0.0"
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -257,9 +257,9 @@ pub(crate) mod tests {
         let expected = AgentControlConfig {
             dynamic: AgentControlDynamicConfig {
                 agents: HashMap::from([(
-                    AgentID::try_from("rolldice").unwrap(),
+                    "rolldice".parse::<AgentID>().unwrap(),
                     SubAgentConfig {
-                        agent_type: AgentTypeID::try_from("namespace/name:0.0.2").unwrap(),
+                        agent_type: "namespace/name:0.0.2".parse::<AgentTypeID>().unwrap(),
                     },
                 )]),
                 version: None,
@@ -281,7 +281,7 @@ pub(crate) mod tests {
         agents: {}
         host_id: some
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -299,9 +299,9 @@ pub(crate) mod tests {
         let expected = AgentControlConfig {
             dynamic: AgentControlDynamicConfig {
                 agents: HashMap::from([(
-                    AgentID::try_from("rolldice").unwrap(),
+                    "rolldice".parse::<AgentID>().unwrap(),
                     SubAgentConfig {
-                        agent_type: AgentTypeID::try_from("namespace/name:0.0.2").unwrap(),
+                        agent_type: "namespace/name:0.0.2".parse::<AgentTypeID>().unwrap(),
                     },
                 )]),
                 ..Default::default()
@@ -329,7 +329,7 @@ pub(crate) mod tests {
         agents: {}
         host_id: some
         "#
-        .try_into()
+        .parse()
         .unwrap();
         config_repository
             .store_local(&AgentID::AgentControl, &local_config)
@@ -366,7 +366,7 @@ pub(crate) mod tests {
           overrideme:
             agent_type: "namespace/overrideme:0.0.1"
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -384,9 +384,9 @@ pub(crate) mod tests {
         let expected = AgentControlConfig {
             dynamic: AgentControlDynamicConfig {
                 agents: HashMap::from([(
-                    AgentID::try_from("overrideme").unwrap(),
+                    "overrideme".parse::<AgentID>().unwrap(),
                     SubAgentConfig {
-                        agent_type: AgentTypeID::try_from("namespace/from.env:0.0.2").unwrap(),
+                        agent_type: "namespace/from.env:0.0.2".parse::<AgentTypeID>().unwrap(),
                     },
                 )]),
                 ..Default::default()
@@ -410,7 +410,7 @@ pub(crate) mod tests {
         host_id: some
         chart_values: "1.0.0"
         "#
-        .try_into()
+        .parse()
         .unwrap();
 
         config_repository
@@ -434,7 +434,7 @@ pub(crate) mod tests {
     fn load_local_warns_on_unexpected_fields() {
         let config_repository = InMemoryConfigRepository::default();
         let local_config = "agents: {}\nunknown_top: 1\nserver:\n  typo_field: 1\n"
-            .try_into()
+            .parse()
             .unwrap();
         config_repository
             .store_local(&AgentID::AgentControl, &local_config)
@@ -452,7 +452,7 @@ pub(crate) mod tests {
     #[tracing_test::traced_test]
     fn load_remote_warns_on_unexpected_fields() {
         let config_repository = InMemoryConfigRepository::default();
-        let local_config = "agents: {}\nhost_id: some\n".try_into().unwrap();
+        let local_config = "agents: {}\nhost_id: some\n".parse().unwrap();
         config_repository
             .store_local(&AgentID::AgentControl, &local_config)
             .unwrap();
@@ -463,7 +463,7 @@ pub(crate) mod tests {
             typo_agent: 1
         unknown_remote: 1
         "#
-        .try_into()
+        .parse()
         .unwrap();
         config_repository
             .store_remote(

@@ -188,7 +188,7 @@ impl<C: K8sClient> K8sGarbageCollector<C> {
             .ok_or(K8sGarbageCollectorError::MissingLabels)?
             .as_str();
 
-        match AgentID::try_from(agent_id_from_labels) {
+        match agent_id_from_labels.parse::<AgentID>() {
             Ok(id) => mode.should_delete_agent_id(&id, obj_meta),
             // We must not delete anything with reserved AgentIDs (currently only Agent Control)
             Err(AgentIDError::Reserved(_)) => Ok(false),
@@ -387,8 +387,9 @@ mod tests {
             namespace_agents: TEST_NAMESPACE_AGENTS.to_string(),
         };
         let ac_id = &AgentID::AgentControl;
-        let ac_type_id =
-            &AgentTypeID::try_from("newrelic/com.newrelic.agent_control:0.0.1").unwrap();
+        let ac_type_id = &"newrelic/com.newrelic.agent_control:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
 
         assert!(matches!(
             garbage_collector.collect(ac_id, ac_type_id),
@@ -430,8 +431,10 @@ mod tests {
             namespace: TEST_NAMESPACE.to_string(),
             namespace_agents: TEST_NAMESPACE_AGENTS.to_string(),
         };
-        let ac_id = &AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = &AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let ac_id = &"foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = &"newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
 
         assert!(garbage_collector.collect(ac_id, agent_type_id).is_ok());
     }
@@ -504,8 +507,10 @@ mod tests {
     #[test]
     fn retain_skips_dynamic_object_with_matching_annotation() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let cm = new_dynamic_object(&agent_id, Some(&agent_type_id), TEST_NAMESPACE);
 
         let active_agents = HashMap::from([(agent_id, agent_type_id)]);
@@ -526,8 +531,10 @@ mod tests {
     #[test]
     fn collect_deletes_dynamic_object_with_matching_annotation() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let cm = new_dynamic_object(&agent_id, Some(&agent_type_id), TEST_NAMESPACE);
 
         let mut k8s_client = mock_k8s_client_listing_objects(vec![], vec![], vec![cm]);
@@ -549,8 +556,10 @@ mod tests {
     #[test]
     fn retain_skips_dynamic_object_without_annotation() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let cm = new_dynamic_object_without_owned_by(&agent_id, None, TEST_NAMESPACE);
 
         let active_agents = HashMap::from([(agent_id, agent_type_id)]);
@@ -571,8 +580,10 @@ mod tests {
     #[test]
     fn collect_skips_dynamic_object_without_annotation() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let cm = new_dynamic_object_without_owned_by(&agent_id, None, TEST_NAMESPACE);
 
         let mut k8s_client = mock_k8s_client_listing_objects(vec![], vec![], vec![cm]);
@@ -593,9 +604,13 @@ mod tests {
     #[test]
     fn on_agent_type_changed_collects_old_type_objects_only() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let old_type = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
-        let new_type = AgentTypeID::try_from("newrelic/com.example.foo:0.0.2").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let old_type = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
+        let new_type = "newrelic/com.example.foo:0.0.2"
+            .parse::<AgentTypeID>()
+            .unwrap();
 
         // Only the object annotated with the OLD type should be deleted.
         let old_obj = new_dynamic_object(&agent_id, Some(&old_type), TEST_NAMESPACE);
@@ -646,7 +661,7 @@ mod tests {
     #[test]
     fn retain_skips_dynamic_object_for_inactive_agent_without_owned_by() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
         let cm = new_dynamic_object_without_owned_by(&agent_id, None, TEST_NAMESPACE);
 
         let active_agents: HashMap<AgentID, AgentTypeID> = HashMap::new();
@@ -667,8 +682,10 @@ mod tests {
     #[test]
     fn retain_deletes_dynamic_object_for_inactive_agent_with_sub_agent_owned_by() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let agent_type_id = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let agent_type_id = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
         let cm = new_dynamic_object(&agent_id, Some(&agent_type_id), TEST_NAMESPACE);
 
         let active_agents: HashMap<AgentID, AgentTypeID> = HashMap::new();
@@ -693,9 +710,13 @@ mod tests {
     #[test]
     fn retain_deletes_dynamic_object_with_mismatched_annotation() {
         let type_meta = TypeMeta::default();
-        let agent_id = AgentID::try_from("foo-agent").unwrap();
-        let active_type = AgentTypeID::try_from("newrelic/com.example.foo:0.0.1").unwrap();
-        let old_type = AgentTypeID::try_from("newrelic/com.example.bar:0.0.1").unwrap();
+        let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+        let active_type = "newrelic/com.example.foo:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
+        let old_type = "newrelic/com.example.bar:0.0.1"
+            .parse::<AgentTypeID>()
+            .unwrap();
 
         // The object on the cluster carries the OLD type annotation.
         let cm = new_dynamic_object(&agent_id, Some(&old_type), TEST_NAMESPACE);

@@ -45,8 +45,8 @@ fn k8s_instance_id_store() {
     let k8s_client = Arc::new(SyncK8sClient::try_new(tokio_runtime()).unwrap());
     let k8s_store = Arc::new(ConfigMapStore::new(k8s_client.clone(), test_ns.clone()));
 
-    let agent_id_1 = AgentID::try_from(AGENT_ID_1).unwrap();
-    let agent_id_2 = AgentID::try_from(AGENT_ID_2).unwrap();
+    let agent_id_1 = AGENT_ID_1.parse::<AgentID>().unwrap();
+    let agent_id_2 = AGENT_ID_2.parse::<AgentID>().unwrap();
 
     let instance_id_storer = Storer::from(k8s_store.clone());
     let instance_id_getter =
@@ -84,8 +84,8 @@ fn k8s_hash_in_config_map() {
 
     let k8s_client = Arc::new(SyncK8sClient::try_new(tokio_runtime()).unwrap());
     let k8s_store = Arc::new(ConfigMapStore::new(k8s_client.clone(), test_ns.clone()));
-    let agent_id_1 = AgentID::try_from(AGENT_ID_1).unwrap();
-    let agent_id_2 = AgentID::try_from(AGENT_ID_2).unwrap();
+    let agent_id_1 = AGENT_ID_1.parse::<AgentID>().unwrap();
+    let agent_id_2 = AGENT_ID_2.parse::<AgentID>().unwrap();
 
     let config_repository = ConfigRepo::new(k8s_store);
 
@@ -106,7 +106,7 @@ fn k8s_hash_in_config_map() {
         .store_remote(
             &agent_id_1,
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.1").unwrap(),
+                "test/test_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
             ),
             &remote_config_1,
         )
@@ -128,7 +128,7 @@ fn k8s_hash_in_config_map() {
         .store_remote(
             &agent_id_2,
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.2").unwrap(),
+                "test/test_agent_type:0.0.2".parse::<AgentTypeID>().unwrap(),
             ),
             &remote_config_2,
         )
@@ -156,8 +156,8 @@ fn k8s_value_repository_config_map() {
 
     let k8s_client = Arc::new(SyncK8sClient::try_new(tokio_runtime()).unwrap());
     let k8s_store = Arc::new(ConfigMapStore::new(k8s_client, test_ns.clone()));
-    let agent_id_1 = AgentID::try_from(AGENT_ID_1).unwrap();
-    let agent_id_2 = AgentID::try_from(AGENT_ID_2).unwrap();
+    let agent_id_1 = AGENT_ID_1.parse::<AgentID>().unwrap();
+    let agent_id_2 = AGENT_ID_2.parse::<AgentID>().unwrap();
     let mut value_repository = ConfigRepo::new(k8s_store.clone());
     let capabilities = default_capabilities();
     // without values the none is expected
@@ -189,7 +189,7 @@ fn k8s_value_repository_config_map() {
         .store_remote(
             &agent_id_1,
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.1").unwrap(),
+                "test/test_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
             ),
             &remote_values,
         )
@@ -229,7 +229,7 @@ fn k8s_value_repository_config_map() {
         .store_remote(
             &agent_id_2,
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.1").unwrap(),
+                "test/test_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
             ),
             &remote_values_agent_2,
         )
@@ -324,7 +324,7 @@ fn k8s_multiple_store_entries() {
 
     let k8s_client = Arc::new(SyncK8sClient::try_new(tokio_runtime()).unwrap());
     let k8s_store = Arc::new(ConfigMapStore::new(k8s_client.clone(), test_ns.clone()));
-    let agent_id = AgentID::try_from(AGENT_ID_1).unwrap();
+    let agent_id = AGENT_ID_1.parse::<AgentID>().unwrap();
 
     // Persisters sharing the ConfigMap
     let config_repository = ConfigRepo::new(k8s_store.clone());
@@ -342,7 +342,7 @@ fn k8s_multiple_store_entries() {
         .store_remote(
             &agent_id,
             ResourceOwnership::SubAgent(
-                AgentTypeID::try_from("test/test_agent_type:0.0.1").unwrap(),
+                "test/test_agent_type:0.0.1".parse::<AgentTypeID>().unwrap(),
             ),
             &remote_config,
         )

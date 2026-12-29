@@ -836,8 +836,8 @@ pub mod tests {
     #[test]
     fn test_check_subagent_version_publishes_per_package_identifying_attributes() {
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("multi-pkg-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "multi-pkg-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let packages: RenderedPackages = HashMap::from([
@@ -943,8 +943,8 @@ pub mod tests {
         };
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("spawn-failure-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "spawn-failure-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
             config_hash: ConfigHash::test_default(),
@@ -1017,8 +1017,8 @@ pub mod tests {
         ];
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("graceful-stop-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "graceful-stop-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
             config_hash: ConfigHash::test_default(),
@@ -1123,8 +1123,8 @@ pub mod tests {
             vec![ExecutableData::new(exec_id("exiting"), bin.to_string()).with_args(args)];
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("exit-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "exit-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         // The tracker is built as in production, so on Windows the Job Object only kills its
         // processes on close when Agent Control is not detaching.
@@ -1234,8 +1234,8 @@ pub mod tests {
             vec![ExecutableData::new(exec_id("long-running"), "cmd".to_string()).with_args(args)];
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("kill-stop-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "kill-stop-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
             config_hash: ConfigHash::test_default(),
@@ -1277,7 +1277,7 @@ pub mod tests {
 
         let agent_identity = AgentIdentity::from((
             "wrong-command".to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1347,7 +1347,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             "start-test-agent".to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let supervisor = NotStartedSupervisorOnHost {
             config_hash: ConfigHash::test_default(),
@@ -1397,7 +1397,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             "wrong-command".to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1450,7 +1450,7 @@ declared-dir:
         let agent_id = UniqueAgentID::build();
         let agent_identity = AgentIdentity::from((
             agent_id.clone().into(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let logging_dir = tempfile::tempdir().unwrap();
         let stdout_log =
@@ -1499,7 +1499,7 @@ declared-dir:
             .with_last_retry_interval(Duration::new(30, 0));
         let agent_identity = AgentIdentity::from((
             UniqueAgentID::build().into(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         let logging_dir = tempfile::tempdir().unwrap();
         let stdout_log =
@@ -1580,7 +1580,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             "wrong-command".to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1644,8 +1644,8 @@ declared-dir:
         ];
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("retry-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "retry-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1705,7 +1705,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             exec_id.to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1778,7 +1778,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             exec_id.to_owned().try_into().unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let agent = NotStartedSupervisorOnHost {
@@ -1968,7 +1968,7 @@ declared-dir:
             config_hash: ConfigHash::test_default(),
             agent_identity: AgentIdentity::from((
                 "echo-process".to_owned().try_into().unwrap(),
-                AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+                "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
             )),
             executables: vec![exec],
             health_config: None,
@@ -2077,7 +2077,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("test-agent".to_string()).unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let supervisor = NotStartedSupervisorOnHost {
@@ -2190,7 +2190,7 @@ declared-dir:
     ) -> NotStartedSupervisorOnHost<MockPackageManager, TestProcessGroupTracker> {
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("test-agent".to_string()).unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
         NotStartedSupervisorOnHost {
             config_hash: ConfigHash::test_default(),
@@ -2216,8 +2216,8 @@ declared-dir:
         let dir = tempfile::tempdir().unwrap();
         let agent_id = AgentID::try_from("test-agent".to_string()).unwrap();
         let other_agent_id = AgentID::try_from("other-agent".to_string()).unwrap();
-        let declared = ExecId::try_from("declared").unwrap();
-        let removed = ExecId::try_from("removed").unwrap();
+        let declared = "declared".parse::<ExecId>().unwrap();
+        let removed = "removed".parse::<ExecId>().unwrap();
         let config_hash = ConfigHash::test_default();
         let tracker = CountingProcessGroupTracker::tracking_groups(vec![
             GroupPrefix::new(&agent_id, &declared, &config_hash),
@@ -2228,7 +2228,7 @@ declared-dir:
             config_hash: ConfigHash::test_default(),
             agent_identity: AgentIdentity::from((
                 agent_id.clone(),
-                AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+                "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
             )),
             executables: vec![ExecutableData::new(declared, "does-not-exist".to_string())],
             health_config: None,
@@ -2340,7 +2340,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("test-agent".to_string()).unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         // Start with logging DISABLED
@@ -2475,7 +2475,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("test-agent".to_string()).unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         // Start with logging ENABLED
@@ -2595,8 +2595,8 @@ declared-dir:
         };
 
         let agent_identity = AgentIdentity::from((
-            AgentID::try_from("health-agent").unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "health-agent".parse::<AgentID>().unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         let supervisor = NotStartedSupervisorOnHost {
@@ -2673,7 +2673,7 @@ declared-dir:
 
         let agent_identity = AgentIdentity::from((
             AgentID::try_from("test-agent".to_string()).unwrap(),
-            AgentTypeID::try_from("ns/test:0.1.2").unwrap(),
+            "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
         ));
 
         // Start with logging DISABLED

@@ -118,7 +118,7 @@ pub mod tests {
             let id = format!("fast-{i}").try_into().unwrap();
             sub_agents.insert(id, sub_agent_exiting_after(fast));
         }
-        sub_agents.insert("slow".try_into().unwrap(), sub_agent_exiting_after(slow));
+        sub_agents.insert("slow".parse().unwrap(), sub_agent_exiting_after(slow));
 
         let start = Instant::now();
         sub_agents.on_agent_control_exit();

@@ -64,7 +64,9 @@ mod tests {
     #[case::windows(Environment::Windows, "host-windows-com.fake_name-0.1.0")]
     #[case::kubernetes(Environment::K8s, "kubernetes-com.fake_name-0.1.0")]
     fn builds_tag_per_environment(#[case] environment: Environment, #[case] expected_tag: &str) {
-        let agent_type_id = AgentTypeID::try_from("fake_ns/com.fake_name:0.1.0").unwrap();
+        let agent_type_id = "fake_ns/com.fake_name:0.1.0"
+            .parse::<AgentTypeID>()
+            .unwrap();
 
         assert_eq!(
             AgentTypeTag::new(&agent_type_id, environment).as_str(),

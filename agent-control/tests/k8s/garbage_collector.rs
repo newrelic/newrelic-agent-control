@@ -79,8 +79,8 @@ fn k8s_garbage_collector_cleans_removed_agent_resources() {
     let test_ns = block_on(test.test_namespace());
 
     let agent_identity = AgentIdentity::from((
-        AgentID::try_from("sub-agent").unwrap(),
-        AgentTypeID::try_from("ns/test:1.2.3").unwrap(),
+        "sub-agent".parse::<AgentID>().unwrap(),
+        "ns/test:1.2.3".parse::<AgentTypeID>().unwrap(),
     ));
 
     let k8s_client = Arc::new(SyncK8sClient::try_new(tokio_runtime()).unwrap());
@@ -262,7 +262,7 @@ fn k8s_garbage_collector_with_missing_and_extra_kinds() {
         Some(Labels::new(&AgentID::try_from(removed_agent_id.to_string()).unwrap()).get()),
         Some(
             Annotations::new_sub_agent_owned_with_type(
-                &AgentTypeID::try_from("ns/removed:1.0.0").unwrap(),
+                &"ns/removed:1.0.0".parse::<AgentTypeID>().unwrap(),
             )
             .get(),
         ),
@@ -346,10 +346,10 @@ fn k8s_garbage_collector_does_not_remove_agent_control() {
 fn k8s_garbage_collector_deletes_only_expected_resources() {
     let mut test = block_on(K8sEnv::new());
     let test_ns = block_on(test.test_namespace());
-    let fqn = &AgentTypeID::try_from("ns/test:1.2.3").unwrap();
-    let fqn_old = &AgentTypeID::try_from("ns/test:0.0.1").unwrap();
-    let agent_id = &AgentID::try_from("agent-id").unwrap();
-    let agent_id_unknonw = &AgentID::try_from("agent-id-unknown").unwrap();
+    let fqn = &"ns/test:1.2.3".parse::<AgentTypeID>().unwrap();
+    let fqn_old = &"ns/test:0.0.1".parse::<AgentTypeID>().unwrap();
+    let agent_id = &"agent-id".parse::<AgentID>().unwrap();
+    let agent_id_unknonw = &"agent-id-unknown".parse::<AgentID>().unwrap();
 
     block_on(create_foo_cr(
         test.client.to_owned(),
@@ -433,9 +433,9 @@ fn k8s_on_agent_type_changed_version_bump_preserves_instance_id() {
     let mut test = block_on(K8sEnv::new());
     let test_ns = block_on(test.test_namespace());
 
-    let agent_id = AgentID::try_from("foo-agent").unwrap();
-    let old_type = AgentTypeID::try_from("ns/test:0.0.1").unwrap();
-    let new_type = AgentTypeID::try_from("ns/test:0.0.2").unwrap();
+    let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+    let old_type = "ns/test:0.0.1".parse::<AgentTypeID>().unwrap();
+    let new_type = "ns/test:0.0.2".parse::<AgentTypeID>().unwrap();
 
     // Create a sub-agent CR labelled for this agent and annotated with the old type.
     block_on(create_foo_cr(
@@ -491,9 +491,9 @@ fn k8s_on_agent_type_changed_new_type_changes_instance_id() {
     let mut test = block_on(K8sEnv::new());
     let test_ns = block_on(test.test_namespace());
 
-    let agent_id = AgentID::try_from("foo-agent").unwrap();
-    let old_type = AgentTypeID::try_from("ns/foo:0.0.1").unwrap();
-    let new_type = AgentTypeID::try_from("ns/bar:0.0.1").unwrap();
+    let agent_id = "foo-agent".parse::<AgentID>().unwrap();
+    let old_type = "ns/foo:0.0.1".parse::<AgentTypeID>().unwrap();
+    let new_type = "ns/bar:0.0.1".parse::<AgentTypeID>().unwrap();
 
     // Create a sub-agent CR labelled for this agent and annotated with the old type.
     block_on(create_foo_cr(

@@ -109,7 +109,7 @@ release:
     let sub_agent_instance_id = instance_id::get_instance_id(
         k8s.client.clone(),
         &ac_ns,
-        &AgentID::try_from("stall-agent").unwrap(),
+        &"stall-agent".parse::<AgentID>().unwrap(),
     );
 
     // Wait for Flux to exhaust the single install retry and mark the HelmRelease as Stalled.

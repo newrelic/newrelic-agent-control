@@ -114,7 +114,9 @@ impl OnHostCustomAgentTypeBuilder {
     pub fn empty() -> Self {
         Self {
             common: CommonCustomAgentTypeBuilder::new(
-                AgentTypeID::try_from("newrelic/com.newrelic.custom_agent:0.1.0").unwrap(),
+                "newrelic/com.newrelic.custom_agent:0.1.0"
+                    .parse::<AgentTypeID>()
+                    .unwrap(),
             ),
             executables: None,
             health: None,
@@ -155,7 +157,7 @@ impl OnHostCustomAgentTypeBuilder {
     }
 
     pub fn with_agent_type_id(mut self, agent_type_id: &str) -> Self {
-        self.common.agent_type_id = AgentTypeID::try_from(agent_type_id).unwrap();
+        self.common.agent_type_id = agent_type_id.parse::<AgentTypeID>().unwrap();
         self
     }
 
