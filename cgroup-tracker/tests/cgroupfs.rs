@@ -283,7 +283,7 @@ fn trackers_with_the_same_base_share_their_cgroups() {
     let base = TestBase::new();
     let first = base.tracker().clone();
     let second = CgroupTracker::from_parts(base.tracker().base(), base.tracker().version());
-    let name = CgroupName::try_from("shared").unwrap();
+    let name = "shared".parse::<CgroupName>().unwrap();
 
     // Each tracker spawns a child with the same name, which gets a cgroup of its own.
     let (first_cgroup, mut first_child) =
@@ -359,7 +359,7 @@ fn main_process_is_found_by_the_name_of_its_cgroup_after_a_restart() {
 #[ignore = "requires a delegated cgroup"]
 fn failed_exec_leaves_no_cgroup() {
     let base = TestBase::new();
-    let name = CgroupName::try_from("missing").unwrap();
+    let name = "missing".parse::<CgroupName>().unwrap();
 
     // The child creates and joins its cgroup, then fails to exec.
     let err = base

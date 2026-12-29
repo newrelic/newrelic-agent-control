@@ -41,7 +41,7 @@ impl TestBase {
     /// Spawns `command` in a new cgroup `name`, cleaned up when the base is dropped.
     /// Returns the name and the child, whose pid completes the cgroup.
     pub fn spawn_command(&self, name: &str, command: Command) -> (CgroupName, Child) {
-        let name = CgroupName::try_from(name).unwrap();
+        let name = name.parse::<CgroupName>().unwrap();
         let (_, child) = self.tracker.spawn_in_new_cgroup(&name, command).unwrap();
         (name, child)
     }
