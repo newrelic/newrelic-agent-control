@@ -440,20 +440,34 @@ mod tests {
         };
         use tracing_test::traced_test;
 
-        /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
-        /// tests count what happens afterwards.
-        fn spawn_in_group(
-            executable: &ExecutableData,
+        /// Starts the executable as Agent Control, with the default configuration and no log
+        /// directory.
+        fn start_executable(
             tracker: &CountingProcessGroupTracker,
-        ) -> SupervisedProcess<CountingProcessGroup> {
-            let process = SupervisedProcess::start(
+            executable: &ExecutableData,
+        ) -> Result<SupervisedProcess<CountingProcessGroup>, CommandError> {
+            SupervisedProcess::start(
                 tracker,
                 &AgentID::AgentControl,
                 executable,
                 &ConfigHash::test_default(),
                 None,
             )
-            .unwrap();
+        }
+
+        fn start_long_running_executable(
+            tracker: &CountingProcessGroupTracker,
+        ) -> Result<SupervisedProcess<CountingProcessGroup>, CommandError> {
+            start_executable(tracker, &ExecutableData::long_running())
+        }
+
+        /// Starts the executable. The kills `start` does to clear the group are forgotten, so the
+        /// tests count what happens afterwards.
+        fn spawn_in_group(
+            executable: &ExecutableData,
+            tracker: &CountingProcessGroupTracker,
+        ) -> SupervisedProcess<CountingProcessGroup> {
+            let process = start_executable(tracker, executable).unwrap();
             tracker.reset_kills();
             process
         }
@@ -528,14 +542,7 @@ mod tests {
         fn start_spawns_without_killing_when_no_group_was_left() {
             let tracker = CountingProcessGroupTracker::default();
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             assert_eq!(tracker.kills(), 0);
             process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
@@ -545,14 +552,7 @@ mod tests {
         fn start_kills_the_group_left_by_a_gone_process_before_spawning() {
             let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             assert_eq!(tracker.killed_groups(), vec![previous_group()]);
             process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
@@ -567,14 +567,7 @@ mod tests {
             );
             let tracker = CountingProcessGroupTracker::tracking_groups(vec![other_group]);
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             assert_eq!(tracker.kills(), 0);
             process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
@@ -585,13 +578,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
             tracker.fail_kills();
 
-            let result = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            );
+            let result = start_long_running_executable(&tracker);
 
             // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
@@ -603,13 +590,7 @@ mod tests {
             let executable =
                 ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
 
-            let result = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &executable,
-                &ConfigHash::test_default(),
-                None,
-            );
+            let result = start_executable(&tracker, &executable);
 
             assert!(matches!(result, Err(CommandError::Tracker(_))));
         }
@@ -618,14 +599,7 @@ mod tests {
         fn start_spawns_a_new_process_when_adopting_fails() {
             let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             // The group is cleared once before spawning.
             assert_eq!(tracker.kills(), 1);
@@ -637,13 +611,7 @@ mod tests {
             let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
             tracker.fail_kills();
 
-            let result = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            );
+            let result = start_long_running_executable(&tracker);
 
             // Spawning `long_running` succeeds, so an error means nothing was spawned.
             assert!(matches!(result, Err(CommandError::Tracker(_))));
@@ -656,14 +624,7 @@ mod tests {
                 TestMainProcess::Runs(4242),
             );
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             assert_eq!(u32::from(process.pid), 4242);
             assert_eq!(tracker.kills(), 0);
@@ -678,14 +639,7 @@ mod tests {
                 TestMainProcess::Runs(4242),
             );
 
-            let process = SupervisedProcess::start(
-                &tracker,
-                &AgentID::AgentControl,
-                &ExecutableData::long_running(),
-                &ConfigHash::test_default(),
-                None,
-            )
-            .unwrap();
+            let process = start_long_running_executable(&tracker).unwrap();
 
             assert_ne!(u32::from(process.pid), 4242);
             assert_eq!(tracker.kills(), 2);
