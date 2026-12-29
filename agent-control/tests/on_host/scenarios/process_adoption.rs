@@ -316,6 +316,8 @@ impl Scenario {
         let values: String = values.lines().map(|line| format!("  {line}\n")).collect();
         create_remote_config(
             self.agent_id.clone(),
+            // The hash here is the one computed by fleet.
+            // We don't care about it in these tests, so we use a placeholder value.
             format!("config:\n{values}hash: hash-test\nstate: applied\n"),
             self.dirs.remote_dir(),
         );
