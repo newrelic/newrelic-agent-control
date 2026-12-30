@@ -205,11 +205,10 @@ pub fn kill_stale_groups<T: ProcessGroupTracker>(
 
     for group in stale_groups {
         // Cloned because `kill_and_remove` consumes the group and the failure log still needs the prefix.
-        let exec_id = group.prefix().exec_id().clone();
-        let config_hash = group.prefix().config_hash().cloned();
-        info!(%agent_id, %exec_id, ?config_hash, "Killing a stale process group");
+        let prefix = group.prefix().clone();
+        info!(%prefix, "Killing a stale process group");
         if let Err(err) = group.kill_and_remove() {
-            warn!(%agent_id, %exec_id, ?config_hash, %err, "Failed to kill a process group");
+            warn!(%prefix, %err, "Failed to kill a process group");
         }
     }
     Ok(())
