@@ -220,7 +220,7 @@ jobs:
 
   build-e2e-runner-lima:
     name: Build e2e-runner for the Lima distros (glibc 2.28)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/install-rust-toolchain
@@ -239,7 +239,7 @@ jobs:
   on-host-linux-lima-e2e:
     name: OnHost Linux E2E tests (Lima ${{ matrix.distro.name }}) ${{ matrix.group }}
     needs: [ build-packages, build-e2e-runner-lima ]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
