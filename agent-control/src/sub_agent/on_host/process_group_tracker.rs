@@ -187,21 +187,18 @@ pub trait TrackedProcessGroup {
 
 /// Kills the groups a previous run left behind for `agent_id` that this run will not reuse.
 ///
-/// A group is kept only if it was created for `config_hash` and for one of `exec_ids`. Any other
-/// group of the agent is killed, whether or not it still holds processes.
+/// A group is kept only if it was created for `config_hash`. Any other group of the agent is
+/// killed, whether or not it still holds processes.
 ///
 /// A group that fails to be killed is logged and does not stop the others.
 pub fn kill_stale_groups<T: ProcessGroupTracker>(
     tracker: &T,
     agent_id: &AgentID,
     config_hash: &ConfigHash,
-    exec_ids: &[&ExecId],
 ) -> Result<(), ProcessGroupTrackerError> {
-    let is_current = |prefix: &GroupPrefix| {
-        prefix.config_hash() == Some(config_hash) && exec_ids.contains(&prefix.exec_id())
-    };
-    let stale_groups = tracker
-        .filter_tracked_groups(|prefix| prefix.agent_id() == agent_id && !is_current(prefix))?;
+    let stale_groups = tracker.filter_tracked_groups(|prefix| {
+        prefix.agent_id() == agent_id && prefix.config_hash() != Some(config_hash)
+    })?;
 
     for group in stale_groups {
         // Cloned because `kill_and_remove` consumes the group and the failure log still needs the prefix.
@@ -506,23 +503,6 @@ pub mod tests {
     }
 
     #[test]
-    fn kills_only_the_groups_of_the_agent_whose_executable_is_not_current() {
-        let hash = ConfigHash::test_default();
-        let tracker = CountingProcessGroupTracker::tracking_groups(vec![
-            GroupPrefix::new(&agent("agent-a"), &exec("old"), &hash),
-            GroupPrefix::new(&agent("agent-a"), &exec("new"), &hash),
-            GroupPrefix::new(&agent("agent-b"), &exec("old"), &hash),
-        ]);
-
-        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[&exec("new")]).unwrap();
-
-        assert_eq!(
-            tracker.killed_groups(),
-            vec![GroupPrefix::new(&agent("agent-a"), &exec("old"), &hash)]
-        );
-    }
-
-    #[test]
     fn kills_the_groups_created_for_another_configuration() {
         let (old, new) = (ConfigHash::test("old"), ConfigHash::test("new"));
         let tracker = CountingProcessGroupTracker::tracking_groups(vec![
@@ -531,7 +511,7 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-b"), &exec("one"), &old),
         ]);
 
-        kill_stale_groups(&tracker, &agent("agent-a"), &new, &[&exec("one")]).unwrap();
+        kill_stale_groups(&tracker, &agent("agent-a"), &new).unwrap();
 
         assert_eq!(
             tracker.killed_groups(),
@@ -547,40 +527,21 @@ pub mod tests {
             GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
         ]);
 
-        kill_stale_groups(
-            &tracker,
-            &agent("agent-a"),
-            &hash,
-            &[&exec("one"), &exec("two")],
-        )
-        .unwrap();
+        kill_stale_groups(&tracker, &agent("agent-a"), &hash).unwrap();
 
         assert_eq!(tracker.kills(), 0);
     }
 
     #[test]
-    fn kills_every_group_of_the_agent_when_it_has_no_executables() {
-        let hash = ConfigHash::test_default();
-        let tracker = CountingProcessGroupTracker::tracking_groups(vec![
-            GroupPrefix::new(&agent("agent-a"), &exec("one"), &hash),
-            GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
-        ]);
-
-        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[]).unwrap();
-
-        assert_eq!(tracker.kills(), 2);
-    }
-
-    #[test]
     fn a_failing_kill_does_not_stop_the_others() {
-        let hash = ConfigHash::test_default();
+        let (old, new) = (ConfigHash::test("old"), ConfigHash::test("new"));
         let tracker = CountingProcessGroupTracker::tracking_groups(vec![
-            GroupPrefix::new(&agent("agent-a"), &exec("one"), &hash),
-            GroupPrefix::new(&agent("agent-a"), &exec("two"), &hash),
+            GroupPrefix::new(&agent("agent-a"), &exec("one"), &old),
+            GroupPrefix::new(&agent("agent-a"), &exec("two"), &old),
         ]);
         tracker.fail_kills();
 
-        kill_stale_groups(&tracker, &agent("agent-a"), &hash, &[]).unwrap();
+        kill_stale_groups(&tracker, &agent("agent-a"), &new).unwrap();
 
         assert_eq!(tracker.kills(), 2);
     }
