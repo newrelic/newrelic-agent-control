@@ -32,26 +32,26 @@ struct DirectoryEntry {
     type_name: UNICODE_STRING,
 }
 
-/// Returns the name of every Job Object in the job directory, permanent or not. Use
-/// [crate::PermanentJobObject::open] to get a handle to each one.
+/// Returns the name and the pid of the process of every Job Object in the job directory,
+/// permanent or not. Use [crate::PermanentJobObject::open] to get a handle to each one.
 ///
 /// Listing the directory needs no privilege, but only the account running this process and
 /// `SYSTEM` have access to it. If it does not exist yet, neither does any job, so the list is
 /// empty. Like [crate::PermanentJobObject::new], it fails if the directory was not created by the
 /// account running this process. Entries that are not jobs, or whose name is not a valid
-/// [JobName], are skipped.
-pub fn list_job_names() -> Result<Vec<JobName>, JobObjectError> {
-    list_job_names_at(&directory::directory_path(), INITIAL_BUFFER_BYTES)
+/// `<name>_<pid>` (see [JobName]), are skipped.
+pub fn list_jobs() -> Result<Vec<(JobName, u32)>, JobObjectError> {
+    list_jobs_at(&directory::directory_path(), INITIAL_BUFFER_BYTES)
 }
 
 /// Lists the directory at `path`. Entries are listed by position, so a list read across queries
 /// can skip or repeat the ones created or deleted in between. It is read in a single query
 /// instead, starting with a buffer of `initial_buffer_bytes` and doubling it until the whole list
 /// fits.
-fn list_job_names_at(
+fn list_jobs_at(
     path: &str,
     initial_buffer_bytes: NonZeroUsize,
-) -> Result<Vec<JobName>, JobObjectError> {
+) -> Result<Vec<(JobName, u32)>, JobObjectError> {
     let directory = directory::open_directory_at(path).map_err(|e| {
         JobObjectError(format!("listing JobObjects: opening directory {path}: {e}"))
     })?;
@@ -86,17 +86,17 @@ fn list_job_names_at(
                 status.ok().map_err(|e| {
                     JobObjectError(format!("listing JobObjects: listing directory {path}: {e}"))
                 })?;
-                return Ok(job_names_in(&buffer));
+                return Ok(jobs_in(&buffer));
             }
         }
     }
 }
 
-/// Names of the jobs among the entries `NtQueryDirectoryObject` wrote in `buffer`.
-fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
+/// Names and pids of the jobs among the entries `NtQueryDirectoryObject` wrote in `buffer`.
+fn jobs_in(buffer: &[u64]) -> Vec<(JobName, u32)> {
     let entries = buffer.as_ptr().cast::<DirectoryEntry>();
     let capacity = size_of_val(buffer) / size_of::<DirectoryEntry>();
-    let mut names = Vec::new();
+    let mut jobs = Vec::new();
     for i in 0..capacity {
         // Safety: `i` is within the buffer, which is aligned for the entries, and the kernel wrote
         // them up to a zeroed one.
@@ -118,12 +118,12 @@ fn job_names_in(buffer: &[u64]) -> Vec<JobName> {
             );
             continue;
         }
-        match name.as_str().parse::<JobName>() {
-            Ok(job_name) => names.push(job_name),
-            Err(e) => debug!(name, "Skipping job with an invalid name: {e}"),
+        match JobName::parse_object_name(&name) {
+            Some(job) => jobs.push(job),
+            None => debug!(name, "Skipping job whose name is not `<name>_<pid>`"),
         }
     }
-    names
+    jobs
 }
 
 #[cfg(test)]
@@ -157,22 +157,22 @@ mod tests {
         #[case] initial_buffer_bytes: NonZeroUsize,
     ) {
         let path = TestDirectory::new();
-        let leaf = "test-list";
-        let name = leaf.parse::<JobName>().unwrap();
+        let leaf = "test-list_42";
+        let name = "test-list".parse::<JobName>().unwrap();
         directory::open_or_create(&path).unwrap();
-        assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
+        assert_eq!(list_jobs_at(&path, initial_buffer_bytes).unwrap(), []);
 
         // A temporary named job lives as long as its handle, which is enough to be listed.
         let descriptor = permanent_object_descriptor().unwrap();
         let job = create_new_named_temporary_job_object(&format!(r"{}\{leaf}", *path), &descriptor)
             .unwrap();
         assert_eq!(
-            list_job_names_at(&path, initial_buffer_bytes).unwrap(),
-            [name]
+            list_jobs_at(&path, initial_buffer_bytes).unwrap(),
+            [(name, 42)]
         );
 
         drop(job);
-        assert_eq!(list_job_names_at(&path, initial_buffer_bytes).unwrap(), []);
+        assert_eq!(list_jobs_at(&path, initial_buffer_bytes).unwrap(), []);
     }
 
     #[test]
@@ -186,18 +186,20 @@ mod tests {
                 .unwrap()
         };
 
-        let _job = job_at("valid-job");
+        let _job = job_at("valid-job_7");
         // Valid name, but not a job. There is no Win32 way to create an event by NT path, so it
         // uses the `Global\` alias of the namespace.
-        let event_name = format!(r"{}\valid-event", path.replacen(NAMESPACE, "Global", 1));
+        let event_name = format!(r"{}\valid-event_7", path.replacen(NAMESPACE, "Global", 1));
         // Safety: the handle is just created and owned here.
         let _event = unsafe {
             Owned::new(CreateEventW(None, true, false, &HSTRING::from(event_name)).unwrap())
         };
         // A job, but its name is not a valid `JobName`.
-        let _invalid = job_at("invalid name.");
+        let _invalid = job_at("invalid name._7");
+        // A job with a valid name, but with no pid.
+        let _without_pid = job_at("valid-job");
 
-        let names = list_job_names_at(&path, INITIAL_BUFFER_BYTES).unwrap();
-        assert_eq!(names, vec!["valid-job".parse::<JobName>().unwrap()]);
+        let jobs = list_jobs_at(&path, INITIAL_BUFFER_BYTES).unwrap();
+        assert_eq!(jobs, vec![("valid-job".parse::<JobName>().unwrap(), 7)]);
     }
 }

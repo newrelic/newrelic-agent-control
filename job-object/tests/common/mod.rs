@@ -3,8 +3,7 @@
 #![allow(dead_code)]
 
 use job_object::{
-    DELETE, JobHandle, JobName, JobNamePrefix, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE,
-    enable_privilege,
+    DELETE, JobHandle, JobName, PermanentJobObject, SE_CREATE_PERMANENT_PRIVILEGE, enable_privilege,
 };
 use std::ops::Deref;
 use std::os::windows::process::CommandExt;
@@ -141,41 +140,36 @@ impl Drop for Processes {
     }
 }
 
-/// Name of a permanent job private to a single test: `tag` must be unique among the tests, and
-/// the pid tells test processes apart.
+/// Name of a permanent job private to a single test, with the pid its object name ends with:
+/// `tag` must be unique among the tests, and the pid of the test process tells test processes
+/// apart.
 ///
 /// Creating permanent jobs needs `SeCreatePermanentPrivilege`, so it is enabled first. On drop,
 /// the job still holding the name is removed, so a failing test leaves neither processes nor
 /// names behind.
-pub struct TestJobName(JobName);
+pub struct TestJobName {
+    name: JobName,
+    pid: u32,
+}
 
 impl TestJobName {
     pub fn new() -> Self {
-        Self::with_suffix("")
+        Self::with_pid(unique_job_name(), std::process::id())
     }
 
-    /// Like [TestJobName::new], with `suffix` added to the name, e.g. the pid of a process.
-    pub fn with_suffix(suffix: &str) -> Self {
+    /// The name of the job of the process `pid`, e.g. the one [PermanentJobObject::new_with_spawned_process]
+    /// started with `name`, see [unique_job_name].
+    pub fn with_pid(name: JobName, pid: u32) -> Self {
         enable_permanent_privilege();
-        Self(unique_job_name_with(suffix))
+        Self { name, pid }
     }
 
-    /// The name [PermanentJobObject::new_with_spawned_process] gives the job of the process `pid`
-    /// it started with `prefix`, see [unique_job_name_prefix].
-    pub fn with_pid(prefix: &JobNamePrefix, pid: u32) -> Self {
-        Self(JobName::with_pid(prefix, pid))
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 }
 
-/// Prefix unique to each call, like [unique_job_name], for the jobs that
-/// [PermanentJobObject::new_with_spawned_process] names after the pid of their process. Wrap the
-/// resulting name in [TestJobName::with_pid] to remove the job on drop.
-pub fn unique_job_name_prefix() -> JobNamePrefix {
-    enable_permanent_privilege();
-    unique_job_name().as_ref().parse::<JobNamePrefix>().unwrap()
-}
-
-fn enable_permanent_privilege() {
+pub fn enable_permanent_privilege() {
     enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).expect(
         "run the `_with_privilege` tests as an account holding SeCreatePermanentPrivilege, e.g. SYSTEM",
     );
@@ -185,27 +179,23 @@ impl Deref for TestJobName {
     type Target = JobName;
 
     fn deref(&self) -> &JobName {
-        &self.0
+        &self.name
     }
 }
 
 impl Drop for TestJobName {
     fn drop(&mut self) {
-        if let Ok(Some(job)) = PermanentJobObject::open(&self.0, REMOVE_ACCESS) {
+        if let Ok(Some(job)) = PermanentJobObject::open(&self.name, self.pid, REMOVE_ACCESS) {
             let _ = job.terminate_processes_and_remove(TIMEOUT);
         }
     }
 }
 
-/// Job name unique to each call, to the running test, or the case of a parametrized test, and to
-/// this test process. It is built from the name of the test thread, which libtest sets to the test
-/// path, and a counter, so a test can ask for several.
+/// Job name unique to each call, to the running test, or the case of a parametrized test. It is
+/// built from the name of the test thread, which libtest sets to the test path, and a counter, so
+/// a test can ask for several. Pair it with the pid of the test process, so processes running the
+/// same test do not share the object name.
 pub fn unique_job_name() -> JobName {
-    unique_job_name_with("")
-}
-
-/// Like [unique_job_name], with `extra` added to the name.
-pub fn unique_job_name_with(extra: &str) -> JobName {
     let thread = std::thread::current();
     let test = thread
         .name()
@@ -218,19 +208,14 @@ pub fn unique_job_name_with(extra: &str) -> JobName {
     // Counter needed because more than one job can created from the same test
     static CALLS: AtomicU32 = AtomicU32::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    JobName::try_from(format!(
-        "integration-test-{test}-{call}-{}{}{extra}",
-        std::process::id(),
-        if extra.is_empty() { "" } else { "-" }
-    ))
-    .unwrap()
+    JobName::try_from(format!("integration-test-{test}-{call}")).unwrap()
 }
 
 /// Creates the job directory if it does not exist, for the tests that create objects in it without
 /// [PermanentJobObject::new], which is what creates it. It needs `SeCreatePermanentPrivilege`.
 pub fn ensure_job_directory() {
     let name = TestJobName::new();
-    PermanentJobObject::new(&name).unwrap();
+    PermanentJobObject::new(&name, name.pid()).unwrap();
 }
 
 /// A process tree started by [gated_cmd]: the script of its root, and how many processes it has

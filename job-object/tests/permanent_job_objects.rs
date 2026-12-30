@@ -21,12 +21,12 @@ mod common;
 use assert_matches::assert_matches;
 use common::{
     PING, Processes, REMOVE_ACCESS, TIMEOUT, TestJobName, assert_still_running,
-    child_and_grandchild, ensure_job_directory, gated_cmd, grow_tree_in, three_generations,
-    unique_job_name, unique_job_name_prefix, wait_until,
+    child_and_grandchild, enable_permanent_privilege, ensure_job_directory, gated_cmd,
+    grow_tree_in, three_generations, unique_job_name, wait_until,
 };
 use job_object::{
     DELETE, JobName, PermanentJobObject, PrivilegeError, SE_CREATE_PERMANENT_PRIVILEGE,
-    enable_privilege, list_job_names, resume_main_thread, spawn_suspended,
+    enable_privilege, list_jobs, resume_main_thread, spawn_suspended,
 };
 use rstest::rstest;
 use std::any::Any;
@@ -44,7 +44,7 @@ fn opening_a_job_that_does_not_exist_returns_none() {
     let name = unique_job_name();
 
     assert!(
-        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        PermanentJobObject::open(&name, std::process::id(), JOB_OBJECT_QUERY)
             .unwrap()
             .is_none()
     );
@@ -58,12 +58,13 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
         Err(PrivilegeError::NotHeld(_))
     );
     let name = unique_job_name();
+    let pid = std::process::id();
 
     // Without the privilege, making the job directory permanent fails if this creates it, and
     // opening it fails if `SYSTEM` already did.
-    assert!(PermanentJobObject::new(&name).is_err());
+    assert!(PermanentJobObject::new(&name, pid).is_err());
     assert!(
-        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        PermanentJobObject::open(&name, pid, JOB_OBJECT_QUERY)
             .unwrap()
             .is_none()
     );
@@ -73,7 +74,7 @@ fn creating_a_permanent_job_without_privilege_fails_and_leaves_no_name() {
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&job, three_generations());
     let mut pids = job.process_ids().unwrap();
 
@@ -84,6 +85,7 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
     // As when Agent Control starts again: the job is found by name, with the same processes.
     let adopted = PermanentJobObject::open(
         &name,
+        name.pid(),
         JOB_OBJECT_QUERY | JOB_OBJECT_SET_ATTRIBUTES | JOB_OBJECT_TERMINATE,
     )
     .unwrap()
@@ -107,20 +109,20 @@ fn a_tree_outlives_its_job_handles_and_is_adopted_by_name_with_privilege() {
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
 
     job.terminate_processes_and_remove(TIMEOUT).unwrap();
 
     wait_until("every process of the tree to exit", || tree.running() == 0);
     assert!(
-        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_QUERY)
             .unwrap()
             .is_none()
     );
 
     // The freed name can be claimed again, by a job unrelated to the removed one.
-    let recreated = PermanentJobObject::new(&name).unwrap();
+    let recreated = PermanentJobObject::new(&name, name.pid()).unwrap();
     assert_eq!(recreated.accounting().unwrap().active_processes, 0);
 
     // Removing blocked new processes in the removed job only, the recreated one accepts them.
@@ -136,12 +138,13 @@ fn removing_a_job_terminates_its_processes_and_frees_its_name_with_privilege() {
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
     // It can block new processes and make the job temporary, but not terminate its processes.
-    let cannot_terminate = PermanentJobObject::open(&name, REMOVE_ACCESS & !JOB_OBJECT_TERMINATE)
-        .unwrap()
-        .unwrap();
+    let cannot_terminate =
+        PermanentJobObject::open(&name, name.pid(), REMOVE_ACCESS & !JOB_OBJECT_TERMINATE)
+            .unwrap()
+            .unwrap();
 
     assert!(
         cannot_terminate
@@ -152,7 +155,7 @@ fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() 
     // It failed before making the job temporary, so the job can still be found and removed.
     drop(job);
     assert!(
-        PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+        PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_QUERY)
             .unwrap()
             .is_some()
     );
@@ -163,18 +166,18 @@ fn a_job_that_fails_to_be_removed_keeps_its_name_and_processes_with_privilege() 
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
     drop(job);
 
-    let query_only = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+    let query_only = PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_QUERY)
         .unwrap()
         .unwrap();
     assert!(query_only.terminate_processes().is_err());
     assert_eq!(tree.running(), 2);
 
     // A new handle with the missing right does what the first one could not.
-    let terminator = PermanentJobObject::open(&name, JOB_OBJECT_TERMINATE)
+    let terminator = PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_TERMINATE)
         .unwrap()
         .unwrap();
     terminator.terminate_processes().unwrap();
@@ -191,24 +194,26 @@ fn a_job_can_be_reopened_with_other_access_rights_with_privilege() {
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn opening_a_name_taken_by_another_kind_of_object_fails_with_privilege() {
     let name = unique_job_name();
-    let _squatter = squat_with_an_event(&name);
+    let pid = std::process::id();
+    let _squatter = squat_with_an_event(&name, pid);
 
-    assert!(PermanentJobObject::open(&name, JOB_OBJECT_QUERY).is_err());
+    assert!(PermanentJobObject::open(&name, pid, JOB_OBJECT_QUERY).is_err());
 }
 
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn opening_a_job_secured_otherwise_fails_with_privilege() {
     let name = unique_job_name();
+    let pid = std::process::id();
     ensure_job_directory();
     // As another process could create it: with the default security of its account, which sets
     // another owner or DACL depending on the account. It is temporary, so it goes away with the
     // handle.
-    let job = unsafe { CreateJobObjectW(None, &win32_name(&name)) };
+    let job = unsafe { CreateJobObjectW(None, &win32_name(&name, pid)) };
     // Safety: the handle was just created and is owned here.
     let _job = unsafe { Owned::new(job.unwrap()) };
 
-    let err = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+    let err = PermanentJobObject::open(&name, pid, JOB_OBJECT_QUERY)
         .err()
         .expect("a job secured otherwise should be rejected");
 
@@ -221,18 +226,19 @@ fn opening_a_job_secured_otherwise_fails_with_privilege() {
 #[case::by_an_event(squat_with_an_event)]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
-    #[case] squat: fn(&JobName) -> Box<dyn Any>,
+    #[case] squat: fn(&JobName, u32) -> Box<dyn Any>,
 ) {
     let name = TestJobName::new();
-    let _squatter = squat(&name);
+    let _squatter = squat(&name, name.pid());
 
-    let err = PermanentJobObject::new(&name).err().unwrap();
+    let err = PermanentJobObject::new(&name, name.pid()).err().unwrap();
 
     assert_eq!(
         err.to_string(),
         format!(
-            "creating permanent JobObject {}: name already exists",
-            *name
+            "creating permanent JobObject {}_{}: name already exists",
+            *name,
+            name.pid()
         )
     );
 }
@@ -241,17 +247,17 @@ fn creating_a_permanent_job_fails_if_its_name_is_taken_with_privilege(
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privilege() {
     let name = TestJobName::new();
-    let existing = PermanentJobObject::new(&name).unwrap();
+    let existing = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&existing, child_and_grandchild());
     let mut pids = existing.process_ids().unwrap();
 
-    assert!(PermanentJobObject::new(&name).is_err());
+    assert!(PermanentJobObject::new(&name, name.pid()).is_err());
 
     // The failed creation only closed its own handle to the existing job, which is still permanent
     // and keeps its processes once the original handle is closed too.
     drop(existing);
     assert_still_running(&tree, 2);
-    let reopened = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+    let reopened = PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_QUERY)
         .unwrap()
         .expect("the job should keep its name");
     let mut reopened_pids = reopened.process_ids().unwrap();
@@ -263,15 +269,16 @@ fn creating_a_permanent_job_over_an_existing_one_leaves_it_untouched_with_privil
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege() {
-    let prefix = unique_job_name_prefix();
+    enable_permanent_privilege();
+    let unique_name = unique_job_name();
     let (job, mut child) = PermanentJobObject::new_with_spawned_process(
-        &prefix,
+        &unique_name,
         Command::new("cmd").raw_arg("/C exit 7"),
     )
     .unwrap();
     // The job is named after the pid of its process.
-    let name = TestJobName::with_pid(&prefix, child.id());
-    assert!(is_listed(&name));
+    let name = TestJobName::with_pid(unique_name, child.id());
+    assert!(is_listed(&name, name.pid()));
 
     // A suspended process runs none of its code, so it could neither exit by itself nor with the
     // code of its own command: getting 7 means it was resumed.
@@ -279,7 +286,7 @@ fn a_spawned_process_is_resumed_and_counted_by_its_permanent_job_with_privilege(
     // The job counts the processes it ever had, so it shows the process joined it, even though
     // it already exited.
     drop(job);
-    let reopened = PermanentJobObject::open(&name, JOB_OBJECT_QUERY)
+    let reopened = PermanentJobObject::open(&name, name.pid(), JOB_OBJECT_QUERY)
         .unwrap()
         .expect("the job should keep its name");
     assert_eq!(reopened.accounting().unwrap().total_processes, 1);
@@ -296,26 +303,22 @@ fn a_job_named_after_the_pid_of_its_process_is_found_by_name_with_privilege() {
     )
     .unwrap();
     let _cleanup = Processes::of_child(&process);
-    let name = TestJobName::with_suffix(&format!("pid-{}", process.id()));
-    assert!(
-        name.to_string()
-            .ends_with(&format!("-pid-{}", process.id()))
-    );
+    let name = TestJobName::with_pid(unique_job_name(), process.id());
 
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     job.assign_process(&process).unwrap();
     resume_main_thread(&process).unwrap();
     drop(job);
 
-    let reopened = PermanentJobObject::open(&name, REMOVE_ACCESS)
+    let reopened = PermanentJobObject::open(&name, name.pid(), REMOVE_ACCESS)
         .unwrap()
         .expect("the job should keep its name");
     assert_eq!(reopened.process_ids().unwrap(), vec![process.id()]);
-    assert!(is_listed(&name));
+    assert!(is_listed(&name, name.pid()));
 
     reopened.terminate_processes_and_remove(TIMEOUT).unwrap();
     process.wait().unwrap();
-    assert!(!is_listed(&name));
+    assert!(!is_listed(&name, name.pid()));
 }
 
 #[test]
@@ -324,65 +327,66 @@ fn listing_finds_permanent_jobs_after_their_handles_are_closed_with_privilege() 
     let first = TestJobName::new();
     let second = TestJobName::new();
     // Create permanent jobs and close the handles; the jobs remain until their names are dropped.
-    drop(PermanentJobObject::new(&first).unwrap());
-    drop(PermanentJobObject::new(&second).unwrap());
+    drop(PermanentJobObject::new(&first, first.pid()).unwrap());
+    drop(PermanentJobObject::new(&second, second.pid()).unwrap());
 
-    assert!(is_listed(&first));
-    assert!(is_listed(&second));
+    assert!(is_listed(&first, first.pid()));
+    assert!(is_listed(&second, second.pid()));
 }
 
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn a_listed_job_can_be_opened_and_removed_with_privilege() {
     let name = TestJobName::new();
-    let job = PermanentJobObject::new(&name).unwrap();
+    let job = PermanentJobObject::new(&name, name.pid()).unwrap();
     let (_root, tree) = grow_tree_in(&job, child_and_grandchild());
     drop(job);
 
-    let listed = list_job_names()
+    let (listed, listed_pid) = list_jobs()
         .unwrap()
         .into_iter()
-        .find(|n| n == &*name)
+        .find(|job| job == &(JobName::clone(&name), name.pid()))
         .expect("the job should be listed");
-    PermanentJobObject::open(&listed, REMOVE_ACCESS)
+    PermanentJobObject::open(&listed, listed_pid, REMOVE_ACCESS)
         .unwrap()
         .unwrap()
         .terminate_processes_and_remove(TIMEOUT)
         .unwrap();
 
     wait_until("every process of the tree to exit", || tree.running() == 0);
-    assert!(!is_listed(&name));
+    assert!(!is_listed(&name, name.pid()));
 }
 
 #[test]
 #[ignore = "requires SeCreatePermanentPrivilege"]
 fn listing_ignores_objects_in_the_job_directory_that_are_not_jobs_with_privilege() {
     let name = unique_job_name();
-    let _squatter = squat_with_an_event(&name);
+    let pid = std::process::id();
+    let _squatter = squat_with_an_event(&name, pid);
 
-    assert!(!is_listed(&name));
+    assert!(!is_listed(&name, pid));
 }
 
-/// Whether the listing includes `name`. Tests check for their own names instead of comparing the whole
+/// Whether the listing includes `name` with the `pid`. Tests check for their own names instead of comparing the whole
 /// list: the job directory is shared by every process of the account, so jobs of other tests
 /// running in parallel, or of Agent Control itself, are listed too.
-fn is_listed(name: &JobName) -> bool {
-    list_job_names().unwrap().contains(name)
+fn is_listed(name: &JobName, pid: u32) -> bool {
+    list_jobs().unwrap().contains(&(name.clone(), pid))
 }
 
-fn squat_with_a_job(name: &JobName) -> Box<dyn Any> {
-    Box::new(PermanentJobObject::new(name).unwrap())
+fn squat_with_a_job(name: &JobName, pid: u32) -> Box<dyn Any> {
+    Box::new(PermanentJobObject::new(name, pid).unwrap())
 }
 
-/// The `Global\` alias of the NT path of `name`, for the Win32 functions that create the other
-/// kinds of objects squatting a name.
-fn win32_name(name: &JobName) -> HSTRING {
-    HSTRING::from(format!(r"Global\_nr-ac\{}", name.as_ref()))
+/// The `Global\` alias of the NT path of the job `name` of the process `pid`, for the Win32
+/// functions that create the other kinds of objects squatting a name.
+fn win32_name(name: &JobName, pid: u32) -> HSTRING {
+    HSTRING::from(format!(r"Global\_nr-ac\{name}_{pid}"))
 }
 
-fn squat_with_an_event(name: &JobName) -> Box<dyn Any> {
+fn squat_with_an_event(name: &JobName, pid: u32) -> Box<dyn Any> {
     ensure_job_directory();
-    let event = unsafe { CreateEventW(None, true, false, &win32_name(name)) };
+    let event = unsafe { CreateEventW(None, true, false, &win32_name(name, pid)) };
     Box::new(unsafe { Owned::new(event.unwrap()) })
 }
 
@@ -416,8 +420,10 @@ fn an_opened_job_allows_only_the_operations_of_its_access_rights_with_privilege(
     #[case] expected: &[Operation],
 ) {
     let name = TestJobName::new();
-    PermanentJobObject::new(&name).unwrap();
-    let opened = PermanentJobObject::open(&name, access).unwrap().unwrap();
+    PermanentJobObject::new(&name, name.pid()).unwrap();
+    let opened = PermanentJobObject::open(&name, name.pid(), access)
+        .unwrap()
+        .unwrap();
     let mut process = gated_cmd(PING);
     let cleanup = Processes::of_child(&process);
 
