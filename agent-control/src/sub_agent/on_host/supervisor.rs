@@ -403,7 +403,7 @@ where
             &self.config_hash,
             &exec_ids,
         ) {
-            warn!(%err, "Failed to kill the stale process groups of the agent");
+            warn!("Failed to kill the stale process groups of the agent: {err}");
         }
 
         let maybe_health_checker =
