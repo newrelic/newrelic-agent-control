@@ -12,12 +12,14 @@ license-file.workspace = true
 workspace = true
 
 [dependencies]
-nix = { workspace = true, features = ["hostname"] }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde_json = { workspace = true }
 http = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["hostname"] }
 fs = { path = "../fs" }
 
 [target.'cfg(windows)'.dependencies]
@@ -26,6 +28,8 @@ windows-registry = "0.101.0"
 
 [dev-dependencies]
 assert_matches = { workspace = true }
-fs = { path = "../fs", features = ["mocks"] }
 mockall = { workspace = true }
 rstest = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+fs = { path = "../fs", features = ["mocks"] }
