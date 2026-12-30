@@ -91,6 +91,12 @@ const MAX_ATTEMPTS: u32 = 3;
 fn retry() { ... }
 ```
 
+## Module files
+
+Use `foo.rs` next to a `foo/` directory, never `foo/mod.rs`. The workspace enables `clippy::mod_module_files` to enforce it.
+
+Exception: `mod.rs` files directly under a crate's `tests/` directory. A `tests/foo.rs` would be auto-discovered by Cargo as a separate test crate. Clippy exempts any `mod.rs` under a `tests/` directory (the pattern recommended by the Rust Book), so these need no `allow`.
+
 ## Size
 
 Functions and methods should be small. If a method has many responsibilities, it should delegate to other methods:

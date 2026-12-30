@@ -7,6 +7,9 @@ publish.workspace = true
 rust-version.workspace = true
 license-file.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 aws-lc-rs = { workspace = true }
 base64 = { workspace = true }
