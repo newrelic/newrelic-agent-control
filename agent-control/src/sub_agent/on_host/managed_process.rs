@@ -106,8 +106,10 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
             executable,
         )? {
             Some((pid, group)) => {
-                info!(%agent_id, exec_id = %executable.id, %pid, "Adopting running executable");
-                Self::new(pid, agent_id, group)
+                // Logged once supervised: on Windows `new` fails if the process is already gone.
+                let process = Self::new(pid, agent_id, group)?;
+                info!(%agent_id, exec_id = %executable.id, %pid, "Adopted running executable");
+                Ok(process)
             }
             None => {
                 info!(%agent_id, exec_id = %executable.id, "Spawning new executable");

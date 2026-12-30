@@ -78,6 +78,7 @@ mod tests {
     }
 
     #[test]
+    #[traced_test]
     fn adopted_process_reports_its_exit_status() {
         let mut left_running = Command::new("ping")
             .args(["-n", "30", "127.0.0.1"])
@@ -90,6 +91,7 @@ mod tests {
         let executable = ExecutableData::new(exec_id("test"), "ping".to_string());
         let process = start_executable(&tracker, &executable).unwrap();
         assert_eq!(u32::from(process.pid), left_running.id());
+        assert!(logs_contain("Adopted running executable"));
 
         // Terminated with exit code 1.
         left_running.kill().unwrap();
