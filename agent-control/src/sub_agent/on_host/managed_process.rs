@@ -269,18 +269,20 @@ mod tests {
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::managed_process::spawned_process::restart_policy::RestartPolicy;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
-        CountingProcessGroup, CountingProcessGroupTracker, TestProcessGroup, start_test_process,
+        CountingProcessGroup, CountingProcessGroupTracker, TestMainProcess, TestProcessGroup,
+        start_test_process,
     };
     use crate::utils::retry::retry;
     use std::collections::HashMap;
     use std::time::Instant;
+    use tracing_test::traced_test;
 
     /// How long the tests give a process to exit once asked to, before killing it.
     const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
     /// Polls the process with [`SupervisedProcess::try_wait`] until it exits, failing the test if
     /// it is still running after 10 seconds.
-    pub(super) fn wait_for_exit_in_tests<G: TrackedProcessGroup>(
+    pub fn wait_for_exit_in_tests<G: TrackedProcessGroup>(
         process: SupervisedProcess<G>,
     ) -> ProcessExit {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -437,12 +439,18 @@ mod tests {
         assert_eq!(ProcessExit::Unknown.to_string(), "unknown exit status");
     }
 
-    #[cfg(target_family = "unix")]
     #[test]
     fn status_exit_delegates_to_the_exit_status() {
+        #[cfg(target_family = "unix")]
         use std::os::unix::process::ExitStatusExt;
+        #[cfg(target_family = "windows")]
+        use std::os::windows::process::ExitStatusExt;
 
-        let failed = ProcessExit::Status(ExitStatus::from_raw(3 << 8));
+        let failed = cfg_select! {
+            // The raw wait status carries the exit code in its second byte.
+            target_family = "unix" => ProcessExit::Status(ExitStatus::from_raw(3 << 8)),
+            target_family = "windows" => ProcessExit::Status(ExitStatus::from_raw(3)),
+        };
 
         assert!(!failed.success());
         assert_eq!(failed.code(), Some(3));
@@ -451,7 +459,7 @@ mod tests {
 
     /// Starts the executable as Agent Control, with the default configuration and no log
     /// directory.
-    pub(super) fn start_executable(
+    pub fn start_executable(
         tracker: &CountingProcessGroupTracker,
         executable: &ExecutableData,
     ) -> Result<SupervisedProcess<CountingProcessGroup>, CommandError> {
@@ -498,17 +506,129 @@ mod tests {
         assert_eq!(tracker.kills(), 1);
     }
 
+    /// The group a previous run left for the `test` executable, the one of
+    /// [ExecutableData::long_running] and [ExecutableData::short_lived].
+    pub fn previous_group() -> GroupPrefix {
+        GroupPrefix::new(
+            &AgentID::AgentControl,
+            &exec_id("test"),
+            &ConfigHash::test_default(),
+        )
+    }
+
+    /// Starts an executable that exits on its own. The counting tracker spawns no Job Object, and
+    /// on Windows only the Job Object stops a process, so these tests cannot stop a long-running
+    /// one.
+    fn start_short_lived_executable(
+        tracker: &CountingProcessGroupTracker,
+    ) -> Result<SupervisedProcess<CountingProcessGroup>, CommandError> {
+        start_executable(tracker, &ExecutableData::short_lived())
+    }
+
+    #[test]
+    fn start_spawns_without_killing_when_no_group_was_left() {
+        let tracker = CountingProcessGroupTracker::default();
+
+        let process = start_short_lived_executable(&tracker).unwrap();
+
+        assert_eq!(tracker.kills(), 0);
+        wait_for_exit_in_tests(process);
+    }
+
+    #[test]
+    fn start_kills_the_group_left_by_a_gone_process_before_spawning() {
+        let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
+
+        let process = start_short_lived_executable(&tracker).unwrap();
+
+        assert_eq!(tracker.killed_groups(), vec![previous_group()]);
+        wait_for_exit_in_tests(process);
+    }
+
+    #[test]
+    fn start_ignores_the_groups_of_other_executables() {
+        let other_group = GroupPrefix::new(
+            &AgentID::AgentControl,
+            &exec_id("other"),
+            &ConfigHash::test_default(),
+        );
+        let tracker = CountingProcessGroupTracker::tracking_groups(vec![other_group]);
+
+        let process = start_short_lived_executable(&tracker).unwrap();
+
+        assert_eq!(tracker.kills(), 0);
+        wait_for_exit_in_tests(process);
+    }
+
+    #[test]
+    fn start_does_not_spawn_when_clearing_the_group_fails() {
+        let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
+        tracker.fail_kills();
+
+        let result = start_short_lived_executable(&tracker);
+
+        // Spawning `short_lived` succeeds, so an error means nothing was spawned.
+        assert!(matches!(result, Err(CommandError::Tracker(_))));
+    }
+
+    #[test]
+    fn start_fails_with_the_tracker_error_when_the_spawn_fails() {
+        let tracker = CountingProcessGroupTracker::default();
+        let executable = ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
+
+        let result = start_executable(&tracker, &executable);
+
+        assert!(matches!(result, Err(CommandError::Tracker(_))));
+    }
+
+    #[test]
+    fn start_spawns_a_new_process_when_adopting_fails() {
+        let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
+
+        let process = start_short_lived_executable(&tracker).unwrap();
+
+        // The group is cleared once before spawning.
+        assert_eq!(tracker.kills(), 1);
+        wait_for_exit_in_tests(process);
+    }
+
+    #[test]
+    fn start_does_not_spawn_when_adopting_and_clearing_the_group_fail() {
+        let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
+        tracker.fail_kills();
+
+        let result = start_short_lived_executable(&tracker);
+
+        // Spawning `short_lived` succeeds, so an error means nothing was spawned.
+        assert!(matches!(result, Err(CommandError::Tracker(_))));
+    }
+
+    #[test]
+    #[traced_test]
+    fn start_kills_every_group_and_spawns_when_several_were_left() {
+        // Both groups report a running process, so only their number prevents the adoption.
+        let tracker = CountingProcessGroupTracker::adopting(
+            vec![previous_group(), previous_group()],
+            TestMainProcess::Runs(4242),
+        );
+
+        let process = start_short_lived_executable(&tracker).unwrap();
+
+        assert_ne!(u32::from(process.pid), 4242);
+        assert_eq!(tracker.kills(), 2);
+        assert!(logs_contain(
+            "Found several process groups of the executable, killing all of them and starting a new one"
+        ));
+        wait_for_exit_in_tests(process);
+    }
+
+    /// Tests that stop a running process, or adopt one that does not exist, with the counting
+    /// tracker. They cannot run on Windows: only the Job Object stops a process there and the
+    /// counting tracker creates none, and adopting opens the process, which fails for a made-up
+    /// pid.
     #[cfg(target_family = "unix")]
     mod grouped {
         use super::*;
-        use crate::sub_agent::on_host::process_group_tracker::tests::TestMainProcess;
-        use tracing_test::traced_test;
-
-        fn start_long_running_executable(
-            tracker: &CountingProcessGroupTracker,
-        ) -> Result<SupervisedProcess<CountingProcessGroup>, CommandError> {
-            start_executable(tracker, &ExecutableData::long_running())
-        }
 
         #[test]
         fn shutdown_kills_the_group_once() {
@@ -544,94 +664,6 @@ mod tests {
             process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
 
-        /// The group a previous run left for [ExecutableData::long_running].
-        fn previous_group() -> GroupPrefix {
-            GroupPrefix::new(
-                &AgentID::AgentControl,
-                &ExecutableData::long_running().id,
-                &ConfigHash::test_default(),
-            )
-        }
-
-        #[test]
-        fn start_spawns_without_killing_when_no_group_was_left() {
-            let tracker = CountingProcessGroupTracker::default();
-
-            let process = start_long_running_executable(&tracker).unwrap();
-
-            assert_eq!(tracker.kills(), 0);
-            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
-        }
-
-        #[test]
-        fn start_kills_the_group_left_by_a_gone_process_before_spawning() {
-            let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
-
-            let process = start_long_running_executable(&tracker).unwrap();
-
-            assert_eq!(tracker.killed_groups(), vec![previous_group()]);
-            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
-        }
-
-        #[test]
-        fn start_ignores_the_groups_of_other_executables() {
-            let other_group = GroupPrefix::new(
-                &AgentID::AgentControl,
-                &exec_id("other"),
-                &ConfigHash::test_default(),
-            );
-            let tracker = CountingProcessGroupTracker::tracking_groups(vec![other_group]);
-
-            let process = start_long_running_executable(&tracker).unwrap();
-
-            assert_eq!(tracker.kills(), 0);
-            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
-        }
-
-        #[test]
-        fn start_does_not_spawn_when_clearing_the_group_fails() {
-            let tracker = CountingProcessGroupTracker::tracking_groups(vec![previous_group()]);
-            tracker.fail_kills();
-
-            let result = start_long_running_executable(&tracker);
-
-            // Spawning `long_running` succeeds, so an error means nothing was spawned.
-            assert!(matches!(result, Err(CommandError::Tracker(_))));
-        }
-
-        #[test]
-        fn start_fails_with_the_tracker_error_when_the_spawn_fails() {
-            let tracker = CountingProcessGroupTracker::default();
-            let executable =
-                ExecutableData::new(exec_id("exec-b"), "/nonexistent/binary".to_string());
-
-            let result = start_executable(&tracker, &executable);
-
-            assert!(matches!(result, Err(CommandError::Tracker(_))));
-        }
-
-        #[test]
-        fn start_spawns_a_new_process_when_adopting_fails() {
-            let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
-
-            let process = start_long_running_executable(&tracker).unwrap();
-
-            // The group is cleared once before spawning.
-            assert_eq!(tracker.kills(), 1);
-            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
-        }
-
-        #[test]
-        fn start_does_not_spawn_when_adopting_and_clearing_the_group_fail() {
-            let tracker = CountingProcessGroupTracker::with_failing_adoption(previous_group());
-            tracker.fail_kills();
-
-            let result = start_long_running_executable(&tracker);
-
-            // Spawning `long_running` succeeds, so an error means nothing was spawned.
-            assert!(matches!(result, Err(CommandError::Tracker(_))));
-        }
-
         #[test]
         fn start_adopts_the_process_the_group_reports() {
             let tracker = CountingProcessGroupTracker::adopting(
@@ -639,29 +671,10 @@ mod tests {
                 TestMainProcess::Runs(4242),
             );
 
-            let process = start_long_running_executable(&tracker).unwrap();
+            let process = start_short_lived_executable(&tracker).unwrap();
 
             assert_eq!(u32::from(process.pid), 4242);
             assert_eq!(tracker.kills(), 0);
-        }
-
-        #[test]
-        #[traced_test]
-        fn start_kills_every_group_and_spawns_when_several_were_left() {
-            // Both groups report a running process, so only their number prevents the adoption.
-            let tracker = CountingProcessGroupTracker::adopting(
-                vec![previous_group(), previous_group()],
-                TestMainProcess::Runs(4242),
-            );
-
-            let process = start_long_running_executable(&tracker).unwrap();
-
-            assert_ne!(u32::from(process.pid), 4242);
-            assert_eq!(tracker.kills(), 2);
-            assert!(logs_contain(
-                "Found several process groups of the executable, killing all of them and starting a new one"
-            ));
-            process.shutdown(SHUTDOWN_TIMEOUT).unwrap();
         }
     }
 }

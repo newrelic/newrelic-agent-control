@@ -54,28 +54,16 @@ impl<G: TrackedProcessGroup> SupervisedProcess<G> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_control::agent_id::AgentID;
     use crate::agent_type::runtime_config::on_host::executable::tests::exec_id;
-    use crate::sub_agent::config_hash::ConfigHash;
     use crate::sub_agent::on_host::managed_process::spawned_process::executable_data::ExecutableData;
     use crate::sub_agent::on_host::managed_process::tests::{
-        start_executable, wait_for_exit_in_tests,
+        previous_group, start_executable, wait_for_exit_in_tests,
     };
-    use crate::sub_agent::on_host::process_group_tracker::GroupPrefix;
     use crate::sub_agent::on_host::process_group_tracker::tests::{
         CountingProcessGroupTracker, TestMainProcess,
     };
     use std::process::Command;
     use tracing_test::traced_test;
-
-    /// The group a previous run left for the `test` executable, with the default configuration.
-    fn previous_group() -> GroupPrefix {
-        GroupPrefix::new(
-            &AgentID::AgentControl,
-            &exec_id("test"),
-            &ConfigHash::test_default(),
-        )
-    }
 
     #[test]
     #[traced_test]
