@@ -3,21 +3,22 @@
 //! Windows names objects like file paths, with `\` between directories, so a `\` in a name would
 //! point to a nested directory. The name is also passed to Windows as a NUL-terminated string, so
 //! a NUL would cut it short. Names are restricted to ASCII alphanumerics, `-` and `_`, which rules
-//! out both. Windows accepts names far longer than [`MAX_LEN`]; the limit keeps them as short as
-//! the cgroup names of the Linux tracker.
+//! out both. Windows accepts names far longer than [`JobName::OBJECT_NAME_MAX_LEN`]; the limit
+//! keeps them as short as the cgroup names of the Linux tracker, which follow the same rules.
 //!
-//! The job of a spawned process is named `<prefix>_<pid>`, after a [JobNamePrefix] and the pid of
-//! the process. The prefix is shorter than [`MAX_LEN`], so the name built with any pid still fits.
+//! Every job is named after the process it was created for: its object name is `<name>_<pid>`,
+//! where `<name>` is a [JobName] and `<pid>` the pid of that process. A [JobName] is short enough
+//! for any pid to fit.
 //!
-//! Every job is created in the [`JOB_DIRECTORY`] of the [`NAMESPACE`], so each name maps to
-//! `\BaseNamedObjects\_nr-ac\<name>`. Directory and jobs are all reached by this NT path, with the
-//! `Nt*` functions, never by the `Global\` alias that the Win32 functions translate to it:
+//! Every job is created in the [`JOB_DIRECTORY`] of the [`NAMESPACE`], so each object name maps to
+//! `\BaseNamedObjects\_nr-ac\<name>_<pid>`. Directory and jobs are all reached by this NT path,
+//! with the `Nt*` functions, never by the `Global\` alias that the Win32 functions translate to it:
 //!
 //! ```text
 //! \BaseNamedObjects\     the namespace Win32 reaches as `Global\`, shared by all sessions
 //! └── _nr-ac\            JOB_DIRECTORY, created by this crate
-//!     ├── <name-a>       one job per JobName
-//!     └── <name-b>
+//!     ├── <name-a>_<pid>  one job per process
+//!     └── <name-b>_<pid>
 //! ```
 //!
 //! The directory keeps the jobs apart from the objects other software creates in that namespace.
@@ -34,50 +35,77 @@ pub(super) const NAMESPACE: &str = r"\BaseNamedObjects";
 /// jobs in it (see the `directory` module).
 pub(super) const JOB_DIRECTORY: &str = "_nr-ac";
 
-/// Maximum length of a name, without the [`NAMESPACE`] and [`JOB_DIRECTORY`].
-const MAX_LEN: usize = 200;
-
-/// Separates the [JobNamePrefix] from the pid in the name of the job of a spawned process.
-const PID_SEPARATOR: char = '_';
-
-/// Number of decimal digits of the longest pid, `u32::MAX`.
-const PID_MAX_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
-
-/// Maximum length of the `_<pid>` suffix: the separator and the digits of the longest pid.
-const PID_SUFFIX_MAX_LEN: usize = PID_SEPARATOR.len_utf8() + PID_MAX_DIGITS;
-
-/// Maximum length of a [JobNamePrefix], so that the name with the pid suffix fits in [`MAX_LEN`].
-const PREFIX_MAX_LEN: usize = MAX_LEN - PID_SUFFIX_MAX_LEN;
-
 /// The given string is not a valid [JobName].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid JobObject name '{name}': {reason}")]
 pub struct InvalidJobName {
     name: String,
-    reason: String,
+    reason: &'static str,
 }
 
-/// The given string is not a valid [JobNamePrefix].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid JobObject name prefix '{prefix}': {reason}")]
-pub struct InvalidJobNamePrefix {
-    prefix: String,
-    reason: String,
-}
-
-/// Name of a named Job Object, located at `\BaseNamedObjects\_nr-ac\<name>`. It displays as the
-/// name alone, without that location.
+/// Name of the Job Objects created for a process, located at `\BaseNamedObjects\_nr-ac\<name>_<pid>`.
+/// It displays as the name alone, without the pid or that location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobName(String);
 
-/// Validates the name. It must be made of ASCII alphanumerics, `-` and `_`, and can't be empty.
+impl JobName {
+    /// Maximum length of the name of the object, `<name>_<pid>`, without the [`NAMESPACE`] and
+    /// [`JOB_DIRECTORY`].
+    pub(crate) const OBJECT_NAME_MAX_LEN: usize = 200;
+
+    /// Separates the name from the pid in `<name>_<pid>`.
+    const PID_SEPARATOR: char = '_';
+
+    /// Number of decimal digits of the longest pid, `u32::MAX`.
+    const PID_MAX_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
+
+    /// Length of the `_<pid>` suffix for the longest pid.
+    const PID_SUFFIX_MAX_LEN: usize = Self::PID_SEPARATOR.len_utf8() + Self::PID_MAX_DIGITS;
+
+    /// Maximum length of a name, so that any pid fits in [Self::OBJECT_NAME_MAX_LEN].
+    pub(crate) const MAX_LEN: usize = Self::OBJECT_NAME_MAX_LEN - Self::PID_SUFFIX_MAX_LEN;
+
+    /// Name of the object of the process `pid`, `<name>_<pid>`.
+    pub(crate) fn object_name(&self, pid: u32) -> String {
+        format!("{self}{}{pid}", Self::PID_SEPARATOR)
+    }
+
+    /// The full NT path of the object of the process `pid`, e.g.
+    /// `\BaseNamedObjects\_nr-ac\<name>_<pid>`.
+    pub(crate) fn nt_path(&self, pid: u32) -> String {
+        format!(r"{NAMESPACE}\{JOB_DIRECTORY}\{}", self.object_name(pid))
+    }
+
+    /// Splits an object name built by [Self::object_name] into its name and pid. `None` if the
+    /// name is not valid or the object name does not end in `_<pid>`, where the pid has no leading
+    /// zeros, as [Self::object_name] never adds them. The directory listing returns any job, so
+    /// such names are possible.
+    pub(crate) fn parse_object_name(object_name: &str) -> Option<(Self, u32)> {
+        let (name, pid) = object_name.rsplit_once(Self::PID_SEPARATOR)?;
+        if pid.starts_with('0') || !pid.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Some((name.parse().ok()?, pid.parse().ok()?))
+    }
+}
+
+/// Validates the name. It must be made of ASCII alphanumerics, `-` and `_`, can't be empty and
+/// must leave room for any `_<pid>` suffix.
 impl TryFrom<String> for JobName {
     type Error = InvalidJobName;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        match check_name(&name, MAX_LEN) {
-            Ok(()) => Ok(Self(name)),
-            Err(reason) => Err(InvalidJobName { name, reason }),
+        let maybe_error = match name.as_str() {
+            "" => Some("name is empty"),
+            n if n.len() > Self::MAX_LEN => Some("name is too long to append a pid"),
+            n if !n.chars().all(is_valid_char) => {
+                Some("only ASCII alphanumerics, `-` and `_` are allowed")
+            }
+            _ => None,
+        };
+        match maybe_error {
+            None => Ok(Self(name)),
+            Some(reason) => Err(InvalidJobName { name, reason }),
         }
     }
 }
@@ -87,35 +115,6 @@ impl FromStr for JobName {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         Self::try_from(name.to_string())
-    }
-}
-
-impl JobName {
-    /// The name of the job of the process `pid`: `<prefix>_<pid>`.
-    pub fn with_pid(prefix: &JobNamePrefix, pid: u32) -> Self {
-        // Valid by construction: the prefix is valid and leaves room for the suffix, which is
-        // made of valid characters.
-        Self(format!("{prefix}{PID_SEPARATOR}{pid}"))
-    }
-
-    /// The prefix and the pid of a name built by [JobName::with_pid], or `None` if the name could
-    /// not have been built by it: it does not end with `_<pid>`, or what comes before is not a
-    /// valid [JobNamePrefix], e.g. because it is too long. The listing returns any job of the
-    /// directory, so such names are possible.
-    pub fn prefix_and_pid(&self) -> Option<(JobNamePrefix, u32)> {
-        let (prefix, suffix) = self.0.rsplit_once(PID_SEPARATOR)?;
-        let pid = suffix.parse::<u32>().ok()?;
-        // Rejects leading zeros, which `with_pid` never writes.
-        if pid.to_string() != suffix {
-            return None;
-        }
-        let prefix = prefix.parse::<JobNamePrefix>().ok()?;
-        Some((prefix, pid))
-    }
-
-    /// The full NT path of the object, e.g. `\BaseNamedObjects\_nr-ac\<name>`.
-    pub(crate) fn nt_path(&self) -> String {
-        format!(r"{NAMESPACE}\{JOB_DIRECTORY}\{}", self.0)
     }
 }
 
@@ -131,59 +130,6 @@ impl Display for JobName {
     }
 }
 
-/// Prefix of the name of the job of a spawned process, which [JobName::with_pid] completes with
-/// the pid. It follows the rules of a [JobName], but is short enough for the name built with any
-/// pid to be a valid [JobName].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JobNamePrefix(String);
-
-/// Validates the prefix. It must be made of ASCII alphanumerics, `-` and `_`, and can't be empty.
-impl TryFrom<String> for JobNamePrefix {
-    type Error = InvalidJobNamePrefix;
-
-    fn try_from(prefix: String) -> Result<Self, Self::Error> {
-        match check_name(&prefix, PREFIX_MAX_LEN) {
-            Ok(()) => Ok(Self(prefix)),
-            Err(reason) => Err(InvalidJobNamePrefix { prefix, reason }),
-        }
-    }
-}
-
-impl FromStr for JobNamePrefix {
-    type Err = InvalidJobNamePrefix;
-
-    fn from_str(prefix: &str) -> Result<Self, Self::Err> {
-        Self::try_from(prefix.to_string())
-    }
-}
-
-impl AsRef<str> for JobNamePrefix {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Display for JobNamePrefix {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// Checks that `value` is valid as a name, or a prefix, at most `max_len` long. The error is why
-/// it is not.
-fn check_name(value: &str, max_len: usize) -> Result<(), String> {
-    if value.is_empty() {
-        return Err("it is empty".to_string());
-    }
-    if value.len() > max_len {
-        return Err(format!("it is longer than {max_len} characters"));
-    }
-    if !value.chars().all(is_valid_char) {
-        return Err("only ASCII alphanumerics, `-` and `_` are allowed".to_string());
-    }
-    Ok(())
-}
-
 fn is_valid_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
 }
@@ -195,13 +141,13 @@ mod tests {
     use rstest::rstest;
 
     #[rstest]
-    #[case::plain("agent", r"\BaseNamedObjects\_nr-ac\agent")]
-    #[case::composed("my-agent_1_exec", r"\BaseNamedObjects\_nr-ac\my-agent_1_exec")]
+    #[case::plain("agent", r"\BaseNamedObjects\_nr-ac\agent_42")]
+    #[case::composed("my-agent_1_exec", r"\BaseNamedObjects\_nr-ac\my-agent_1_exec_42")]
     fn valid_names(#[case] name: &str, #[case] expected_nt_path: &str) {
         let job_name = name.parse::<JobName>().unwrap();
         assert_eq!(job_name.as_ref(), name);
         assert_eq!(job_name.to_string(), name);
-        assert_eq!(job_name.nt_path(), expected_nt_path);
+        assert_eq!(job_name.nt_path(42), expected_nt_path);
     }
 
     #[rstest]
@@ -212,73 +158,70 @@ mod tests {
     #[case::space("my agent")]
     #[case::non_ascii("agénte")]
     #[case::nul("a\0b")]
-    #[case::too_long(&"a".repeat(MAX_LEN + 1))]
+    #[case::too_long_for_a_pid(&"a".repeat(JobName::MAX_LEN + 1))]
     fn invalid_names(#[case] name: &str) {
         assert_matches!(name.parse::<JobName>(), Err(InvalidJobName { .. }));
     }
 
     #[test]
-    fn max_length_is_accepted() {
-        JobName::try_from("a".repeat(MAX_LEN)).unwrap();
-    }
+    fn a_too_long_name_reports_why() {
+        let name = "a".repeat(JobName::MAX_LEN + 1);
 
-    #[rstest]
-    #[case::empty("")]
-    #[case::backslash(r"agent\exec")]
-    #[case::too_long(&"a".repeat(PREFIX_MAX_LEN + 1))]
-    fn invalid_prefixes(#[case] prefix: &str) {
-        assert_matches!(
-            prefix.parse::<JobNamePrefix>(),
-            Err(InvalidJobNamePrefix { .. })
-        );
-    }
-
-    #[test]
-    fn a_too_long_prefix_reports_the_prefix_limit() {
-        let prefix = "a".repeat(PREFIX_MAX_LEN + 1);
-
-        let err = prefix.as_str().parse::<JobNamePrefix>().unwrap_err();
+        let err = name.parse::<JobName>().unwrap_err();
 
         assert_eq!(
             err.to_string(),
-            format!(
-                "invalid JobObject name prefix '{prefix}': it is longer than {PREFIX_MAX_LEN} characters"
-            )
+            format!("invalid JobObject name '{name}': name is too long to append a pid")
         );
     }
 
     #[rstest]
-    #[case::lowest_pid(0)]
-    #[case::highest_pid(u32::MAX)]
-    fn the_longest_prefix_with_any_pid_is_a_valid_name(#[case] pid: u32) {
-        let prefix = JobNamePrefix::try_from("a".repeat(PREFIX_MAX_LEN)).unwrap();
+    #[case::one_digit(7, "agent_exec_7")]
+    #[case::many_digits(4194304, "agent_exec_4194304")]
+    #[case::max(u32::MAX, "agent_exec_4294967295")]
+    fn object_name_appends_the_pid(#[case] pid: u32, #[case] expected: &str) {
+        let name = "agent_exec".parse::<JobName>().unwrap();
 
-        let name = JobName::with_pid(&prefix, pid);
+        let object_name = name.object_name(pid);
 
-        assert_eq!(name.as_ref().parse::<JobName>(), Ok(name.clone()));
-        assert_eq!(name.prefix_and_pid(), Some((prefix, pid)));
+        assert_eq!(object_name, expected);
+        assert_eq!(JobName::parse_object_name(&object_name), Some((name, pid)));
     }
 
     #[test]
-    fn the_pid_is_split_from_a_prefix_holding_the_separator() {
-        let prefix = "agent_exec".parse::<JobNamePrefix>().unwrap();
+    fn longest_name_with_the_longest_pid_fits_the_object_name_limit() {
+        let name = JobName::try_from("a".repeat(JobName::MAX_LEN)).unwrap();
 
-        let name = JobName::with_pid(&prefix, 1234);
+        let object_name = name.object_name(u32::MAX);
 
-        assert_eq!(name.as_ref(), "agent_exec_1234");
-        assert_eq!(name.prefix_and_pid(), Some((prefix, 1234)));
+        assert_eq!(object_name.len(), JobName::OBJECT_NAME_MAX_LEN);
+        assert_eq!(
+            JobName::parse_object_name(&object_name),
+            Some((name, u32::MAX))
+        );
     }
 
     #[rstest]
-    #[case::no_separator("agent".to_string())]
-    #[case::no_pid("agent_".to_string())]
-    #[case::no_prefix("_1234".to_string())]
-    #[case::not_a_number("agent_exec".to_string())]
-    #[case::leading_zero("agent_01234".to_string())]
-    #[case::beyond_u32("agent_4294967296".to_string())]
-    // A valid name, but longer than any `with_pid` builds with the same pid.
-    #[case::prefix_too_long(format!("{}_1", "a".repeat(PREFIX_MAX_LEN + 1)))]
-    fn names_not_built_with_a_pid_are_not_split(#[case] name: String) {
-        assert_eq!(JobName::try_from(name).unwrap().prefix_and_pid(), None);
+    #[case::no_separator("agent")]
+    #[case::not_a_number("agent_exec")]
+    #[case::empty_pid("agent_")]
+    #[case::empty_name("_42")]
+    #[case::invalid_name("a.b_42")]
+    #[case::leading_zero("agent_07")]
+    #[case::zero("agent_0")]
+    #[case::negative("agent_-7")]
+    #[case::too_big("agent_4294967296")]
+    // A valid name, but too long to have been built with a pid.
+    #[case::name_too_long(&format!("{}_1", "a".repeat(JobName::MAX_LEN + 1)))]
+    fn parse_object_name_rejects_objects_without_a_name_and_a_pid(#[case] object_name: &str) {
+        assert_eq!(JobName::parse_object_name(object_name), None);
+    }
+
+    #[test]
+    fn parse_object_name_keeps_separators_in_the_name() {
+        assert_eq!(
+            JobName::parse_object_name("_a__b_12"),
+            Some(("_a__b".parse::<JobName>().unwrap(), 12))
+        );
     }
 }

@@ -3,7 +3,7 @@
 use super::{
     GroupPrefix, ProcessGroupTracker, ProcessGroupTrackerError, ProcessId, TrackedProcessGroup,
 };
-use job_object::{JobNamePrefix, PermanentJobObject, TemporaryJobObject, list_job_names};
+use job_object::{JobName, PermanentJobObject, TemporaryJobObject, list_jobs};
 use std::process::{Child, Command};
 use std::time::Duration;
 use tracing::warn;
@@ -39,9 +39,9 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                 (Job::Temporary(job), child)
             }
             Self::Permanent => {
-                let job_name_prefix = JobNamePrefix::try_from(prefix)?;
+                let job_name = JobName::try_from(prefix)?;
                 let (job, child) =
-                    PermanentJobObject::new_with_spawned_process(&job_name_prefix, &mut command)
+                    PermanentJobObject::new_with_spawned_process(&job_name, &mut command)
                         .map_err(ProcessGroupTrackerError::new)?;
                 (Job::Permanent(job), child)
             }
@@ -64,14 +64,12 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
         match self {
             Self::Temporary => Ok(Vec::new()),
             Self::Permanent => {
-                let names = list_job_names().map_err(ProcessGroupTrackerError::new)?;
-                Ok(names
+                let jobs = list_jobs().map_err(ProcessGroupTrackerError::new)?;
+                Ok(jobs
                     .into_iter()
-                    .filter_map(|name| {
-                        let (job_name_prefix, _) = name.prefix_and_pid()?;
-                        let prefix =
-                            GroupPrefix::parse(job_name_prefix.as_ref()).filter(&filter)?;
-                        let opened = PermanentJobObject::open_with_every_access(&name);
+                    .filter_map(|(name, pid)| {
+                        let prefix = GroupPrefix::parse(name.as_ref()).filter(&filter)?;
+                        let opened = PermanentJobObject::open_with_every_access(&name, pid);
                         let job = match opened {
                             Ok(Some(job)) => job,
                             // It was removed after being listed.
@@ -79,7 +77,7 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
                             Err(err) => {
                                 warn!(
                                     job_name = name.as_ref(),
-                                    "Skipping a Job Object that cannot be opened: {err}"
+                                    pid, "Skipping a Job Object that cannot be opened: {err}"
                                 );
                                 return None;
                             }
@@ -95,11 +93,11 @@ impl ProcessGroupTracker for WindowsProcessGroupTracker {
     }
 }
 
-impl TryFrom<&GroupPrefix> for JobNamePrefix {
+impl TryFrom<&GroupPrefix> for JobName {
     type Error = ProcessGroupTrackerError;
 
     fn try_from(prefix: &GroupPrefix) -> Result<Self, Self::Error> {
-        JobNamePrefix::try_from(prefix.to_string()).map_err(ProcessGroupTrackerError::new)
+        JobName::try_from(prefix.to_string()).map_err(ProcessGroupTrackerError::new)
     }
 }
 
@@ -309,14 +307,14 @@ mod tests {
     #[case::shortest("a")]
     #[case::longest("a".repeat(ExecId::MAX_LENGTH))]
     #[case::digits_and_dashes("a0-9-z")]
-    fn job_name_prefix_accepts_every_executable_id(#[case] exec_id: String) {
+    fn job_name_accepts_every_executable_id(#[case] exec_id: String) {
         let longest_agent_id =
             AgentID::try_from(format!("a{}", "b".repeat(AGENT_ID_MAX_LENGTH - 1))).unwrap();
         let exec_id = ExecId::try_from(exec_id).unwrap();
         let prefix = GroupPrefix::new(&longest_agent_id, &exec_id, &ConfigHash::test_default());
 
-        let job_name_prefix = JobNamePrefix::try_from(&prefix).unwrap();
+        let job_name = JobName::try_from(&prefix).unwrap();
 
-        assert_eq!(GroupPrefix::parse(job_name_prefix.as_ref()), Some(prefix));
+        assert_eq!(GroupPrefix::parse(job_name.as_ref()), Some(prefix));
     }
 }
