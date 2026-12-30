@@ -54,7 +54,7 @@ predicates = "3.1.4"
 semver = "1.0.28"
 jiff = "1.1.1"
 jsonwebtoken = { version = "12.0.0", features = ["aws_lc_rs"] }
-reqwest = { version = "0.13.5", features = ["blocking", "socks"] }
+reqwest = { version = "0.13.6", features = ["blocking", "socks"] }
 rstest = "0.29.1"
 serial_test = "4.0.1"
 windows = "0.101.0"
