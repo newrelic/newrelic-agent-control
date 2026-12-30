@@ -205,7 +205,7 @@ pub fn kill_stale_groups<T: ProcessGroupTracker>(
         let prefix = group.prefix().clone();
         info!(%prefix, "Killing a stale process group");
         if let Err(err) = group.kill_and_remove() {
-            warn!(%prefix, %err, "Failed to kill a process group");
+            warn!(%prefix, "Failed to kill a process group: {err}");
         }
     }
     Ok(())
