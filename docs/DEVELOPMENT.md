@@ -156,7 +156,7 @@ Limitations while this is experimental:
   cgroups below.
 - On Windows, a Job Object left behind keeps its name until it is removed and no handle to it is left, or the host
   reboots. Agent Control removes it when its executable is started again or its sub-agent is stopped, or when the
-  sub-agent no longer declares the executable or is no longer configured, see below.
+  sub-agent is started with another configuration or is no longer configured, see below.
 - On Windows, the flag assumes Agent Control runs as the installed service. If it is started inside a Job Object, e.g.
   by a remote shell, a scheduled task or a CI runner, an instance started later from a different one cannot open the
   Job Objects left behind: it skips them with a warning, so their processes keep running next to the new ones.
@@ -168,8 +168,7 @@ Limitations while this is experimental:
   but not when Agent Control exits.
 - At startup, Agent Control also removes what the flag left behind for agents that are no longer in the configuration
   (the cgroups on Linux, the Job Objects on Windows). When it starts the executables of a sub-agent, it removes the
-  groups left for executables that sub-agent no longer declares, or created for another configuration (see the
-  config hash below), whether they hold processes or not.
+  groups created for another configuration (see the config hash below), whether they hold processes or not.
 - When a new Agent Control instance starts an executable whose cgroup still has its main process (the member the
   cgroup is named after, still leading its own process group), it adopts that process instead of starting another: it
   is supervised and stopped like any other. It is not a child of the new instance, so its exit status is unknown and

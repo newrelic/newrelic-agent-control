@@ -393,17 +393,14 @@ where
 
         self.create_log_dir()?;
 
-        // Kill the groups a previous run left behind that this run will not reuse: those of
-        // executables no longer declared and those started with another configuration. Nothing
-        // else would reclaim them.
-        let exec_ids: Vec<_> = self.executables.iter().map(|e| &e.id).collect();
+        // Kill the groups a previous run left behind with another configuration. Nothing else
+        // would reclaim them.
         if let Err(err) = kill_stale_groups(
             &self.process_group_tracker,
             &self.agent_identity.id,
             &self.config_hash,
-            &exec_ids,
         ) {
-            warn!(%err, "Failed to kill the stale process groups of the agent");
+            warn!("Failed to kill the stale process groups of the agent: {err}");
         }
 
         let maybe_health_checker =
@@ -2212,25 +2209,27 @@ declared-dir:
     }
 
     #[test]
-    fn test_spin_up_kills_only_the_groups_of_executables_the_agent_no_longer_declares() {
+    fn test_spin_up_kills_only_the_groups_of_the_agent_with_another_config() {
         let dir = tempfile::tempdir().unwrap();
         let agent_id = AgentID::try_from("test-agent".to_string()).unwrap();
         let other_agent_id = AgentID::try_from("other-agent".to_string()).unwrap();
         let declared = "declared".parse::<ExecId>().unwrap();
-        let removed = "removed".parse::<ExecId>().unwrap();
         let config_hash = ConfigHash::test_default();
+        let old_hash = ConfigHash::test("old");
         let tracker = CountingProcessGroupTracker::tracking_groups(vec![
-            GroupPrefix::new(&agent_id, &declared, &config_hash),
-            GroupPrefix::new(&agent_id, &removed, &config_hash),
-            GroupPrefix::new(&other_agent_id, &removed, &config_hash),
+            GroupPrefix::new(&agent_id, &declared, &old_hash),
+            GroupPrefix::new(&other_agent_id, &declared, &old_hash),
         ]);
         let supervisor = NotStartedSupervisorOnHost {
-            config_hash: ConfigHash::test_default(),
+            config_hash,
             agent_identity: AgentIdentity::from((
                 agent_id.clone(),
                 "ns/test:0.1.2".parse::<AgentTypeID>().unwrap(),
             )),
-            executables: vec![ExecutableData::new(declared, "does-not-exist".to_string())],
+            executables: vec![ExecutableData::new(
+                declared.clone(),
+                "does-not-exist".to_string(),
+            )],
             health_config: None,
             packages_config: get_empty_packages(),
             reported_version_package: None,
@@ -2251,15 +2250,14 @@ declared-dir:
             .stop(CancellationMessage::SubAgentRemoved)
             .expect("failed to stop");
 
-        // The declared executable kills its own group when it starts, which is not what is checked
-        // here. The group of the removed executable goes, the one of the other agent stays.
+        // The group of the old config goes, the one of the other agent stays.
         let killed = tracker.killed_groups();
         assert!(
-            killed.contains(&GroupPrefix::new(&agent_id, &removed, &config_hash)),
+            killed.contains(&GroupPrefix::new(&agent_id, &declared, &old_hash)),
             "{killed:?}"
         );
         assert!(
-            !killed.contains(&GroupPrefix::new(&other_agent_id, &removed, &config_hash)),
+            !killed.contains(&GroupPrefix::new(&other_agent_id, &declared, &old_hash)),
             "the group of another agent was killed: {killed:?}"
         );
     }

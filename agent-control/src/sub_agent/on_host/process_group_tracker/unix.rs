@@ -196,12 +196,9 @@ mod tests {
         UnixProcessGroupTracker::Cgroup(CgroupTracker::from_parts(dir.path(), CgroupVersion::V1))
     }
 
-    /// Where the hash of the test configuration goes in the names of the cgroups the tests create.
-    const HASH: &str = "HASH";
-
-    /// Replaces [HASH] in `name` by the hash of the test configuration.
+    /// Replaces the placeholder `HASH` by a test configuration hash.
     fn with_hash(name: &str) -> String {
-        name.replace(HASH, &ConfigHash::test_default().to_string())
+        name.replace("HASH", &ConfigHash::test_default().to_string())
     }
 
     fn create_cgroup(dir: &TempDir, dir_name: &str) {
