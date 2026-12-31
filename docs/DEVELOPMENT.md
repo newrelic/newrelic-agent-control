@@ -162,6 +162,10 @@ Limitations while this is experimental:
   Job Objects left behind: it skips them with a warning, so their processes keep running next to the new ones.
 - The flag only decides what Agent Control does when it stops. It cannot prevent a service manager from killing the
   processes afterwards.
+- On Linux with the flag, Agent Control logs at startup what the `newrelic-agent-control` `systemd` unit does with the
+  sub-agents when Agent Control stops: they keep running with `KillMode=process` and `Delegate=yes`, and are killed
+  with `KillMode=mixed`. It warns when the unit has other settings or cannot be read. It only reports: it does not
+  change what the flag does.
 - On Linux the flag also makes Agent Control keep the processes of each executable in a cgroup of its own, named
   `<agent_id>_<exec_id>_<config_hash>_<pid>` after its main process (it fails to start if the host cannot create cgroups). The
   cgroup is removed, with everything left in it, when the executable ends, is restarted or its sub-agent is stopped,
