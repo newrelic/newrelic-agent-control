@@ -2151,9 +2151,9 @@ checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "httpmock"
-version = "0.9.1"
+version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca6d94a6dac9c89720473b89783786f1bd04cc1b13cc2fab73e32f9a6aa33e3d"
+checksum = "06092dac39e6753cd6403f26420b1f377f6f8e0496b7e7243415969b67ac8c46"
 dependencies = [
  "assert-json-diff",
  "base64 0.23.1",
