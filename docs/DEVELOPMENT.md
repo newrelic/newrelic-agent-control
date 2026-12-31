@@ -148,6 +148,15 @@ What happens to the processes when Agent Control stops:
 | Linux, packaged `systemd` unit | Terminated by Agent Control | Left running by Agent Control, but `systemd` (`KillMode=mixed`) kills the rest of the service |
 | Windows | Terminated through the Job Object | Left running in a permanent named Job Object, `Global\_nr-ac\<agent_id>_<exec_id>_<config_hash>_<pid>` |
 
+To stop the sub-agents a previous Agent Control run left running, for example before an uninstall or when its service
+is left failed, run `newrelic-agent-control stop-agents [--timeout 10s]` with Agent Control stopped: as root on Linux,
+and as the account Agent Control runs as (SYSTEM) on Windows. It finds the sub-agents through their cgroup (Linux) or
+permanent Job Object (Windows), so it only sees what ran with the flag. On Linux it sends `SIGTERM` to each sub-agent,
+waits for the timeout and then kills it; on Windows there is no graceful step and it terminates them straight away. It
+exits `0` when it stopped sub-agents and when it found none, and `1` when a sub-agent could not be stopped or the cgroups
+or Job Objects are not reachable. On Linux it scans the whole cgroup hierarchy for `_nr-ac` directories, so it can run from any
+cgroup, not only the one Agent Control ran in.
+
 Limitations while this is experimental:
 
 - On Windows a new Agent Control instance does not adopt the processes left running: when it starts an executable, it

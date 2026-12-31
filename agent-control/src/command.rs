@@ -19,6 +19,8 @@ use crate::instrumentation::tracing::{
     TracingConfig, TracingGuardBox, try_init_stderr_tracing, try_init_tracing,
 };
 use crate::on_host::file_store::FileStore;
+use crate::sub_agent::on_host::managed_process::{StopReport, stop_groups_of_trackers};
+use crate::sub_agent::on_host::process_group_tracker::trackers_of_detached_groups;
 use crate::utils::binary_metadata::binary_metadata;
 use crate::utils::env_var::load_env_yaml_file;
 #[cfg(not(feature = "disable-asroot"))]
@@ -33,6 +35,7 @@ use std::fmt::{Display, Formatter};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{error, info};
 
 mod on_host_checks;
@@ -58,11 +61,11 @@ pub enum InitError {
     about = "New Relic Agent Control\n\
                   When run without a subcommand, starts the agent control as a long-running process \
                   that monitors and manages agents.\n\
-                  Use 'verify' or 'version' subcommands for specific tasks.",
+                  Use 'verify', 'version' or 'stop-agents' subcommands for specific tasks.",
     long_about = "New Relic Agent Control\n\
                   When run without a subcommand, starts the agent control as a long-running process \
                   that monitors and manages agents.\n\
-                  Use 'verify' or 'version' subcommands for specific tasks."
+                  Use 'verify', 'version' or 'stop-agents' subcommands for specific tasks."
 )]
 pub struct Command {
     /// The subcommand to execute. Defaults to `Run` if not specified for backward compatibility.
@@ -81,6 +84,22 @@ pub enum SubCommand {
     Version,
     /// Verify the agent control configuration and ability to be run
     Verify,
+    /// On-host only: stop the sub-agents a previous Agent Control run left running. It finds them
+    /// through their cgroup (Linux) or permanent Job Object (Windows), which exist only when Agent
+    /// Control ran with `--experimental-detach-sub-agents-on-stop`. Stop Agent Control first.
+    StopAgents(StopAgentsArgs),
+}
+
+/// Arguments of the `stop-agents` subcommand
+#[derive(Debug, clap::Args)]
+pub struct StopAgentsArgs {
+    /// Time to wait for each sub-agent to stop gracefully before it is killed.
+    #[arg(long, default_value = "10s", value_parser = parse_timeout)]
+    pub timeout: Duration,
+}
+
+fn parse_timeout(value: &str) -> Result<Duration, String> {
+    duration_str::parse(value)
 }
 
 impl Display for SubCommand {
@@ -88,6 +107,7 @@ impl Display for SubCommand {
         let arg = match self {
             SubCommand::Version => format!("{:?}", self).to_lowercase(),
             SubCommand::Verify => format!("{:?}", self).to_lowercase(),
+            SubCommand::StopAgents(_) => "stop-agents".to_string(),
         };
         write!(f, "{}", arg)
     }
@@ -184,6 +204,7 @@ impl Command {
 
                 exit_code
             }
+            Some(SubCommand::StopAgents(args)) => Command::stop_agents(running_mode, &args),
             None => {
                 // For backward compatibility, default to Run command using flattened args
                 Command::run(
@@ -195,6 +216,62 @@ impl Command {
                 )
             }
         }
+    }
+
+    /// Handles the stop-agents command. It succeeds when it stopped sub-agents and when it found
+    /// none, so an uninstall can always run it.
+    fn stop_agents(running_mode: Environment, args: &StopAgentsArgs) -> ExitCode {
+        if let Err(err) = try_init_stderr_tracing(&LoggingConfig::default()) {
+            eprintln!("failed to initialize tracing: {err}");
+            return ExitCode::FAILURE;
+        }
+
+        match Command::run_stop_agents(running_mode, args) {
+            Ok(report) => {
+                if report.is_empty() {
+                    info!("No sub-agents found");
+                } else {
+                    info!(
+                        stopped = report.stopped.len(),
+                        removed = report.removed.len(),
+                        failed = report.failed.len(),
+                        "Finished stopping the sub-agents"
+                    );
+                }
+                stop_agents_exit_code(&report)
+            }
+            Err(err) => {
+                error!("Failed to stop the sub-agents: {err}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn run_stop_agents(
+        running_mode: Environment,
+        args: &StopAgentsArgs,
+    ) -> Result<StopReport, Box<dyn Error>> {
+        if matches!(running_mode, Environment::K8s) {
+            return Err("stop-agents is only supported on-host".into());
+        }
+
+        // The cgroups and Job Objects that hold the sub-agents are only reachable as root or
+        // Administrator, as when Agent Control creates them.
+        #[cfg(not(feature = "disable-asroot"))]
+        if !is_elevated()? {
+            return Err("Program must run with elevated permissions".into());
+        }
+
+        // The Job Objects belong to the account Agent Control runs as, SYSTEM when it is the service.
+        #[cfg(target_family = "windows")]
+        enable_privilege(SE_CREATE_PERMANENT_PRIVILEGE).map_err(|err| {
+            format!(
+                "{err}; on Windows run stop-agents as the account Agent Control runs as (SYSTEM)"
+            )
+        })?;
+
+        let trackers = trackers_of_detached_groups()?;
+        Ok(stop_groups_of_trackers(&trackers, args.timeout)?)
     }
 
     /// Handles the version command
@@ -464,6 +541,15 @@ impl Command {
     }
 }
 
+/// Fails only when a sub-agent could not be stopped: finding none is not an error.
+fn stop_agents_exit_code(report: &StopReport) -> ExitCode {
+    if report.has_failures() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// Logs a failure to build the run context to the default log file, flushing it before returning.
 /// Windows only: services have no visible stderr, so the log file is the only place the failure shows up.
 /// Tracing is initialized in the last fallible step of building the context, so it isn't set at this
@@ -529,14 +615,104 @@ fn set_debug_dirs(base_paths: BasePaths, args: &Args) -> BasePaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Default for StopAgentsArgs {
+        fn default() -> Self {
+            Self {
+                timeout: Duration::from_secs(10),
+            }
+        }
+    }
+
+    use crate::agent_control::agent_id::AgentID;
+    use crate::agent_type::runtime_config::on_host::executable::ExecId;
     use crate::instrumentation::config::logs::config::LoggingConfig;
     use crate::instrumentation::tracing_layers::file::file;
+    use crate::sub_agent::config_hash::ConfigHash;
+    use crate::sub_agent::on_host::process_group_tracker::GroupPrefix;
     use tracing_subscriber::layer::SubscriberExt;
 
     #[test]
     fn test_subcommand_display() {
         assert_eq!(SubCommand::Version.to_string(), "version");
         assert_eq!(SubCommand::Verify.to_string(), "verify");
+        assert_eq!(
+            SubCommand::StopAgents(StopAgentsArgs::default()).to_string(),
+            "stop-agents"
+        );
+    }
+
+    fn parse_stop_agents(args: &[&str]) -> Result<StopAgentsArgs, clap::Error> {
+        let args = ["newrelic-agent-control", "stop-agents"]
+            .into_iter()
+            .chain(args.iter().copied());
+        match Command::try_parse_from(args)?.subcommand {
+            Some(SubCommand::StopAgents(args)) => Ok(args),
+            other => panic!("expected the stop-agents subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stop_agents_waits_ten_seconds_by_default() {
+        assert_eq!(
+            parse_stop_agents(&[]).unwrap().timeout,
+            Duration::from_secs(10)
+        );
+    }
+
+    #[test]
+    fn stop_agents_takes_the_timeout_as_a_duration() {
+        let args = parse_stop_agents(&["--timeout", "3s"]).unwrap();
+
+        assert_eq!(args.timeout, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn stop_agents_rejects_a_timeout_that_is_not_a_duration() {
+        assert!(parse_stop_agents(&["--timeout", "soon"]).is_err());
+    }
+
+    fn report(stopped: usize, removed: usize, failed: usize) -> StopReport {
+        let prefix = || {
+            GroupPrefix::new(
+                &"agent-a".parse::<AgentID>().unwrap(),
+                &"exec".parse::<ExecId>().unwrap(),
+                &ConfigHash::test_default(),
+            )
+        };
+        StopReport {
+            stopped: (0..stopped).map(|_| prefix()).collect(),
+            removed: (0..removed).map(|_| prefix()).collect(),
+            failed: (0..failed)
+                .map(|_| (prefix(), "failed".to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn stop_agents_succeeds_when_it_stopped_or_found_nothing() {
+        for report in [report(0, 0, 0), report(2, 0, 0), report(1, 1, 0)] {
+            assert_eq!(
+                format!("{:?}", stop_agents_exit_code(&report)),
+                format!("{:?}", ExitCode::SUCCESS)
+            );
+        }
+    }
+
+    #[test]
+    fn stop_agents_fails_when_any_group_failed_to_stop() {
+        assert_eq!(
+            format!("{:?}", stop_agents_exit_code(&report(2, 0, 1))),
+            format!("{:?}", ExitCode::FAILURE)
+        );
+    }
+
+    #[test]
+    fn stop_agents_is_not_available_on_kubernetes() {
+        let err =
+            Command::run_stop_agents(Environment::K8s, &StopAgentsArgs::default()).unwrap_err();
+
+        assert_eq!(err.to_string(), "stop-agents is only supported on-host");
     }
 
     #[test]

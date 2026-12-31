@@ -31,6 +31,14 @@ impl UnixProcessGroupTracker {
             .map(Self::Cgroup)
             .map_err(ProcessGroupTrackerError::new)
     }
+
+    /// A tracker for each place of the cgroup hierarchy where cgroups were created, see
+    /// [`cgroup_tracker::CgroupTracker::discover`].
+    pub fn discover_cgroups() -> Result<Vec<Self>, ProcessGroupTrackerError> {
+        let trackers =
+            cgroup_tracker::CgroupTracker::discover().map_err(ProcessGroupTrackerError::new)?;
+        Ok(trackers.into_iter().map(Self::Cgroup).collect())
+    }
 }
 
 impl ProcessGroupTracker for UnixProcessGroupTracker {

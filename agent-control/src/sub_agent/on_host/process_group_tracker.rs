@@ -47,6 +47,23 @@ pub fn platform_process_group_tracker(
     }
 }
 
+/// The trackers that find the groups a detached Agent Control left behind, wherever it ran. On Unix
+/// there is one per place in the cgroup hierarchy holding cgroups, as the sub-agents are not
+/// under the cgroup of the caller but of the Agent Control that started them. On Windows the Job
+/// Objects are named in a namespace shared by the host, so one is enough. No tracker is returned
+/// when nothing was ever tracked.
+pub fn trackers_of_detached_groups()
+-> Result<Vec<PlatformProcessGroupTracker>, ProcessGroupTrackerError> {
+    cfg_select! {
+        target_family = "windows" => {
+            Ok(vec![windows::WindowsProcessGroupTracker::Permanent])
+        }
+        target_family = "unix" => {
+            unix::UnixProcessGroupTracker::discover_cgroups()
+        }
+    }
+}
+
 /// Error of an operation of a process tracker, whatever mechanism it uses.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
