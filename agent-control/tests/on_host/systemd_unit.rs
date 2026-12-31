@@ -1,7 +1,7 @@
 //! Detection of the `systemd` unit configuration against the real `systemd`.
 //!
 //! The tests are ignored by default because they need root and a host booted with `systemd`. They
-//! load throwaway units, under names of their own, from `/run/systemd/system`: the
+//! run throwaway units, under names of their own, from `/run/systemd/system`: the
 //! `newrelic-agent-control` unit of the host is never touched.
 
 use newrelic_agent_control::on_host::systemd_unit::{
@@ -13,22 +13,27 @@ use std::process::Command;
 
 const SYSTEMD_UNITS_DIR: &str = "/run/systemd/system";
 
-/// A loaded unit that is never started. It is removed, and `systemd` reloaded, when dropped.
+/// A running unit, which `systemd` keeps loaded. It is stopped and removed, and `systemd` reloaded,
+/// when dropped.
 struct TestUnit {
     name: String,
 }
 
 impl TestUnit {
-    fn load_packaged() -> Self {
+    fn start_packaged() -> Self {
         let unit = Self {
             name: format!("nr-ac-test-unit-{}", std::process::id()),
         };
         fs::write(
             unit.path(),
-            "[Service]\nExecStart=/bin/true\nKillMode=mixed\n",
+            "[Service]\nExecStart=/bin/sleep infinity\nKillMode=mixed\n",
         )
         .unwrap();
         daemon_reload();
+        let status = Command::new("systemctl")
+            .args(["start", &unit.service()])
+            .status();
+        assert!(status.unwrap().success(), "systemctl start failed");
         unit
     }
 
@@ -43,13 +48,20 @@ impl TestUnit {
         .unwrap();
     }
 
+    fn service(&self) -> String {
+        format!("{}.service", self.name)
+    }
+
     fn path(&self) -> PathBuf {
-        PathBuf::from(SYSTEMD_UNITS_DIR).join(format!("{}.service", self.name))
+        PathBuf::from(SYSTEMD_UNITS_DIR).join(self.service())
     }
 }
 
 impl Drop for TestUnit {
     fn drop(&mut self) {
+        let _ = Command::new("systemctl")
+            .args(["stop", &self.service()])
+            .status();
         let _ = fs::remove_dir_all(format!("{}.d", self.path().display()));
         let _ = fs::remove_file(self.path());
         // Cleanup must not panic: it also runs while a failed assertion unwinds.
@@ -65,7 +77,7 @@ fn daemon_reload() {
 #[test]
 #[ignore = "requires root and systemd"]
 fn test_detect_unit_configuration_follows_the_loaded_unit_as_root() {
-    let unit = TestUnit::load_packaged();
+    let unit = TestUnit::start_packaged();
     assert_eq!(
         detect_unit_configuration_of(&unit.name),
         Ok(UnitConfiguration::ProcessKill)
