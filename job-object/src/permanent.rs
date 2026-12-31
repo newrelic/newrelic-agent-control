@@ -61,6 +61,8 @@ pub struct PermanentJobObject {
     job: JobHandle,
     /// `<name>_<pid>`, see [JobName].
     object_name: String,
+    /// Pid of the process the job was created for, the one it is named after.
+    pid: u32,
 }
 
 impl PermanentJobObject {
@@ -137,6 +139,7 @@ impl PermanentJobObject {
         Ok(Self {
             job: JobHandle { handle },
             object_name,
+            pid,
         })
     }
 
@@ -204,12 +207,18 @@ impl PermanentJobObject {
                 Ok(Some(Self {
                     job: JobHandle { handle },
                     object_name,
+                    pid,
                 }))
             }
             Trust::Untrusted(reason) => Err(JobObjectError(format!(
                 "existing JobObject {object_name} is untrusted: {reason}"
             ))),
         }
+    }
+
+    /// Pid of the process the job was created for, the one it is named after. It may have exited.
+    pub fn pid(&self) -> u32 {
+        self.pid
     }
 
     /// Blocks new processes, terminates the ones in the job, then makes it temporary, so its name
