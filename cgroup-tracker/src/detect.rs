@@ -3,7 +3,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
-const MOUNTINFO: &str = "/proc/self/mountinfo";
+pub(crate) const MOUNTINFO: &str = "/proc/self/mountinfo";
 const SELF_CGROUP: &str = "/proc/self/cgroup";
 
 /// Cgroup version of the hierarchy the tracker operates on.
@@ -60,6 +60,36 @@ pub(crate) fn detect_base(
         Some(path) => Ok((resolve_v2(&v2_mounts, path)?, CgroupVersion::V2)),
         None => Ok((resolve_v1(&v1_mounts, &memberships)?, CgroupVersion::V1)),
     }
+}
+
+/// The mount point and version of the hierarchy [`detect_base`] selects, whichever cgroup the
+/// process is in: the top directory under which every cgroup of the hierarchy can be found.
+/// When the hierarchy is mounted more than once the mount with the shortest root is used: a mount
+/// only exposes the cgroups below its root, so the shortest root is the one that exposes the most
+/// cgroups.
+pub(crate) fn hierarchy_mount(
+    mountinfo: impl BufRead,
+) -> Result<(PathBuf, CgroupVersion), DetectError> {
+    let (v2_mounts, v1_mounts) = parse_mountinfo(mountinfo)?;
+
+    // Getting the shallowest unified mount, the one whose root has the fewest path components.
+    if let Some(mount) = shallowest(&v2_mounts) {
+        return Ok((mount.mount_point.clone(), CgroupVersion::V2));
+    }
+    let systemd_mounts: Vec<&CgroupMount> = v1_mounts
+        .iter()
+        .filter(|m| m.options.iter().any(|o| o == "name=systemd"))
+        .collect();
+    systemd_mounts
+        .into_iter()
+        // Getting the shallowest systemd mount, the one whose root has the fewest path components.
+        .min_by_key(|m| m.root.components().count())
+        .map(|mount| (mount.mount_point.clone(), CgroupVersion::V1))
+        .ok_or(DetectError::NoSupportedHierarchy)
+}
+
+fn shallowest(mounts: &[CgroupMount]) -> Option<&CgroupMount> {
+    mounts.iter().min_by_key(|m| m.root.components().count())
 }
 
 /// The same hierarchy can be mounted several times with different roots. Use the most
@@ -261,6 +291,38 @@ mod tests {
         let (base, version) = detect_base(mountinfo.as_bytes(), self_cgroup.as_bytes()).unwrap();
         assert_eq!(base, PathBuf::from(expected_base));
         assert_eq!(version, expected_version);
+    }
+
+    #[rstest]
+    #[case::v2(V2_MOUNTS, "/sys/fs/cgroup", CgroupVersion::V2)]
+    #[case::v1(V1_MOUNTS, "/sys/fs/cgroup/systemd", CgroupVersion::V1)]
+    #[case::hybrid_prefers_v2(HYBRID_MOUNTS, "/sys/fs/cgroup/unified", CgroupVersion::V2)]
+    fn finds_the_hierarchy_mount(
+        #[case] mountinfo: &str,
+        #[case] expected_mount_point: &str,
+        #[case] expected_version: CgroupVersion,
+    ) {
+        let (mount_point, version) = hierarchy_mount(mountinfo.as_bytes()).unwrap();
+        assert_eq!(mount_point, PathBuf::from(expected_mount_point));
+        assert_eq!(version, expected_version);
+    }
+
+    #[test]
+    fn the_hierarchy_mount_is_the_one_with_the_shortest_root() {
+        let mountinfo = "\
+35 25 0:30 /ns/root /mnt/ns rw - cgroup2 cgroup2 rw
+36 25 0:30 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw
+";
+        let (mount_point, _) = hierarchy_mount(mountinfo.as_bytes()).unwrap();
+        assert_eq!(mount_point, PathBuf::from("/sys/fs/cgroup"));
+    }
+
+    #[test]
+    fn no_hierarchy_mount() {
+        assert_matches!(
+            hierarchy_mount("".as_bytes()),
+            Err(DetectError::NoSupportedHierarchy)
+        );
     }
 
     #[test]

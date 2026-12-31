@@ -1,4 +1,4 @@
-use crate::detect::detect_base;
+use crate::detect::{MOUNTINFO, detect_base, hierarchy_mount};
 use crate::naming::CGROUP_ROOT;
 use crate::{CgroupName, CgroupOperation, CgroupTrackerError, CgroupVersion};
 use nix::errno::Errno;
@@ -42,6 +42,28 @@ impl CgroupTracker {
         )
         .map_err(CgroupTrackerError::Detect)?;
         Ok(Self::from_parts(base, version))
+    }
+
+    /// Finds every tracker that has left cgroups on the host, wherever they are.
+    ///
+    /// [`Self::detect`] only knows the cgroup of the calling process, which is where a tracker of
+    /// the caller's own would create cgroups. A process that runs elsewhere, such as an uninstall
+    /// script or a shell, finds them by looking for the `_nr-ac` directory in the whole
+    /// hierarchy. The result is empty if none was ever created. Needs read access to the
+    /// hierarchy.
+    pub fn discover() -> Result<Vec<Self>, CgroupTrackerError> {
+        let mountinfo =
+            File::open(MOUNTINFO)
+                .map(BufReader::new)
+                .map_err(CgroupTrackerError::io(
+                    CgroupOperation::Open,
+                    Path::new(MOUNTINFO),
+                ))?;
+        let (top, version) = hierarchy_mount(mountinfo).map_err(CgroupTrackerError::Detect)?;
+        Ok(find_bases(&top)?
+            .into_iter()
+            .map(|base| Self::from_parts(base, version))
+            .collect())
     }
 
     /// Uses an explicit base directory and cgroup version, skipping detection.
@@ -163,6 +185,34 @@ impl CgroupTracker {
             }
         }
     }
+}
+
+/// Directories under `top`, `top` included, that hold the [CGROUP_ROOT] directory. What is inside
+/// the root belongs to the tracker that created it and is not searched. A directory that cannot be
+/// read is skipped, since a cgroup tree can change while it is walked.
+fn find_bases(top: &Path) -> Result<Vec<PathBuf>, CgroupTrackerError> {
+    let mut bases = Vec::new();
+    let mut pending = vec![top.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if dir.join(CGROUP_ROOT).is_dir() {
+            bases.push(dir.clone());
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if dir == top && err.kind() != io::ErrorKind::NotFound => {
+                return Err(CgroupTrackerError::io(CgroupOperation::Read, &dir)(err));
+            }
+            Err(err) => {
+                debug!(path = %dir.display(), %err, "Skipping a cgroup directory that cannot be read");
+                continue;
+            }
+        };
+        pending.extend(entries.flatten().filter_map(|entry| {
+            let is_dir = entry.file_type().ok()?.is_dir();
+            (is_dir && entry.file_name() != CGROUP_ROOT).then(|| entry.path())
+        }));
+    }
+    Ok(bases)
 }
 
 /// Code that runs in the forked child, between `fork` and `exec`, as a `pre_exec` hook.
@@ -505,6 +555,59 @@ mod tests {
         fs::create_dir(root.join("no-pid")).unwrap();
 
         assert_eq!(tracker.list().unwrap(), vec![(name("agent-a_exec"), 1)]);
+    }
+
+    #[test]
+    fn find_bases_returns_every_directory_holding_the_cgroup_root() {
+        let dir = TempDir::new().unwrap();
+        let (a, b) = (dir.path().join("a/ac.service"), dir.path().join("b/c/d"));
+        for base in [&a, &b] {
+            fs::create_dir_all(base.join(CGROUP_ROOT)).unwrap();
+        }
+        fs::create_dir_all(dir.path().join("empty/leaf")).unwrap();
+
+        let mut bases = find_bases(dir.path()).unwrap();
+        bases.sort();
+
+        assert_eq!(bases, vec![a, b]);
+    }
+
+    #[test]
+    fn find_bases_does_not_look_inside_the_cgroup_root() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path().join("ac.service");
+        let nested = base.join(CGROUP_ROOT).join("agent-exec").join(CGROUP_ROOT);
+        fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(find_bases(dir.path()).unwrap(), vec![base]);
+    }
+
+    #[test]
+    fn find_bases_finds_the_cgroup_root_of_the_top_directory() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join(CGROUP_ROOT)).unwrap();
+
+        assert_eq!(
+            find_bases(dir.path()).unwrap(),
+            vec![dir.path().to_path_buf()]
+        );
+    }
+
+    #[test]
+    fn find_bases_is_empty_when_there_is_none_or_the_top_does_not_exist() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+
+        assert!(find_bases(dir.path()).unwrap().is_empty());
+        assert!(find_bases(&dir.path().join("missing")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn find_bases_ignores_a_file_named_like_the_cgroup_root() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join(CGROUP_ROOT), "").unwrap();
+
+        assert!(find_bases(dir.path()).unwrap().is_empty());
     }
 
     #[test]

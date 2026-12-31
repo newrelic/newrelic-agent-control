@@ -2,6 +2,9 @@
 
 pub mod short_lived;
 pub mod spawned_process;
+mod stop;
+
+pub use stop::{StopReport, stop_groups_of_trackers, stop_tracked_groups};
 
 #[cfg(target_family = "unix")]
 mod unix;

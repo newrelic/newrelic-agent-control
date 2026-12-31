@@ -87,6 +87,15 @@ impl Executable {
         }
     }
 
+    /// A `sleep` process that ignores the graceful stop signal, so only the kill stops it.
+    #[cfg(target_family = "unix")]
+    fn ignoring_sigterm() -> Self {
+        Self {
+            script: format!("trap '' TERM\nsleep {SLEEP_SECONDS}"),
+            ..Self::sleeping()
+        }
+    }
+
     /// A `sleep` process that started another `sleep` as its child.
     #[cfg(target_family = "unix")]
     fn with_child() -> Self {
@@ -813,4 +822,193 @@ mod adoption {
 
         assert_processes_unchanged(&[(&pattern, &pid)]);
     }
+}
+
+/// Runs `stop-agents`, which stops the sub-agents of every Agent Control run of the host: the tests
+/// of this target run one at a time for that reason.
+fn run_stop_agents(timeout: &str) -> (bool, String) {
+    let output = assert_cmd::cargo_bin_cmd!("newrelic-agent-control")
+        .args(["stop-agents", "--timeout", timeout])
+        .output()
+        .unwrap();
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), logs)
+}
+
+/// Given Agent Control with the experimental flag left a sub-agent process running, when
+/// `stop-agents` runs while Agent Control is stopped, then the process is stopped and the command
+/// succeeds.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_stops_the_sub_agents_left_by_agent_control() {
+    let mut scenario = Scenario::new(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    scenario.start_agent_control();
+    let pid = wait_for_single_process(&pattern);
+    scenario.stop_agent_control();
+    assert_processes_unchanged(&[(&pattern, &pid)]);
+
+    let (success, logs) = run_stop_agents("2s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    wait_for_no_process(&pattern);
+}
+
+/// Runs `stop-agents` from a cgroup of its own, as a shell or an uninstall script would: not the
+/// cgroup the sub-agents were started under.
+#[cfg(target_family = "unix")]
+fn run_stop_agents_from_another_cgroup(timeout: &str) -> (bool, String) {
+    let base = CgroupTracker::detect().unwrap().base().to_path_buf();
+    let caller = base.join("stop-agents-caller");
+    std::fs::create_dir(&caller).unwrap();
+    let binary = assert_cmd::cargo_bin_cmd!("newrelic-agent-control")
+        .get_program()
+        .to_owned();
+    // The shell moves itself into the cgroup before it becomes the command.
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(r#"echo $$ > "$0/cgroup.procs" && exec "$1" stop-agents --timeout "$2""#)
+        .arg(&caller)
+        .arg(binary)
+        .arg(timeout)
+        .output()
+        .unwrap();
+    std::fs::remove_dir(&caller).unwrap();
+    let logs = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), logs)
+}
+
+/// Given a sub-agent left running by Agent Control, when `stop-agents` runs from a different
+/// cgroup than the one Agent Control ran in, then it still finds and stops it.
+#[cfg(target_family = "unix")]
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_finds_the_sub_agents_from_another_cgroup() {
+    let mut scenario = Scenario::new(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    scenario.start_agent_control();
+    wait_for_single_process(&pattern);
+    scenario.stop_agent_control();
+
+    let (success, logs) = run_stop_agents_from_another_cgroup("2s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    assert!(!logs.contains("No sub-agents found"), "logs: {logs}");
+    wait_for_no_process(&pattern);
+}
+
+/// Given a sub-agent process that ignores the graceful stop signal, when `stop-agents` runs, then
+/// the process is killed once the timeout has passed.
+#[cfg(target_family = "unix")]
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_kills_a_sub_agent_that_ignores_sigterm() {
+    let mut scenario = Scenario::new(&[Executable::ignoring_sigterm()]);
+    let pattern = scenario.pattern();
+    scenario.start_agent_control();
+    wait_for_single_process(&pattern);
+    scenario.stop_agent_control();
+
+    let (success, logs) = run_stop_agents("1s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    wait_for_no_process(&pattern);
+}
+
+/// Given no sub-agent was left running, when `stop-agents` runs, then it succeeds and says that it
+/// found none, so an uninstall can always run it.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_succeeds_when_no_sub_agent_is_left() {
+    let (success, logs) = run_stop_agents("1s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    assert!(
+        logs.contains("No sub-agents found"),
+        "unexpected logs: {logs}"
+    );
+}
+
+/// Given a sub-agent process that started a child, left running by Agent Control, when
+/// `stop-agents` runs, then the child is stopped too.
+#[cfg(target_family = "unix")]
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_stops_the_child_of_a_sub_agent_process() {
+    let mut scenario = Scenario::new(&[Executable::with_child()]);
+    let main_pattern = scenario.pattern();
+    let child_pattern = scenario.child_pattern();
+    scenario.start_agent_control();
+    wait_for_single_process(&main_pattern);
+    wait_for_single_process(&child_pattern);
+    scenario.stop_agent_control();
+
+    let (success, logs) = run_stop_agents("2s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    wait_for_no_process(&main_pattern);
+    wait_for_no_process(&child_pattern);
+}
+
+/// Given `stop-agents` stopped a sub-agent, when it runs again, then it finds nothing: the group
+/// of the sub-agent did not outlive its process.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_leaves_no_group_behind() {
+    let mut scenario = Scenario::new(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    scenario.start_agent_control();
+    wait_for_single_process(&pattern);
+    scenario.stop_agent_control();
+    let (success, logs) = run_stop_agents("2s");
+    assert!(success, "stop-agents failed: {logs}");
+    wait_for_no_process(&pattern);
+
+    let (success, logs) = run_stop_agents("2s");
+
+    assert!(success, "second stop-agents failed: {logs}");
+    assert!(
+        logs.contains("No sub-agents found"),
+        "a group was left: {logs}"
+    );
+    #[cfg(target_family = "unix")]
+    {
+        let prefix = format!("{}_", scenario.agent_id);
+        let leftovers: Vec<_> = CgroupTracker::detect()
+            .unwrap()
+            .list()
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| name.as_ref().starts_with(&prefix))
+            .collect();
+        assert!(leftovers.is_empty(), "cgroups left: {leftovers:?}");
+    }
+}
+
+/// Given two sub-agents left running by Agent Control, when `stop-agents` runs, then both are
+/// stopped.
+#[test]
+#[ignore = "run by the detached-processes integration target"]
+fn test_stop_agents_stops_every_sub_agent() {
+    let mut scenario = Scenario::with_other_agent(&[Executable::sleeping()]);
+    let pattern = scenario.pattern();
+    let other_pattern = scenario.other_pattern();
+    scenario.start_agent_control();
+    wait_for_single_process(&pattern);
+    wait_for_single_process(&other_pattern);
+    scenario.stop_agent_control();
+
+    let (success, logs) = run_stop_agents("2s");
+
+    assert!(success, "stop-agents failed: {logs}");
+    wait_for_no_process(&pattern);
+    wait_for_no_process(&other_pattern);
 }
