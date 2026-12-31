@@ -1,0 +1,71 @@
+namespace: newrelic
+name: com.newrelic.infrastructure.nri_jmx
+version: 0.1.0
+platform: host
+operating_system: linux
+protocol_version: "1.0"
+variables:
+  config:
+    description: "nri-jmx integration YAML consumed by the infra-agent"
+    type: yaml
+    required: true
+    classification: config
+  collection_files:
+    description: "map of collection file names to their contents, the metrics nri-jmx collects"
+    type: string_map
+    required: false
+    default: { }
+    classification: multi-config
+  version:
+    description: "Agent version"
+    type: string
+    required: true
+  oci:
+    repository:
+      description: "OCI repository name for nri-jmx"
+      type: string
+      required: false
+      default: newrelic/nri-jmx-artifacts
+deployment:
+  packages:
+    nri-jmx:
+      download:
+        oci:
+          repository: ${nr-var:oci.repository}
+          version: ${nr-var:version}
+          public_key_url: https://publickeys.newrelic.com/g/agent-control-oci/global/nri-jmx/jwks.json
+  shared_filesystem:
+    infra-agent-ohi-configs:
+      kind: dir
+      entries:
+        nri-jmx.yaml:
+          kind: file
+          text: |
+            ${nr-var:config}
+    infra-agent-ohi-binaries:
+      kind: dir
+      entries:
+        nri-jmx:
+          kind: file
+          copy_from_file: ${nr-sub:packages.nri-jmx.dir}/nri-jmx
+  # nri-jmx has no built-in metric set: it only collects the MBeans listed in its collection files.
+  # Reference them from `config` with their full path, as `COLLECTION_FILES` takes comma-separated paths:
+  #
+  # ```
+  # collection_files:
+  #   jvm-metrics.yml: |
+  #     <JVM-COLLECTION-FILE-CONTENT>
+  #   tomcat-metrics.yml: |
+  #     <TOMCAT-COLLECTION-FILE-CONTENT>
+  #
+  # config:
+  #   integrations:
+  #     - name: nri-jmx
+  #       env:
+  #         # ...
+  #         COLLECTION_FILES: "${nr-path:agent_dir}/collection.d/jvm-metrics.yml,${nr-path:agent_dir}/collection.d/tomcat-metrics.yml"
+  # ```
+  filesystem:
+    collection.d:
+      kind: dir_content_from_map
+      source: ${nr-var:collection_files}

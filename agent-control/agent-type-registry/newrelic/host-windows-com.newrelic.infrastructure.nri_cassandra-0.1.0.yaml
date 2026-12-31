@@ -1,0 +1,44 @@
+namespace: newrelic
+name: com.newrelic.infrastructure.nri_cassandra
+version: 0.1.0
+platform: host
+operating_system: windows
+protocol_version: "1.0"
+variables:
+  config:
+    description: "nri-cassandra integration YAML consumed by the infra-agent"
+    type: yaml
+    required: true
+    classification: config
+  version:
+    description: "Agent version"
+    type: string
+    required: true
+  oci:
+    repository:
+      description: "OCI repository name for nri-cassandra"
+      type: string
+      required: false
+      default: newrelic/nri-cassandra-artifacts
+deployment:
+  packages:
+    nri-cassandra:
+      download:
+        oci:
+          repository: ${nr-var:oci.repository}
+          version: ${nr-var:version}
+          public_key_url: https://publickeys.newrelic.com/g/agent-control-oci/global/nri-cassandra/jwks.json
+  shared_filesystem:
+    infra-agent-ohi-configs:
+      kind: dir
+      entries:
+        nri-cassandra.yaml:
+          kind: file
+          text: |
+            ${nr-var:config}
+    infra-agent-ohi-binaries:
+      kind: dir
+      entries:
+        nri-cassandra.exe:
+          kind: file
+          copy_from_file: ${nr-sub:packages.nri-cassandra.dir}\\nri-cassandra.exe
