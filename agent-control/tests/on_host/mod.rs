@@ -11,5 +11,7 @@ mod oci_package_manager;
 mod opamp_auth;
 mod resource_cleaner;
 mod scenarios;
+#[cfg(target_os = "linux")]
+mod systemd_unit;
 pub mod tools;
 mod verify_executor;

@@ -139,6 +139,10 @@ impl AgentControlRunner {
         let fleet_data_base = remote_dir.join(FOLDER_NAME_FLEET_DATA);
         let shared_filesystem_base = remote_dir.join(SHARED_FILESYSTEM_FOLDER_NAME);
         let dir_manager = Arc::new(DirectoryManagerFs);
+        #[cfg(target_os = "linux")]
+        if self.detach_sub_agents_on_stop {
+            log_unit_configuration();
+        }
         let process_group_tracker = platform_process_group_tracker(self.detach_sub_agents_on_stop)
             .map_err(|err| RunError(format!("failed to build the process tracker: {err}")))?;
         let resource_cleaner = OnHostCleaner::new(
@@ -415,4 +419,28 @@ fn ac_non_identifying_attributes(
     }
 
     attributes
+}
+
+#[cfg(target_os = "linux")]
+fn log_unit_configuration() {
+    use crate::on_host::systemd_unit::{
+        UnitConfiguration, detect_unit_configuration, is_systemd_running,
+    };
+    use tracing::warn;
+
+    if !is_systemd_running() {
+        info!("Systemd is not running");
+        return;
+    }
+    match detect_unit_configuration() {
+        Ok(UnitConfiguration::ProcessAdoption) => {
+            info!("Systemd is configured to keep the sub-agents running when Agent Control stops")
+        }
+        Ok(UnitConfiguration::ProcessKill) => {
+            info!("Systemd is configured to kill the sub-agents when Agent Control stops")
+        }
+        Err(err) => {
+            warn!("Could not determine the systemd configuration for process adoption: {err}")
+        }
+    }
 }
