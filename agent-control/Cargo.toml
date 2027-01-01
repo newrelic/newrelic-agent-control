@@ -82,7 +82,7 @@ tracing-opentelemetry = "0.34.0"
 opentelemetry-otlp = { version = "0.33.1", features = ["reqwest-rustls"] }
 opentelemetry-http = { version = "0.33.1" }
 opentelemetry-appender-tracing = { version = "0.33.1" }
-async-trait = "0.1.95"
+async-trait = "0.1.96"
 flate2 = { workspace = true }
 tar = { workspace = true }
 zip = "9.10.1"
