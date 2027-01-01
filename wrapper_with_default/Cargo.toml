@@ -15,4 +15,4 @@ proc-macro = true
 
 [dependencies]
 quote = "1.0.47"
-syn = "3.0.12"
+syn = "3.0.15"
